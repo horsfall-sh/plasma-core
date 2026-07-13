@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# BB1 distiller — the harvester's write-back loop (spec: BB1-distillation.md, ADR 0018).
+#
+# Reads NEW session history since a per-transcript watermark, reconstructs the
+# FULL multi-turn session segment from the raw transcript JSONL (finding a — the
+# lossy per-turn episode is NOT the input), asks a scheduled `claude -p` headless
+# session to distil it into TYPED candidates (each with a VERBATIM evidence span
+# or DROPPED — finding c), dedups each against curated neighbours on the RAW
+# cosine distance (finding b), classifies a Mem0 route, and QUEUES survivors into
+# the kind=candidate quarantine lane via memory_distill_candidate. Nothing is
+# promoted to curated — promotion is HUMAN-ONLY via /pm-sync (ADR 0018 gate).
+#
+# Engine  : `claude -p` (NOT a cluster SLM — ADR 0018). Off the CPU path, on the
+#           agent's existing Claude-API egress. No new egress hole.
+# Schedule: nightly off-peak (03:00 local) — see install-distiller-cron.sh.
+# Safety  : project-b is EXCLUDED AT THE SOURCE (fail-closed) — a project-b / indeterminate
+#           scope transcript is NEVER read into a claude -p batch. memory_episodes_
+#           since also rejects scope=project-b and appends -@scope:{project-b} server-side.
+# Idempotent: the per-transcript .offset advances only on processed turns; a
+#           re-run with no new activity does no work and writes no candidate.
+#
+# Env: MEMORY_URL, MEMORY_TOKEN (required), MEMORY_SCOPE (optional override),
+#      NEAR_DUP_COSINE (default 0.10 — PM-set, conservative; a candidate whose
+#      nearest curated neighbour is within this raw cosine distance is a NOOP/drop),
+#      DISTILL_LIMIT (max transcripts/run), DISTILL_DEBUG.
+#
+# Deps: bash, jq, curl, claude (headless). Mirrors harvester/harvest.sh patterns.
+set -uo pipefail
+
+MEMORY_URL="${MEMORY_URL:-http://claude-memory.claude-memory.svc.cluster.local/mcp}"
+TOKEN="${MEMORY_TOKEN:-}"
+STATE_DIR="${HOME}/.claude/distiller-state"
+NEAR_DUP_COSINE="${NEAR_DUP_COSINE:-0.10}"
+PROJECTS="${CLAUDE_PROJECTS:-$HOME/.claude/projects}"
+mkdir -p "$STATE_DIR"
+
+log() { [[ -n "${DISTILL_DEBUG:-}" ]] && echo "[distill] $*" >&2 || true; }
+die() { echo "[distill] FATAL: $*" >&2; exit 1; }
+[[ -n "$TOKEN" ]] || die "MEMORY_TOKEN is required"
+command -v claude >/dev/null || die "claude CLI (the distiller engine) not found"
+command -v jq >/dev/null || die "jq not found"
+
+# --- scope assignment (mirrors the harvester keyword map). NOTE: project-b can only
+# arise from an explicit MEMORY_SCOPE=project-b or a project-b-tagged path; either way the
+# project-b guard below refuses it. The default is site. ---
+scope_for() {
+  [[ -n "${MEMORY_SCOPE:-}" ]] && { echo "$MEMORY_SCOPE"; return; }
+  case "${1,,}" in
+    *project-a*) echo project-a;; *project-c*) echo project-c;; *project-d*) echo project-d;;
+    *team*)   echo team;;   *project-b*)   echo project-b;;   *) echo site;;
+  esac
+}
+
+mcp() { # mcp <json-payload> -> raw response body
+  curl -s -m 60 -X POST "$MEMORY_URL" \
+    -H "authorization: Bearer $TOKEN" -H "content-type: application/json" -d "$1"
+}
+# Pull the MCP tool text out of a JSON-RPC result (or "" on error).
+mcp_text() { jq -r 'try (.result.content[0].text) // ""' 2>/dev/null; }
+
+# --- FULL multi-turn segment reconstruction (finding a) ---------------------
+# For each user PROMPT turn, capture the prompt AND the concatenation of the
+# LATER assistant text turns (the conclusion + the *why* the per-turn episode
+# truncates away). Tool calls are summarised inline. Output: one JSON object per
+# segment: {ts, prompt, assistant}.
+read -r -d '' SEG_JQ <<'JQ' || true
+def txt($c): $c | if type=="string" then . else ([.[]?|select(.type=="text")|.text]|join("\n")) end;
+def is_prompt: .type=="user" and (.message.content
+  | if type=="string" then (length>0)
+    elif type=="array" then ((any(.[];.type=="text")) and (all(.[];.type!="tool_result")))
+    else false end);
+[ reduce .[] as $e ([];
+    if ($e|is_prompt) then . + [{ts:($e.timestamp//""), prompt: (txt($e.message.content)), assistant: ""}]
+    elif (length>0 and $e.type=="assistant") then
+      (.[-1].assistant += ((txt($e.message.content)) + "\n"
+        + ([ $e.message.content[]? | select(.type=="tool_use")
+             | ("[tool:" + .name + "]") ] | join(" ")) + "\n"))
+    else . end)
+  | .[] ]
+JQ
+
+# --- the distillation prompt fed to `claude -p` -----------------------------
+# STRICT JSON out. Evidence-or-drop is instructed here AND re-checked in bash.
+build_prompt() {
+  local scope="$1" segment="$2"
+  cat <<EOF
+You are the claude-memory distiller. Extract at most 3 DURABLE, curation-worthy
+memories from the session segment below (scope: ${scope}). Types: invariant,
+decision, gotcha, current_state, component.
+
+HARD RULES (violating any means DROP the item, never fabricate):
+- Every item MUST include "evidence": a VERBATIM substring copied from the
+  segment that backs the claim. If no verbatim span supports it, DROP the item.
+- A "decision" MUST include "rationale" (the why), backed by the evidence span.
+- A "gotcha" MUST include "root_cause", backed by the evidence span.
+- Prefer DROPPING over guessing. An empty list is a correct, expected answer.
+- "confidence" in [0,1]. "route" is "add" (new fact) — you may NOT emit update/
+  delete; those are human-gated.
+
+Output ONLY this JSON (no prose, no markdown fences):
+{"candidates":[{"entity_type":"...","text":"...","confidence":0.0,"evidence":"...","route":"add","rationale":"...","root_cause":"..."}]}
+
+SESSION SEGMENT:
+${segment}
+EOF
+}
+
+# Extract a JSON object from claude's stdout (strip fences / leading prose).
+extract_json() {
+  sed -e 's/^```json//' -e 's/^```//' | tr -d '\r' \
+    | awk 'BEGIN{d=0;s=0} { for(i=1;i<=length($0);i++){c=substr($0,i,1); if(c=="{"){d++;s=1} if(s)printf "%s",c; if(c=="}"){d--; if(d==0&&s){print "";exit}}} if(s)print ""}'
+}
+
+# Dedup one candidate on RAW cosine distance (finding b). Echoes "drop" if the
+# nearest curated neighbour is within NEAR_DUP_COSINE, else "keep".
+dedup_decision() {
+  local scope="$1" text="$2" payload resp nearest
+  payload=$(jq -nc --arg s "$scope" --arg t "$text" \
+    '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"memory_nn",arguments:{scope:$s,text:$t,k:3}}}')
+  resp=$(mcp "$payload" | mcp_text)
+  nearest=$(grep -oE 'cosine_distance=[0-9.]+' <<<"$resp" | head -1 | cut -d= -f2)
+  [[ -z "$nearest" ]] && { echo keep; return; }   # no curated neighbour → novel → keep
+  awk -v n="$nearest" -v thr="$NEAR_DUP_COSINE" 'BEGIN{ if(n<thr) print "drop"; else print "keep" }'
+}
+
+# --- process one transcript file --------------------------------------------
+distill_file() {
+  local file="$1" hint="$2" sess="$3"
+  [[ -f "$file" ]] || return 0
+
+  local scope; scope=$(scope_for "$hint")
+  # FAIL-CLOSED project-b / indeterminate guard: never read a project-b or project-b-tagged
+  # transcript into a claude -p batch (ADR 0018 source exclusion).
+  if [[ "$scope" == "project-b" || "${hint,,}" == *project-b* || "${file,,}" == *project-b* ]]; then
+    log "SKIP (project-b / indeterminate scope, fail-closed): $file"
+    return 0
+  fi
+
+  local key statef last segs total
+  key=$(basename "$file" | tr -c 'a-zA-Z0-9._-' '_')
+  statef="$STATE_DIR/$key.offset"
+  last=$(cat "$statef" 2>/dev/null || echo 0)
+  segs=$(jq -s "$SEG_JQ" "$file" 2>/dev/null) || return 0
+  total=$(jq 'length' <<<"$segs" 2>/dev/null || echo 0)
+  [[ "$total" -le "$last" ]] && { log "no new turns: $file ($total<=$last)"; return 0; }
+
+  # Reconstruct the NEW multi-turn segment (turns [last,total)).
+  local segment
+  segment=$(jq -r ".[${last}:${total}] | map(\"PROMPT: \" + .prompt + \"\nOUTCOME: \" + .assistant) | join(\"\n---\n\")" <<<"$segs")
+  [[ -z "${segment// }" ]] && { echo "$total" > "$statef"; return 0; }
+
+  # derived_from lineage: the session + the source episode keys for this session.
+  local ep_payload ep_keys derived_json
+  ep_payload=$(jq -nc --arg s "$scope" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"memory_episodes_since",arguments:{scope:$s,since:0,limit:500}}}')
+  ep_keys=$(mcp "$ep_payload" | mcp_text | grep -oE 'key=mem:[a-z]+:ep:[0-9a-f]+' | sed 's/key=//' | head -20)
+  derived_json=$(jq -nc --arg sid "$sess" --arg eps "$ep_keys" \
+    '[ "session:" + $sid ] + ( $eps | split("\n") | map(select(length>0)) )')
+
+  log "distilling $file scope=$scope turns[$last:$total]"
+  local raw candidates n=0
+  raw=$(build_prompt "$scope" "$segment" | claude -p 2>/dev/null | extract_json)
+  candidates=$(jq -c '.candidates // []' <<<"$raw" 2>/dev/null) || candidates="[]"
+  local cnt; cnt=$(jq 'length' <<<"$candidates" 2>/dev/null || echo 0)
+  log "  model returned $cnt candidate(s)"
+
+  local i
+  for ((i=0; i<cnt; i++)); do
+    local c etype text conf evidence route rationale rootcause
+    c=$(jq -c ".[$i]" <<<"$candidates")
+    etype=$(jq -r '.entity_type // ""' <<<"$c")
+    text=$(jq -r '.text // ""' <<<"$c")
+    conf=$(jq -r '.confidence // 0.5' <<<"$c")
+    evidence=$(jq -r '.evidence // ""' <<<"$c")
+    route=$(jq -r 'if (.route=="update" or .route=="delete") then "add" else (.route // "add") end' <<<"$c")
+    rationale=$(jq -r '.rationale // ""' <<<"$c")
+    rootcause=$(jq -r '.root_cause // ""' <<<"$c")
+
+    # Evidence-or-drop (finding c) — the segment must contain the verbatim span.
+    if [[ -z "${evidence// }" ]]; then log "  DROP (no evidence): $text"; continue; fi
+    if ! grep -qF "$evidence" <<<"$segment"; then log "  DROP (evidence not verbatim): $text"; continue; fi
+    [[ -z "${text// }" ]] && continue
+
+    # Dedup on raw cosine distance (finding b).
+    if [[ "$(dedup_decision "$scope" "$text")" == "drop" ]]; then
+      log "  NOOP (near-duplicate of curated): $text"; continue
+    fi
+
+    # Queue the candidate (kind=candidate; human promotion only).
+    local wp resp
+    wp=$(jq -nc --arg s "$scope" --arg et "$etype" --arg t "$text" --argjson cf "$conf" \
+        --argjson df "$derived_json" --arg rt "$route" --arg ev "$evidence" \
+        --arg ra "$rationale" --arg rc "$rootcause" '
+      {jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"memory_distill_candidate",
+        arguments:( {scope:$s,entity_type:$et,text:$t,confidence:$cf,derived_from:$df,route:$rt,evidence:$ev}
+          + (if $ra!="" then {rationale:$ra} else {} end)
+          + (if $rc!="" then {root_cause:$rc} else {} end) )}}')
+    resp=$(mcp "$wp" | mcp_text)
+    if grep -q "candidate queued" <<<"$resp"; then n=$((n+1)); log "  QUEUED: $text"; else log "  WRITE FAILED: $resp"; fi
+  done
+
+  # Advance the watermark idempotently (only after processing).
+  echo "$total" > "$statef"
+  echo "$n"
+}
+
+# --- sweep (mirrors harvester --all) ----------------------------------------
+main() {
+  local base="$PROJECTS" total=0 files=0
+  for dir in "$base"/*/; do
+    [[ -d "$dir" ]] || continue
+    for f in "$dir"*.jsonl; do
+      [[ -f "$f" ]] || continue
+      [[ -n "${DISTILL_LIMIT:-}" && "$files" -ge "$DISTILL_LIMIT" ]] && break 2
+      n=$(distill_file "$f" "$(basename "$dir")" "$(basename "$f" .jsonl)")
+      total=$((total + ${n:-0})); files=$((files+1))
+    done
+  done
+  echo "distilled $total candidate(s) from $files transcript(s) — all QUEUED (kind=candidate), none promoted"
+}
+
+main "$@"
