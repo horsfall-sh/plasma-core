@@ -1,0 +1,39 @@
+#:schema https://schemas.spinframework.dev/spin/manifest-v2/latest.json
+
+spin_manifest_version = 2
+
+[application]
+name = "claude-memory"
+version = "1.2.0"
+authors = ["plasma-core authors"]
+description = "Pure-Wasm agent memory MCP service on Spin/SpinKube"
+
+# Capability fence (the air-gap control): the guest can physically reach
+# ONLY these two hosts — the embedder and Redis. Anything else is
+# unreachable regardless of NetworkPolicy.
+[variables]
+bearer_token = { required = true }
+ollama_url = { default = "http://ollama.claude-memory.svc.cluster.local:11434" }
+redis_address = { default = "redis://redis.claude-memory.svc.cluster.local:6379" }
+embed_model = { default = "embeddinggemma" }
+embed_dim = { default = "768" }
+
+[[trigger.http]]
+route = "/..."
+component = "claude-memory"
+
+[component.claude-memory]
+source = "target/wasm32-wasip2/release/claude_memory.wasm"
+allowed_outbound_hosts = [
+  "http://ollama.claude-memory.svc.cluster.local:11434",
+  "redis://redis.claude-memory.svc.cluster.local:6379",
+]
+[component.claude-memory.variables]
+bearer_token = "{{ bearer_token }}"
+ollama_url = "{{ ollama_url }}"
+redis_address = "{{ redis_address }}"
+embed_model = "{{ embed_model }}"
+embed_dim = "{{ embed_dim }}"
+[component.claude-memory.build]
+command = "cargo build --target wasm32-wasip2 --release"
+watch = ["src/**/*.rs", "Cargo.toml"]

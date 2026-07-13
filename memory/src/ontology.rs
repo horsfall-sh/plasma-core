@@ -1,0 +1,684 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Typed ontology — the policy gateway's schema check IS the type system.
+//! Malformed memories are rejected at deserialization; write-discipline
+//! is enforced by `validate()`.
+
+use serde::{Deserialize, Serialize};
+
+/// Memory scopes. `project-b` is hard-isolated from all others (Phase 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Scope {
+    ProjectA,
+    ProjectB,
+    ProjectC,
+    ProjectD,
+    Site,
+    Team,
+}
+
+impl Scope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Scope::ProjectA => "project-a",
+            Scope::ProjectB => "project-b",
+            Scope::ProjectC => "project-c",
+            Scope::ProjectD => "project-d",
+            Scope::Site => "site",
+            Scope::Team => "team",
+        }
+    }
+    /// `project-b` stays disabled until air-gap is proven (FINDINGS decision 6).
+    pub fn is_enabled(&self) -> bool {
+        !matches!(self, Scope::ProjectB)
+    }
+}
+
+/// The five entity types.
+//
+// QW2 seam (ADR-0015, PROJECT-PARK-RESUME): a future `ProjectState`/`Checkpoint`
+// entity_type is purely *additive* here — a new snake_case TAG value plus one
+// more enum variant. It needs NO schema/index change: `entity_type` is already an
+// indexed TAG, so a new value participates in the existing brief/recall filters.
+// (Do not add the variant now — this is only the seam.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityType {
+    Invariant,
+    Decision,
+    Gotcha,
+    CurrentState,
+    Component,
+}
+
+impl EntityType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EntityType::Invariant => "invariant",
+            EntityType::Decision => "decision",
+            EntityType::Gotcha => "gotcha",
+            EntityType::CurrentState => "current_state",
+            EntityType::Component => "component",
+        }
+    }
+    /// Invariants never decay (Phase 5 carve-out).
+    pub fn decay_exempt(&self) -> bool {
+        matches!(self, EntityType::Invariant)
+    }
+}
+
+/// Arguments for the `memory_remember` tool. Typed deserialization rejects
+/// unknown/missing fields; `validate()` enforces write-discipline.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RememberArgs {
+    pub scope: Scope,
+    pub entity_type: EntityType,
+    pub text: String,
+    /// Required for Decision (decisions-with-rationale).
+    #[serde(default)]
+    pub rationale: Option<String>,
+    /// Required for Gotcha (root-caused only).
+    #[serde(default)]
+    pub root_cause: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+
+    // --- QW2 provenance / keying (all optional; ADR 0015). `active`,
+    // `superseded`, `valid_from`/`valid_to`, `updated_at`, `created_at` are set
+    // by the write path / CU2, NOT by the caller. Adding these fields is what
+    // makes them *accepted* under `deny_unknown_fields`; omitting them keeps old
+    // payloads deserializing unchanged. ---
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// Changed/authoritative file paths (joined with `|` at store time).
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
+    /// Author/distiller confidence in `[0.0, 1.0]` (validated at the door).
+    #[serde(default)]
+    pub confidence: Option<f32>,
+    /// How the record was derived — `verbatim|distilled|summarized|inferred`.
+    #[serde(default)]
+    pub transformation: Option<String>,
+    /// Key of the record this one supersedes (QW6/CU2).
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    /// Canonical subject of the `(scope, subject, relation)` key (CU2/BB3).
+    //
+    // QW2 seam (ADR-0015, PROJECT-PARK-RESUME): a project checkpoint's
+    // supersession key — `subject = "project:<scope>"`, `relation = "checkpoint"`
+    // — is already expressible with these existing fields; the single-live-per-key
+    // supersede path applies unchanged, so NO schema change is needed to park/
+    // resume a project. (Seam only — not wired up here.)
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Relation half of the canonical key.
+    #[serde(default)]
+    pub relation: Option<String>,
+    /// Controlled-vocab entity list (joined with `|`) for graph-lite (BB4).
+    #[serde(default)]
+    pub entities: Option<Vec<String>>,
+
+    // --- BB1 lineage/routing (additive; ADR 0018, ADR 0015). Both optional +
+    // `#[serde(default)]` so old payloads deserialize unchanged. `derived_from`
+    // is the episode/session-hash lineage (joined with `|` at store time, like
+    // `paths`/`entities`); `route` is the Mem0 ADD/UPDATE/DELETE classification
+    // (door-validated ∈ {add,update,delete}). ---
+    /// Episode/session content hashes a distilled record was derived from.
+    #[serde(default)]
+    pub derived_from: Option<Vec<String>>,
+    /// Mem0 route classification: `add|update|delete` (validated at the door).
+    #[serde(default)]
+    pub route: Option<String>,
+}
+
+/// Allowed `transformation` values (BB1 lineage/audit vocabulary).
+pub const TRANSFORMATIONS: [&str; 4] = ["verbatim", "distilled", "summarized", "inferred"];
+
+/// Allowed `route` values (BB1 Mem0 classification; `noop` is never stored — a
+/// noop candidate is dropped, so it is not a persisted route). ADR 0018.
+pub const ROUTES: [&str; 3] = ["add", "update", "delete"];
+
+/// Door-validate a Mem0 route value.
+pub fn route_valid(route: &str) -> bool {
+    ROUTES.contains(&route)
+}
+
+impl RememberArgs {
+    /// Write-discipline gate: persist only well-formed, durable memories.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.text.trim().is_empty() {
+            return Err("text must not be empty".into());
+        }
+        if !self.scope.is_enabled() {
+            return Err(format!(
+                "scope '{}' is disabled until air-gap is proven",
+                self.scope.as_str()
+            ));
+        }
+        // QW2 optional-field gates (validated at the door, same as rationale/
+        // root_cause). Absent fields pass; malformed present fields are rejected.
+        if let Some(c) = self.confidence {
+            if !(0.0..=1.0).contains(&c) {
+                return Err("confidence must be in [0.0, 1.0]".into());
+            }
+        }
+        if let Some(t) = &self.transformation {
+            if !TRANSFORMATIONS.contains(&t.as_str()) {
+                return Err(
+                    "transformation must be one of verbatim|distilled|summarized|inferred".into(),
+                );
+            }
+        }
+        if let Some(ps) = &self.paths {
+            if ps.iter().any(|s| s.trim().is_empty()) {
+                return Err("paths entries must be non-empty".into());
+            }
+        }
+        if let Some(es) = &self.entities {
+            if es.iter().any(|s| s.trim().is_empty()) {
+                return Err("entities entries must be non-empty".into());
+            }
+        }
+        // BB1: door-validate lineage/route the same way (absent passes).
+        if let Some(df) = &self.derived_from {
+            if df.iter().any(|s| s.trim().is_empty()) {
+                return Err("derived_from entries must be non-empty".into());
+            }
+        }
+        if let Some(r) = &self.route {
+            if !route_valid(r) {
+                return Err("route must be one of add|update|delete".into());
+            }
+        }
+        match self.entity_type {
+            EntityType::Decision if self.rationale.as_deref().unwrap_or("").trim().is_empty() => {
+                Err("a Decision must carry a rationale".into())
+            }
+            EntityType::Gotcha if self.root_cause.as_deref().unwrap_or("").trim().is_empty() => {
+                Err("a Gotcha must be root-caused (root_cause required)".into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Arguments for `memory_session_brief` (QW1). Mirrors `RecallArgs` shape:
+/// `deny_unknown_fields`, reuses the `Scope` enum + `is_enabled()`. No query —
+/// the brief is served by a pure TAG/NUMERIC path (ADR 0016), never an embed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionBriefArgs {
+    pub scope: Scope,
+    /// Approx token budget; default 1200, clamped to `[300, 1500]` server-side
+    /// so a caller cannot request an unbounded brief.
+    #[serde(default = "default_budget")]
+    pub token_budget: usize,
+}
+
+fn default_budget() -> usize {
+    1200
+}
+
+/// Arguments for `memory_recall`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallArgs {
+    pub scope: Scope,
+    pub query: String,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+    /// Include episodic session-history records (default: curated only).
+    #[serde(default)]
+    pub include_episodes: bool,
+    // --- CU2 bi-temporal audit / time-travel (additive; default-off so a caller
+    // passing neither gets today's behavior plus the `@active:{1}` freshness
+    // filter). Both drop `@active:{1}` and hand the fuse-stage election the whole
+    // history for a key; see ADR 0017 / CU2 spec. ---
+    /// Drop the live-only filter and return **all** versions (live + superseded),
+    /// the superseded ones annotated in the `[key=]` channel. "How did this evolve?"
+    #[serde(default)]
+    pub include_history: bool,
+    /// Time-travel: return, per key, the version **live at this instant** —
+    /// `valid_to` is exclusive (live at `t` iff `created_at ≤ t` and
+    /// (`valid_to == 0` or `valid_to > t`)). Epoch seconds.
+    #[serde(default)]
+    pub as_of: Option<i64>,
+}
+
+fn default_limit() -> usize {
+    8
+}
+
+/// Arguments for `memory_ingest_episode` — automated session-history capture.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeArgs {
+    pub scope: Scope,
+    pub session_id: String,
+    pub created_at: i64,
+    pub text: String,
+}
+
+/// Arguments for `memory_delete` — remove one memory by key (curation).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteArgs {
+    pub scope: Scope,
+    pub key: String,
+}
+
+// --- BB1 distiller tools (ADR 0018) — deterministic enumerate/count (no-embed),
+// raw-distance dedup, and the candidate write door. ---
+
+/// Arguments for `memory_stats` — per-lane counts + created_at extremes for a
+/// scope (no-embed TAG/NUMERIC path). Lets the distiller reconcile the batch.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatsArgs {
+    pub scope: Scope,
+}
+
+impl StatsArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        reject_disabled_scope(self.scope)
+    }
+}
+
+/// Arguments for `memory_episodes_since` — the deterministic, time-sorted
+/// "episodes since the watermark" read (finding d). **No-embed.** `scope=project-b`
+/// is rejected outright and the query itself appends `-@scope:{project-b}` (ADR 0018
+/// source exclusion — a project-b segment can never be enumerated into a batch).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodesSinceArgs {
+    pub scope: Scope,
+    /// Lower bound (inclusive) on `created_at`, epoch seconds — the watermark.
+    pub since: i64,
+    #[serde(default = "default_since_limit")]
+    pub limit: usize,
+}
+
+fn default_since_limit() -> usize {
+    200
+}
+
+impl EpisodesSinceArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        // project-b is EXCLUDED from distillation at the source: reject it outright,
+        // BEFORE any query runs (belt to the query's `-@scope:{project-b}` braces).
+        if matches!(self.scope, Scope::ProjectB) {
+            return Err(
+                "scope 'project-b' is excluded from distillation (fail-closed source exclusion)".into(),
+            );
+        }
+        reject_disabled_scope(self.scope)
+    }
+}
+
+/// Arguments for `memory_nn` — raw-distance nearest-neighbour over the curated
+/// lane (the dedup signal, finding b). Embeds `text` once (off-peak batch only).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NnArgs {
+    pub scope: Scope,
+    pub text: String,
+    #[serde(default = "default_nn_k")]
+    pub k: usize,
+}
+
+fn default_nn_k() -> usize {
+    5
+}
+
+impl NnArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.text.trim().is_empty() {
+            return Err("text must not be empty".into());
+        }
+        reject_disabled_scope(self.scope)
+    }
+}
+
+/// Arguments for `memory_distill_candidate` — the distiller's write door into the
+/// `kind=candidate` quarantine lane (invisible to default recall). Carries the
+/// typed entity + `derived_from` lineage + `confidence` + `route` + a verbatim
+/// evidence span (evidence-or-drop is enforced BEFORE this call; the door also
+/// refuses an empty span). `source` is forced to `distiller` server-side.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DistillCandidateArgs {
+    pub scope: Scope,
+    pub entity_type: EntityType,
+    pub text: String,
+    /// Distiller self-rating in `[0.0, 1.0]` (drives the promotion gate).
+    pub confidence: f32,
+    /// Lineage: the episode/session hashes this candidate was distilled from
+    /// (non-empty — the memory-rot traceability/deletability fence).
+    pub derived_from: Vec<String>,
+    /// Mem0 route classification ∈ {add,update,delete} (executed only at the gate).
+    pub route: String,
+    /// The verbatim evidence span backing the claim (stored for human review).
+    pub evidence: String,
+    #[serde(default)]
+    pub rationale: Option<String>,
+    #[serde(default)]
+    pub root_cause: Option<String>,
+    /// For `update`/`delete`: the target curated key being superseded/removed.
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    /// For a keyed `update`: the CU2 canonical `(subject, relation)` key halves.
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub relation: Option<String>,
+    /// `distilled` (default) or `inferred` for a synthesised CurrentState.
+    #[serde(default)]
+    pub transformation: Option<String>,
+    #[serde(default)]
+    pub entities: Option<Vec<String>>,
+}
+
+impl DistillCandidateArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.text.trim().is_empty() {
+            return Err("text must not be empty".into());
+        }
+        // A distilled candidate can NEVER originate from project-b (fail-closed).
+        if matches!(self.scope, Scope::ProjectB) {
+            return Err(
+                "scope 'project-b' is excluded from distillation (no candidate may originate from project-b)"
+                    .into(),
+            );
+        }
+        reject_disabled_scope(self.scope)?;
+        if !(0.0..=1.0).contains(&self.confidence) {
+            return Err("confidence must be in [0.0, 1.0]".into());
+        }
+        if !route_valid(&self.route) {
+            return Err("route must be one of add|update|delete".into());
+        }
+        // Lineage is mandatory (the deletability fence): non-empty, no empty entries.
+        if self.derived_from.is_empty() {
+            return Err("derived_from must carry at least one episode/session hash".into());
+        }
+        if self.derived_from.iter().any(|s| s.trim().is_empty()) {
+            return Err("derived_from entries must be non-empty".into());
+        }
+        // Evidence-or-drop: a candidate with no verbatim span is refused at the door.
+        if self.evidence.trim().is_empty() {
+            return Err("evidence span must not be empty (evidence-or-drop)".into());
+        }
+        if let Some(t) = &self.transformation {
+            if !TRANSFORMATIONS.contains(&t.as_str()) {
+                return Err(
+                    "transformation must be one of verbatim|distilled|summarized|inferred".into(),
+                );
+            }
+        }
+        if let Some(es) = &self.entities {
+            if es.iter().any(|s| s.trim().is_empty()) {
+                return Err("entities entries must be non-empty".into());
+            }
+        }
+        // An update/delete candidate must name its curated target key.
+        if matches!(self.route.as_str(), "update" | "delete")
+            && self.supersedes.as_deref().unwrap_or("").trim().is_empty()
+        {
+            return Err("an update/delete candidate must set supersedes=<target curated key>".into());
+        }
+        // Evidence gate mirrors memory_remember: a Decision needs a rationale, a
+        // Gotcha a root_cause (the evidence-backed required field).
+        match self.entity_type {
+            EntityType::Decision if self.rationale.as_deref().unwrap_or("").trim().is_empty() => {
+                Err("a distilled Decision must carry a rationale".into())
+            }
+            EntityType::Gotcha if self.root_cause.as_deref().unwrap_or("").trim().is_empty() => {
+                Err("a distilled Gotcha must be root-caused (root_cause required)".into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Shared disabled-scope gate (project-b stays `is_enabled()==false`).
+fn reject_disabled_scope(scope: Scope) -> Result<(), String> {
+    if !scope.is_enabled() {
+        return Err(format!("scope '{}' is disabled", scope.as_str()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- QW2: serde round-trips OLD payloads (no new fields) unchanged. ---
+    #[test]
+    fn old_payload_still_deserializes_and_validates() {
+        let j = serde_json::json!({
+            "scope": "site",
+            "entity_type": "invariant",
+            "text": "k3s node traffic uses wired 192.0.2.0/24"
+        });
+        let a: RememberArgs = serde_json::from_value(j).expect("old payload deserializes");
+        assert!(a.confidence.is_none() && a.transformation.is_none() && a.paths.is_none());
+        a.validate().expect("old payload validates");
+    }
+
+    // --- QW2: serde accepts + validates a NEW payload carrying every field. ---
+    #[test]
+    fn new_payload_deserializes_and_validates() {
+        let j = serde_json::json!({
+            "scope": "site",
+            "entity_type": "decision",
+            "text": "adopt Longhorn-on-XFS replica-3",
+            "rationale": "ZFS/FIEMAP incompat (ADR 0008)",
+            "source": "manual",
+            "source_ref": "docs/adr/0008.md",
+            "commit_sha": "c8eb506",
+            "repo": "ops-repo",
+            "paths": ["docs/adr/0008.md", "docs/pm/STATE.md"],
+            "confidence": 0.9,
+            "transformation": "distilled",
+            "supersedes": "mem:site:deadbeef",
+            "subject": "storage",
+            "relation": "chosen",
+            "entities": ["adr:0008", "svc:longhorn"]
+        });
+        let a: RememberArgs = serde_json::from_value(j).expect("new payload deserializes");
+        assert_eq!(a.confidence, Some(0.9));
+        assert_eq!(a.paths.as_ref().unwrap().len(), 2);
+        a.validate().expect("new payload validates");
+    }
+
+    #[test]
+    fn confidence_out_of_range_rejected() {
+        let mk = |c: f32| RememberArgs {
+            scope: Scope::Site,
+            entity_type: EntityType::Invariant,
+            text: "x".into(),
+            rationale: None,
+            root_cause: None,
+            source: None,
+            source_ref: None,
+            commit_sha: None,
+            repo: None,
+            paths: None,
+            confidence: Some(c),
+            transformation: None,
+            supersedes: None,
+            subject: None,
+            relation: None,
+            entities: None,
+            derived_from: None,
+            route: None,
+        };
+        assert!(mk(1.5).validate().is_err());
+        assert!(mk(-0.1).validate().is_err());
+        assert!(mk(0.0).validate().is_ok());
+        assert!(mk(1.0).validate().is_ok());
+    }
+
+    #[test]
+    fn bad_transformation_rejected() {
+        let j = serde_json::json!({
+            "scope":"site","entity_type":"invariant","text":"x","transformation":"bogus"
+        });
+        let a: RememberArgs = serde_json::from_value(j).unwrap();
+        assert!(a.validate().is_err());
+    }
+
+    #[test]
+    fn empty_path_entry_rejected() {
+        let j = serde_json::json!({
+            "scope":"site","entity_type":"invariant","text":"x","paths":["ok",""]
+        });
+        let a: RememberArgs = serde_json::from_value(j).unwrap();
+        assert!(a.validate().is_err());
+    }
+
+    #[test]
+    fn unknown_field_still_rejected() {
+        // deny_unknown_fields must still bite for fields absent from the struct.
+        let j = serde_json::json!({
+            "scope":"site","entity_type":"invariant","text":"x","bogus_field":1
+        });
+        assert!(serde_json::from_value::<RememberArgs>(j).is_err());
+    }
+
+    #[test]
+    fn session_brief_defaults_budget() {
+        let j = serde_json::json!({ "scope": "site" });
+        let a: SessionBriefArgs = serde_json::from_value(j).unwrap();
+        assert_eq!(a.token_budget, 1200);
+    }
+
+    // --- BB1 (ADR 0018): route validation + derived_from round-trip ---
+
+    #[test]
+    fn route_validation() {
+        assert!(route_valid("add") && route_valid("update") && route_valid("delete"));
+        // `noop` is never stored (a noop candidate is dropped), and gibberish fails.
+        assert!(!route_valid("noop") && !route_valid("promote") && !route_valid(""));
+    }
+
+    #[test]
+    fn remember_accepts_derived_from_and_route() {
+        let j = serde_json::json!({
+            "scope":"site","entity_type":"decision","text":"adopt X",
+            "rationale":"because Y","route":"add",
+            "derived_from":["mem:site:ep:aaaa","mem:site:ep:bbbb"]
+        });
+        let a: RememberArgs = serde_json::from_value(j).expect("deserializes");
+        a.validate().expect("validates");
+        // The |-join lineage round-trips (mirrors paths/entities).
+        let joined = a.derived_from.as_ref().unwrap().join("|");
+        assert_eq!(joined, "mem:site:ep:aaaa|mem:site:ep:bbbb");
+        assert_eq!(joined.split('|').collect::<Vec<_>>(), a.derived_from.unwrap());
+    }
+
+    #[test]
+    fn remember_bad_route_rejected() {
+        let j = serde_json::json!({
+            "scope":"site","entity_type":"invariant","text":"x","route":"bogus"
+        });
+        let a: RememberArgs = serde_json::from_value(j).unwrap();
+        assert!(a.validate().is_err());
+    }
+
+    // --- BB1: memory_episodes_since rejects project-b outright (source exclusion) ---
+
+    #[test]
+    fn episodes_since_rejects_project-b() {
+        let a = EpisodesSinceArgs { scope: Scope::ProjectB, since: 0, limit: 200 };
+        let e = a.validate().expect_err("project-b must be rejected before any query runs");
+        assert!(e.contains("project-b") && e.contains("excluded"));
+        // A non-project-b enabled scope validates.
+        EpisodesSinceArgs { scope: Scope::Site, since: 0, limit: 200 }
+            .validate()
+            .expect("site enumerates");
+    }
+
+    #[test]
+    fn episodes_since_defaults_limit() {
+        let j = serde_json::json!({ "scope":"site", "since": 1000 });
+        let a: EpisodesSinceArgs = serde_json::from_value(j).unwrap();
+        assert_eq!(a.limit, 200);
+    }
+
+    // --- BB1: memory_distill_candidate door — evidence-or-drop, lineage, project-b ---
+
+    fn base_candidate() -> serde_json::Value {
+        serde_json::json!({
+            "scope":"site","entity_type":"decision","text":"adopt Longhorn-on-XFS",
+            "confidence":0.8,"route":"add","evidence":"we dropped ZFS per ADR 0008",
+            "rationale":"ZFS/FIEMAP incompat","derived_from":["mem:site:ep:aaaa"]
+        })
+    }
+
+    #[test]
+    fn distill_candidate_valid_roundtrips() {
+        let a: DistillCandidateArgs = serde_json::from_value(base_candidate()).unwrap();
+        a.validate().expect("valid candidate");
+        assert_eq!(a.derived_from.join("|"), "mem:site:ep:aaaa");
+    }
+
+    #[test]
+    fn distill_candidate_project-b_rejected() {
+        let mut j = base_candidate();
+        j["scope"] = serde_json::json!("project-b");
+        let a: DistillCandidateArgs = serde_json::from_value(j).unwrap();
+        let e = a.validate().expect_err("no candidate may originate from project-b");
+        assert!(e.contains("project-b"));
+    }
+
+    #[test]
+    fn distill_candidate_evidence_or_drop() {
+        let mut j = base_candidate();
+        j["evidence"] = serde_json::json!("   ");
+        let a: DistillCandidateArgs = serde_json::from_value(j).unwrap();
+        assert!(a.validate().is_err(), "empty evidence span must be refused");
+    }
+
+    #[test]
+    fn distill_candidate_requires_lineage() {
+        let mut j = base_candidate();
+        j["derived_from"] = serde_json::json!([]);
+        let a: DistillCandidateArgs = serde_json::from_value(j).unwrap();
+        assert!(a.validate().is_err(), "empty derived_from must be refused");
+    }
+
+    #[test]
+    fn distill_candidate_decision_needs_rationale() {
+        let mut j = base_candidate();
+        j.as_object_mut().unwrap().remove("rationale");
+        let a: DistillCandidateArgs = serde_json::from_value(j).unwrap();
+        assert!(a.validate().is_err(), "a distilled Decision must carry a rationale");
+    }
+
+    #[test]
+    fn distill_candidate_update_needs_target() {
+        let mut j = base_candidate();
+        j["route"] = serde_json::json!("update");
+        // no supersedes → must be refused
+        let a: DistillCandidateArgs = serde_json::from_value(j.clone()).unwrap();
+        assert!(a.validate().is_err(), "update needs a target key");
+        j["supersedes"] = serde_json::json!("mem:site:deadbeef");
+        let a: DistillCandidateArgs = serde_json::from_value(j).unwrap();
+        a.validate().expect("update with target validates");
+    }
+
+    #[test]
+    fn distill_candidate_bad_route_rejected() {
+        let mut j = base_candidate();
+        j["route"] = serde_json::json!("noop");
+        let a: DistillCandidateArgs = serde_json::from_value(j).unwrap();
+        assert!(a.validate().is_err(), "noop is never a stored route");
+    }
+}

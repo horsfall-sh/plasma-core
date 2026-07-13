@@ -1,0 +1,1238 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! claude-memory — pure-Wasm agent-memory MCP service on Spin.
+//! Phase 1: MCP surface + typed ontology + policy gateway + embedder.
+//! Persistence (Redis) is Phase 2 — the store calls are stubbed here.
+
+mod embedder;
+mod ontology;
+mod store;
+
+use embedder::{Embedder, OllamaEmbedder};
+use http_body_util::BodyExt;
+use ontology::{
+    DeleteArgs, DistillCandidateArgs, EpisodeArgs, EpisodesSinceArgs, NnArgs, RecallArgs,
+    RememberArgs, SessionBriefArgs, StatsArgs,
+};
+use serde_json::{Value, json};
+use spin_sdk::http::{HeaderMap, HeaderName, HeaderValue, IntoResponse, Method, Request, StatusCode};
+use spin_sdk::http_service;
+
+const PROTOCOL_VERSION: &str = "2024-11-05";
+
+#[http_service]
+async fn handle(req: Request) -> impl IntoResponse {
+    // Capture metadata before consuming the streaming body.
+    let path = req.uri().path().to_string();
+    let is_post = *req.method() == Method::POST;
+    let auth = req
+        .headers()
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+
+    // Route: MCP lives at /mcp (the trigger is a catch-all).
+    if !path.ends_with("/mcp") {
+        return resp(StatusCode::NOT_FOUND, "text/plain", "not found".into());
+    }
+    if !is_post {
+        return resp(StatusCode::METHOD_NOT_ALLOWED, "text/plain", "method not allowed".into());
+    }
+
+    // --- policy gateway, step 1: bearer auth ---
+    let expected = spin_sdk::variables::get("bearer_token").await.unwrap_or_default();
+    let presented = auth.strip_prefix("Bearer ").unwrap_or("");
+    if expected.is_empty() || presented != expected {
+        return resp(StatusCode::UNAUTHORIZED, "text/plain", "unauthorized".into());
+    }
+
+    // --- read + parse JSON-RPC (streaming body must be collected) ---
+    let body = match req.into_body().collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(_) => return resp(StatusCode::BAD_REQUEST, "text/plain", "body read error".into()),
+    };
+    let rpc: Value = match serde_json::from_slice(body.as_ref()) {
+        Ok(v) => v,
+        Err(_) => return json_resp(rpc_error(Value::Null, -32700, "parse error")),
+    };
+    let id = rpc.get("id").cloned().unwrap_or(Value::Null);
+    let method = rpc.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let params = rpc.get("params").cloned().unwrap_or(json!({}));
+
+    // notifications carry no id and expect no result body
+    if method.starts_with("notifications/") {
+        return resp(StatusCode::ACCEPTED, "application/json", "{}".into());
+    }
+
+    let result: Result<Value, String> = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "claude-memory", "version": "0.1.0" }
+        })),
+        "tools/list" => Ok(tools_list()),
+        "tools/call" => tools_call(params).await,
+        _ => Err(format!("method not found: {method}")),
+    };
+
+    match result {
+        Ok(r) => json_resp(json!({"jsonrpc":"2.0","id":id,"result":r})),
+        Err(e) => json_resp(rpc_error(id, -32603, &e)),
+    }
+}
+
+fn tools_list() -> Value {
+    json!({ "tools": [
+        {
+            "name": "memory_remember",
+            "description": "Persist a durable memory (Invariant/Decision/Gotcha/CurrentState/Component). Decisions need a rationale; Gotchas need a root_cause.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "entity_type", "text"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
+                    "entity_type": {"type":"string","enum":["invariant","decision","gotcha","current_state","component"]},
+                    "text": {"type":"string"},
+                    "rationale": {"type":"string"},
+                    "root_cause": {"type":"string"},
+                    "source": {"type":"string"},
+                    "source_ref": {"type":"string"},
+                    "commit_sha": {"type":"string"},
+                    "repo": {"type":"string"},
+                    "paths": {"type":"array","items":{"type":"string"}},
+                    "confidence": {"type":"number","description":"0.0–1.0"},
+                    "transformation": {"type":"string","enum":["verbatim","distilled","summarized","inferred"]},
+                    "supersedes": {"type":"string"},
+                    "subject": {"type":"string"},
+                    "relation": {"type":"string"},
+                    "entities": {"type":"array","items":{"type":"string"}},
+                    "derived_from": {"type":"array","items":{"type":"string"},"description":"BB1 lineage: episode/session hashes this was derived from"},
+                    "route": {"type":"string","enum":["add","update","delete"],"description":"BB1 Mem0 route classification"}
+                }
+            }
+        },
+        {
+            "name": "memory_session_brief",
+            "description": "Assemble a deterministic, token-budgeted SessionStart brief for a scope (Invariants → Current State → recent Decisions) via pure TAG/NUMERIC filters — NO embedding, NO KNN, never touches Ollama. For proactive session-start injection; each line is prefixed with its [key] for supersede/delete.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
+                    "token_budget": {"type":"integer","description":"approx token budget; default 1200, clamped to [300,1500]"}
+                }
+            }
+        },
+        {
+            "name": "memory_recall",
+            "description": "Retrieve relevant memories for a scope by semantic + full-text search.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "query"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
+                    "query": {"type":"string"},
+                    "limit": {"type":"integer"},
+                    "include_episodes": {"type":"boolean","description":"also search session-history episodes (default false)"}
+                }
+            }
+        },
+        {
+            "name": "memory_ingest_episode",
+            "description": "Automated session-history capture (used by the memory-harvester). Stores a per-turn episode in the episodic lane, kept out of default curated recall.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "session_id", "created_at", "text"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
+                    "session_id": {"type":"string"},
+                    "created_at": {"type":"integer"},
+                    "text": {"type":"string"}
+                }
+            }
+        },
+        {
+            "name": "memory_delete",
+            "description": "Delete one memory by its key (shown in memory_recall / memory_remember output) — for curation. Scope-guarded: the key must belong to the given scope. Combine with memory_remember to supersede a stale entry (add the new one, delete the old).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "key"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
+                    "key": {"type":"string","description":"exact record key, e.g. mem:project-a:0123abcd4567ef89"}
+                }
+            }
+        },
+        {
+            "name": "memory_stats",
+            "description": "BB1 distiller reconcile: per-lane counts (episodic/curated/candidate) + oldest/newest created_at for a scope. Pure TAG/NUMERIC — no embedding, never touches Ollama. project-b is rejected (excluded from distillation).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]}
+                }
+            }
+        },
+        {
+            "name": "memory_episodes_since",
+            "description": "BB1 distiller enumerate: episodes with created_at >= since, time-sorted ASC (deterministic), for reconstructing session segments. No-embed. project-b is filtered at the source (-@scope:{project-b}) and scope=project-b is rejected outright — a project-b segment can never be enumerated into a distill batch.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "since"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "since": {"type":"integer","description":"lower bound (inclusive) on created_at, epoch seconds (the watermark)"},
+                    "limit": {"type":"integer","description":"max episodes to return (default 200)"}
+                }
+            }
+        },
+        {
+            "name": "memory_nn",
+            "description": "BB1 distiller dedup: raw nearest-neighbour over the CURATED lane — returns top-k neighbours with the RAW cosine_distance (absolute similarity), the dedup signal the fused recall score cannot express. Embeds text once (off-peak batch only).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "text"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "text": {"type":"string"},
+                    "k": {"type":"integer","description":"neighbours to return (default 5)"}
+                }
+            }
+        },
+        {
+            "name": "memory_distill_candidate",
+            "description": "BB1 distiller write: queue a typed candidate into the kind=candidate QUARANTINE lane (invisible to default recall; human promotion only — never auto-promoted to curated). Carries derived_from lineage, confidence, route (add|update|delete, executed only at the gate), and a verbatim evidence span (evidence-or-drop). source is forced to 'distiller'. project-b is rejected.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "entity_type", "text", "confidence", "derived_from", "route", "evidence"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "entity_type": {"type":"string","enum":["invariant","decision","gotcha","current_state","component"]},
+                    "text": {"type":"string"},
+                    "confidence": {"type":"number","description":"0.0–1.0 distiller self-rating"},
+                    "derived_from": {"type":"array","items":{"type":"string"},"description":"episode/session content hashes this was distilled from (lineage)"},
+                    "route": {"type":"string","enum":["add","update","delete"]},
+                    "evidence": {"type":"string","description":"verbatim span from the segment backing the claim"},
+                    "rationale": {"type":"string"},
+                    "root_cause": {"type":"string"},
+                    "supersedes": {"type":"string","description":"target curated key for update/delete"},
+                    "subject": {"type":"string"},
+                    "relation": {"type":"string"},
+                    "transformation": {"type":"string","enum":["verbatim","distilled","summarized","inferred"]},
+                    "entities": {"type":"array","items":{"type":"string"}}
+                }
+            }
+        }
+    ]})
+}
+
+async fn tools_call(params: Value) -> Result<Value, String> {
+    let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    match name {
+        "memory_remember" => {
+            // serde IS the schema gate: malformed payloads rejected here.
+            let a: RememberArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?; // write-discipline gate
+            let vec = embedder_from_vars().await?.embed(&a.text).await.map_err(|e| e.to_string())?;
+            let conn = redis_conn().await?;
+            store::ensure_index(&conn, vec.len()).await;
+            // CU2 (ADR 0017): normalize subject/relation ONCE and store the
+            // canonical form, so the stored TAG and the ledger key can never
+            // disagree. `None` ⇒ absent or normalizes to empty ⇒ un-keyed.
+            let norm_subject = a.subject.as_deref().map(store::normalize).filter(|s| !s.is_empty());
+            let norm_relation = a.relation.as_deref().map(store::normalize).filter(|s| !s.is_empty());
+            // Resolve QW2 write-path defaults + optional provenance/keying fields.
+            let meta = store::WriteMeta {
+                source_ref: a.source_ref.clone(),
+                commit_sha: a.commit_sha.clone(),
+                repo: a.repo.clone(),
+                paths: a.paths.as_ref().map(|v| v.join("|")),
+                confidence: a.confidence.unwrap_or(1.0),
+                transformation: a.transformation.clone().unwrap_or_else(|| "verbatim".into()),
+                supersedes: a.supersedes.clone(),
+                subject: norm_subject.clone(),
+                relation: norm_relation.clone(),
+                entities: a.entities.as_ref().map(|v| v.join("|")),
+                derived_from: a.derived_from.as_ref().map(|v| v.join("|")),
+                route: a.route.clone(),
+            };
+            let scope = a.scope.as_str();
+            let etype = a.entity_type.as_str();
+            let exempt = a.entity_type.decay_exempt();
+            let now = now_secs();
+            let src = a.source.as_deref().unwrap_or("");
+
+            // CU2 keyed write: a `current_state` write carrying BOTH subject and
+            // relation is a "supersede-by-key" intent (implicit trigger, PM
+            // decision). Auto-supersession is confined to CurrentState (§Scope &
+            // safety); every other case is a plain create.
+            let keyed = matches!(a.entity_type, ontology::EntityType::CurrentState)
+                && norm_subject.is_some()
+                && norm_relation.is_some();
+
+            if keyed {
+                let ns = norm_subject.as_deref().unwrap();
+                let nr = norm_relation.as_deref().unwrap();
+                // Step 2: prior live record(s) for the key.
+                let priors = store::find_live_keyed(&conn, scope, ns, nr)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                // Step 3: Invariant carve-out — fail closed BEFORE any mutation.
+                // If any prior live record for the key is a decay_exempt Invariant,
+                // REFUSE the auto-stamp and quarantine the proposed fact instead.
+                let mut invariant_prior: Option<String> = None;
+                for pkey in &priors {
+                    if let Ok(rec) = store::fetch_record(&conn, pkey).await {
+                        if rec.decay_exempt || rec.entity_type == "invariant" {
+                            invariant_prior = Some(pkey.clone());
+                            break;
+                        }
+                    }
+                }
+                if let Some(inv_key) = invariant_prior {
+                    let cand = store::remember_candidate(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    return Ok(tool_text(format!(
+                        "review required — supersession of Invariant {inv_key} needs human review; \
+                         new record stored as a candidate (kind=candidate, hidden from default recall) \
+                         and the prior Invariant left live. scope={scope} key={cand}"
+                    )));
+                }
+                // Step 4: atomic stamp(priors) + write(new).
+                let key = store::stamp_and_write(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec, &priors)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let stamped = priors.iter().filter(|k| *k != &key).count();
+                return Ok(tool_text(format!(
+                    "stored — scope={scope} type={etype} key={key} decay_exempt={exempt} \
+                     keyed=({ns}|{nr}) superseded={stamped}"
+                )));
+            }
+
+            let key = store::remember(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(tool_text(format!(
+                "stored — scope={scope} type={etype} key={key} decay_exempt={exempt}"
+            )))
+        }
+        "memory_recall" => {
+            let a: RecallArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            if !a.scope.is_enabled() {
+                return Err(format!("scope '{}' is disabled", a.scope.as_str()));
+            }
+            let qvec = embedder_from_vars().await?.embed(&a.query).await.map_err(|e| e.to_string())?;
+            let conn = redis_conn().await?;
+            store::ensure_index(&conn, qvec.len()).await;
+            let pool = a.limit.max(1) * 4; // candidate pool per lane
+            // CU2 election mode: as_of (time-travel) > include_history > default (live).
+            let mode = if let Some(t) = a.as_of {
+                Election::AsOf(t)
+            } else if a.include_history {
+                Election::History
+            } else {
+                Election::Live
+            };
+            // Curated recall excludes the episodic + candidate lanes unless asked,
+            // and (default only) filters to the live version via `@active:{1}`
+            // (CU2). History / as_of drop the live filter to see the whole timeline.
+            let filter = recall_filter(a.include_episodes, mode);
+            let knn = store::knn_keys(&conn, a.scope.as_str(), &filter, &qvec, pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            let terms = sanitize_terms(&a.query);
+            let txt = if terms.is_empty() {
+                Vec::new()
+            } else {
+                store::text_keys(&conn, a.scope.as_str(), &filter, &terms, pool).await.unwrap_or_default()
+            };
+            // Fuse (RRF), fetch, THEN elect the live version per ledger key (CU2
+            // fuse-stage election — deterministic, before the decay-weight sort),
+            // THEN decay-weight (Invariants exempt).
+            let fused = rrf(&[knn, txt]);
+            let mut items: Vec<(f64, store::Record)> = Vec::new();
+            for (key, base) in fused.into_iter().take(pool) {
+                if let Ok(rec) = store::fetch_record(&conn, &key).await {
+                    items.push((base, rec));
+                }
+            }
+            let elected = elect(a.scope.as_str(), items, mode);
+            let now = now_secs();
+            let mut scored: Vec<(f64, store::Record, Option<String>)> = Vec::new();
+            for (base, rec, note) in elected {
+                let w = decay_weight(rec.created_at, now, rec.decay_exempt);
+                scored.push((base * w, rec, note));
+            }
+            scored.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
+            scored.truncate(a.limit);
+            if scored.is_empty() {
+                return Ok(tool_text(format!("no memories found in scope={}", a.scope.as_str())));
+            }
+            let body = scored
+                .iter()
+                .map(|(s, r, note)| {
+                    let line = render_recall_line(r, *s);
+                    match note {
+                        // Annotate a superseded member (never silently drop it) in
+                        // the `[key=]` channel — the `(superseded_by …)` suffix sits
+                        // OUTSIDE the brackets so the CU1 parser's [key=…] token is
+                        // unaffected. Only appears under include_history / as_of.
+                        Some(sk) => format!("{line} (superseded_by {sk})"),
+                        None => line,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(tool_text(format!("{} memor(ies) in scope={}:\n{}", scored.len(), a.scope.as_str(), body)))
+        }
+        "memory_ingest_episode" => {
+            let a: EpisodeArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            if !a.scope.is_enabled() {
+                return Err(format!("scope '{}' is disabled", a.scope.as_str()));
+            }
+            if a.text.trim().is_empty() {
+                return Err("episode text empty".into());
+            }
+            let vec = embedder_from_vars().await?.embed(&a.text).await.map_err(|e| e.to_string())?;
+            let conn = redis_conn().await?;
+            store::ensure_index(&conn, vec.len()).await;
+            let key = store::ingest_episode(&conn, a.scope.as_str(), &a.session_id, a.created_at, &a.text, &vec)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(tool_text(format!("episode stored — scope={} session={} key={}", a.scope.as_str(), a.session_id, key)))
+        }
+        "memory_delete" => {
+            let a: DeleteArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            if !a.scope.is_enabled() {
+                return Err(format!("scope '{}' is disabled", a.scope.as_str()));
+            }
+            // Scope-isolation guard: the key MUST carry this scope's prefix, so a
+            // caller can never delete across scopes (esp. hard-isolated project-b).
+            let prefix = format!("mem:{}:", a.scope.as_str());
+            if !a.key.starts_with(&prefix) {
+                return Err(format!(
+                    "key '{}' is not in scope '{}' (must start with '{}')",
+                    a.key, a.scope.as_str(), prefix
+                ));
+            }
+            let conn = redis_conn().await?;
+            let rec = store::fetch_record(&conn, &a.key).await.map_err(|e| e.to_string())?;
+            if rec.text.is_empty() && rec.created_at == 0 {
+                return Ok(tool_text(format!(
+                    "no memory found for key={} in scope={}",
+                    a.key, a.scope.as_str()
+                )));
+            }
+            store::delete(&conn, &a.key).await.map_err(|e| e.to_string())?;
+            let snippet: String = rec.text.chars().take(80).collect();
+            Ok(tool_text(format!(
+                "deleted — scope={} type={} key={} text=\"{}\"",
+                a.scope.as_str(), rec.entity_type, a.key, snippet
+            )))
+        }
+        "memory_session_brief" => {
+            let a: SessionBriefArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            if !a.scope.is_enabled() {
+                return Err(format!("scope '{}' is disabled", a.scope.as_str()));
+            }
+            let budget = clamp_budget(a.token_budget);
+            // ADR 0016 (TAG-only, no-embed): this handler constructs NO Embedder
+            // and issues NO KNN/embed call. It touches only Redis via one pure
+            // TAG/NUMERIC FT.SEARCH partition query per BRIEF_PARTITIONS entry.
+            let conn = redis_conn().await?;
+            // Fetch each partition in BRIEF_PARTITIONS order (the ORDERING SEAM);
+            // the brief's section order is exactly this list's order.
+            let mut sections: Vec<(&str, &str, Vec<store::Record>)> =
+                Vec::with_capacity(BRIEF_PARTITIONS.len());
+            for &(heading, entity_type, cap) in BRIEF_PARTITIONS {
+                let recs = brief_fetch(&conn, a.scope.as_str(), entity_type, cap).await?;
+                sections.push((heading, entity_type, recs));
+            }
+            Ok(tool_text(assemble_brief(a.scope.as_str(), &sections, budget)))
+        }
+        "memory_stats" => {
+            let a: StatsArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            // ADR 0016 no-embed: constructs NO Embedder; pure TAG/NUMERIC counts.
+            let conn = redis_conn().await?;
+            let scope = a.scope.as_str();
+            let mut lines = vec![format!("stats scope={scope}:")];
+            for kind in ["episodic", "curated", "candidate"] {
+                let s = store::lane_stats(&conn, scope, kind).await.map_err(|e| e.to_string())?;
+                let ext = match (s.oldest, s.newest) {
+                    (Some(o), Some(n)) => format!(" oldest={o} newest={n}"),
+                    _ => String::new(),
+                };
+                lines.push(format!("  {kind}: count={}{ext}", s.count));
+            }
+            Ok(tool_text(lines.join("\n")))
+        }
+        "memory_episodes_since" => {
+            let a: EpisodesSinceArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            // Rejects scope=project-b BEFORE any query runs (source exclusion).
+            a.validate()?;
+            // ADR 0016 no-embed: deterministic time-sorted enumeration.
+            let conn = redis_conn().await?;
+            let eps = store::episodes_since(&conn, a.scope.as_str(), a.since, a.limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            if eps.is_empty() {
+                return Ok(tool_text(format!(
+                    "no episodes in scope={} since {}",
+                    a.scope.as_str(), a.since
+                )));
+            }
+            let body = eps
+                .iter()
+                .map(|e| format!("{}\t{}\t[key={}]", e.created_at, e.session_id, e.key))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(tool_text(format!(
+                "{} episode(s) in scope={} since {} (created_at\tsession_id\t[key], ASC):\n{}",
+                eps.len(), a.scope.as_str(), a.since, body
+            )))
+        }
+        "memory_nn" => {
+            let a: NnArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            let qvec = embedder_from_vars().await?.embed(&a.text).await.map_err(|e| e.to_string())?;
+            let conn = redis_conn().await?;
+            store::ensure_index(&conn, qvec.len()).await;
+            // Curated lane only (exclude episodic+candidate, live versions) — the
+            // dedup baseline is what recall would actually serve.
+            let filter = recall_filter(false, Election::Live);
+            let neighbors = store::knn_scored(&conn, a.scope.as_str(), &filter, &qvec, a.k.max(1))
+                .await
+                .map_err(|e| e.to_string())?;
+            if neighbors.is_empty() {
+                return Ok(tool_text(format!(
+                    "no curated neighbours in scope={}",
+                    a.scope.as_str()
+                )));
+            }
+            let body = neighbors
+                .iter()
+                .map(|n| format!(
+                    "cosine_distance={:.6} [{}] {} [key={}]",
+                    n.cosine_distance, n.entity_type, n.text, n.key
+                ))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(tool_text(format!(
+                "{} curated neighbour(s) in scope={} (raw cosine_distance, nearest first):\n{}",
+                neighbors.len(), a.scope.as_str(), body
+            )))
+        }
+        "memory_distill_candidate" => {
+            let a: DistillCandidateArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?; // evidence-or-drop, lineage, project-b, route all gated here
+            let vec = embedder_from_vars().await?.embed(&a.text).await.map_err(|e| e.to_string())?;
+            let conn = redis_conn().await?;
+            store::ensure_index(&conn, vec.len()).await;
+            // Normalize the CU2 key halves (only meaningful for a keyed update),
+            // exactly as memory_remember does — the stored TAG and the ledger key
+            // can never disagree.
+            let norm_subject = a.subject.as_deref().map(store::normalize).filter(|s| !s.is_empty());
+            let norm_relation = a.relation.as_deref().map(store::normalize).filter(|s| !s.is_empty());
+            let meta = store::WriteMeta {
+                // The verbatim evidence span rides in source_ref for human review.
+                source_ref: Some(format!("evidence: {}", a.evidence)),
+                confidence: a.confidence,
+                transformation: a.transformation.clone().unwrap_or_else(|| "distilled".into()),
+                supersedes: a.supersedes.clone(),
+                subject: norm_subject,
+                relation: norm_relation,
+                entities: a.entities.as_ref().map(|v| v.join("|")),
+                derived_from: Some(a.derived_from.join("|")),
+                route: Some(a.route.clone()),
+                ..Default::default()
+            };
+            let scope = a.scope.as_str();
+            let etype = a.entity_type.as_str();
+            let exempt = a.entity_type.decay_exempt();
+            let now = now_secs();
+            // ALWAYS the candidate lane (kind=candidate). No auto-promotion path
+            // exists in code — promotion is human-only via /pm-sync (ADR 0018).
+            let key = store::remember_candidate(&conn, scope, etype, exempt, now, &a.text, "distiller", &meta, &vec)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(tool_text(format!(
+                "candidate queued — scope={scope} type={etype} route={} key={key} \
+                 derived_from={} (kind=candidate; hidden from default recall; human promotion only — NOT auto-promoted)",
+                a.route, a.derived_from.join("|")
+            )))
+        }
+        _ => Err(format!("unknown tool: {name}")),
+    }
+}
+
+async fn redis_conn() -> Result<spin_sdk::redis::Connection, String> {
+    let addr = spin_sdk::variables::get("redis_address").await.map_err(|e| e.to_string())?;
+    spin_sdk::redis::Connection::open(&addr).await.map_err(|e| format!("redis open: {e:?}"))
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+// --- Phase 3 retrieval scoring (pure, deterministic, hot-swappable) ---
+
+/// Query → RediSearch full-text terms (OR-joined alnum words).
+fn sanitize_terms(q: &str) -> String {
+    q.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(|w| w.to_lowercase())
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// Reciprocal Rank Fusion across lanes (rank-only, scale-free).
+fn rrf(lanes: &[Vec<String>]) -> Vec<(String, f64)> {
+    use std::collections::HashMap;
+    const K: f64 = 60.0;
+    let mut scores: HashMap<String, f64> = HashMap::new();
+    for lane in lanes {
+        for (rank, key) in lane.iter().enumerate() {
+            *scores.entry(key.clone()).or_insert(0.0) += 1.0 / (K + rank as f64 + 1.0);
+        }
+    }
+    let mut v: Vec<(String, f64)> = scores.into_iter().collect();
+    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    v
+}
+
+// --- CU2 deterministic live-version election (ADR 0017) ---
+
+/// How the fuse-stage election resolves each ledger-key group.
+#[derive(Clone, Copy, PartialEq)]
+enum Election {
+    /// Default recall: keep only the elected live version per key.
+    Live,
+    /// `include_history`: keep all versions, annotate the non-elected as superseded.
+    History,
+    /// `as_of t`: keep only the version live at instant `t` per key (`valid_to`
+    /// exclusive: live at `t` iff `created_at ≤ t` and (`valid_to==0` or `valid_to>t`)).
+    AsOf(i64),
+}
+
+/// Assemble the RediSearch prefilter for a recall (applied to both lanes).
+/// Default recall excludes the episodic + candidate lanes and filters to the
+/// live version (`@active:{1}`); `include_history` / `as_of` (any non-`Live`
+/// mode) drop `@active:{1}` so the whole timeline reaches the election. Pure.
+fn recall_filter(include_episodes: bool, mode: Election) -> String {
+    let base = if include_episodes { "" } else { "-@kind:{episodic|candidate} " };
+    if matches!(mode, Election::Live) {
+        format!("{base}@active:{{1}} ")
+    } else {
+        base.to_string()
+    }
+}
+
+/// Within one ledger-key group, elect the live member: **arg-max(created_at)**,
+/// tie-broken by **lexicographic-max record key** (a total order → determinism,
+/// CU2 Acceptance #8). For `as_of`, only versions live at `t` are candidates
+/// (may be `None` if the key had no version yet at `t`). Pure.
+fn elect_index(items: &[(f64, store::Record)], idxs: &[usize], mode: Election) -> Option<usize> {
+    let live_at = |i: usize| -> bool {
+        match mode {
+            Election::AsOf(t) => {
+                let r = &items[i].1;
+                r.created_at <= t && (r.valid_to == 0 || r.valid_to > t)
+            }
+            _ => true,
+        }
+    };
+    let mut best: Option<usize> = None;
+    for &i in idxs {
+        if !live_at(i) {
+            continue;
+        }
+        best = Some(match best {
+            None => i,
+            Some(b) => {
+                let ri = &items[i].1;
+                let rb = &items[b].1;
+                if ri.created_at > rb.created_at
+                    || (ri.created_at == rb.created_at && ri.key > rb.key)
+                {
+                    i
+                } else {
+                    b
+                }
+            }
+        });
+    }
+    best
+}
+
+/// Group fused hits by canonical ledger key and elect the live version per group
+/// (`elect_index`). Un-keyed hits (no subject/relation) pass through untouched.
+/// Returns `(base_score, record, superseded_note)` preserving first-appearance
+/// order; `note` is `Some(<superseder key>)` only for a non-elected member
+/// surfaced under `History`. Pure — no I/O, no embedding (CU2 §Purity).
+fn elect(
+    scope: &str,
+    items: Vec<(f64, store::Record)>,
+    mode: Election,
+) -> Vec<(f64, store::Record, Option<String>)> {
+    use std::collections::HashMap;
+    // Group keyed items; remember each item's group (None ⇒ un-keyed pass-through).
+    let mut group_of: Vec<Option<String>> = Vec::with_capacity(items.len());
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, (_, rec)) in items.iter().enumerate() {
+        let lk = store::ledger_key(scope, &rec.subject, &rec.relation);
+        if let Some(ref k) = lk {
+            groups.entry(k.clone()).or_default().push(i);
+        }
+        group_of.push(lk);
+    }
+    // Elect once per group: (elected index, elected record key).
+    let mut elected: HashMap<String, (Option<usize>, Option<String>)> = HashMap::new();
+    for (k, idxs) in &groups {
+        let pick = elect_index(&items, idxs, mode);
+        let pkey = pick.map(|i| items[i].1.key.clone());
+        elected.insert(k.clone(), (pick, pkey));
+    }
+    // Emit in order.
+    let mut out = Vec::with_capacity(items.len());
+    for (i, (base, rec)) in items.into_iter().enumerate() {
+        match &group_of[i] {
+            None => out.push((base, rec, None)), // un-keyed pass-through
+            Some(k) => {
+                let (pick, pkey) = elected.get(k).cloned().unwrap_or((None, None));
+                if Some(i) == pick {
+                    out.push((base, rec, None));
+                } else {
+                    match mode {
+                        // Live / as_of: the non-elected members are dropped (a
+                        // stale `active=1` slipping the filter is caught here).
+                        Election::Live | Election::AsOf(_) => {}
+                        // History: keep + annotate the superseder.
+                        Election::History => {
+                            let note = if !rec.superseded_by.is_empty() {
+                                Some(rec.superseded_by.clone())
+                            } else {
+                                pkey.clone()
+                            };
+                            out.push((base, rec, note));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Recency weight, half-life 30d. Invariants (decay_exempt) never decay.
+fn decay_weight(created_at: i64, now: i64, exempt: bool) -> f64 {
+    if exempt {
+        return 1.0;
+    }
+    const HALF_LIFE_DAYS: f64 = 30.0;
+    let age_days = (now - created_at).max(0) as f64 / 86_400.0;
+    0.5f64.powf(age_days / HALF_LIFE_DAYS)
+}
+
+// --- QW1 SessionStart brief (ADR 0016: TAG-only, no-embed) ---
+
+/// Per-partition candidate caps (bound the assembly set — a pathological corpus
+/// can't blow up the brief).
+const INV_CAP: usize = 12;
+const CUR_CAP: usize = 8;
+const DEC_CAP: usize = 10;
+
+// ORDERING SEAM (docs/pm/specs/claude-memory/PROJECT-PARK-RESUME.md): the brief's
+// section order IS this list's order — a future ProjectState partition prepends
+// here to sit at the top of the brief. Nothing else may assume Invariants-first;
+// the "never fully starve the first Invariant" rule is re-keyed to whichever
+// entry has entity_type == "invariant", so it holds regardless of list order.
+// Heading strings are emitted verbatim (`## …`); do not change the text.
+const BRIEF_PARTITIONS: &[(&str /*heading*/, &str /*entity_type*/, usize /*cap*/)] = &[
+    ("## Invariants", "invariant", INV_CAP),
+    ("## Current State", "current_state", CUR_CAP),
+    ("## Recent Decisions", "decision", DEC_CAP),
+];
+
+/// Clamp the requested budget to `[300, 1500]` (default 1200 comes from serde).
+fn clamp_budget(n: usize) -> usize {
+    n.clamp(300, 1500)
+}
+
+/// Fetch one partition for the brief: TAG-only key query (NO embed) then HMGET
+/// each record. Keys arrive `created_at DESC`; order is preserved.
+async fn brief_fetch(
+    conn: &spin_sdk::redis::Connection,
+    scope: &str,
+    entity_type: &str,
+    cap: usize,
+) -> Result<Vec<store::Record>, String> {
+    let keys = store::brief_keys(conn, scope, entity_type, cap)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut recs = Vec::with_capacity(keys.len());
+    for k in keys {
+        if let Ok(r) = store::fetch_record(conn, &k).await {
+            recs.push(r);
+        }
+    }
+    Ok(recs)
+}
+
+/// `ceil(chars / 4)` token estimate — a pure integer function, no tokenizer,
+/// no Ollama (ADR 0016). Deliberately conservative when summed per-line (sum of
+/// per-line ceils ≥ ceil of the total), so the rendered brief's own
+/// `ceil(chars/4)` never exceeds the budget we walked against.
+fn est_tokens(chars: usize) -> usize {
+    chars.div_ceil(4)
+}
+
+fn brief_line(r: &store::Record) -> String {
+    format!("[{}] ({}) {}", r.key, r.entity_type, r.text)
+}
+
+/// Text-truncate a single record's line to fit `avail_tokens` (with an `…`
+/// marker) — used only to guarantee the first Invariant is never fully starved.
+fn truncate_line(r: &store::Record, avail_tokens: usize) -> String {
+    let prefix = format!("[{}] ({}) ", r.key, r.entity_type);
+    let max_chars = avail_tokens.saturating_mul(4).saturating_sub(1); // -1 for the newline
+    let prefix_chars = prefix.chars().count();
+    // If even the prefix + ellipsis won't fit, still emit prefix + ellipsis so a
+    // load-bearing invariant is never entirely dropped (never fully starve).
+    if max_chars <= prefix_chars + 1 {
+        return format!("{prefix}…");
+    }
+    let text_budget = max_chars - prefix_chars - 1;
+    let truncated: String = r.text.chars().take(text_budget).collect();
+    format!("{prefix}{truncated}…")
+}
+
+/// Assemble the brief in `sections` order — the ORDERING SEAM. Each section is
+/// `(heading, entity_type, records)`, records already `created_at DESC`; sections
+/// render in the given list order (today: Invariants → Current State → recent
+/// Decisions). Walk the concatenated list and stop at the first item that would
+/// push the running estimate over `budget` (prefix truncation — never
+/// skip-and-continue), so earlier sections always win the budget. The first
+/// Invariant (the section whose entity_type is `invariant`, wherever it sits in
+/// the list) is always included (text-truncated if it alone exceeds budget).
+/// Empty partitions omit their header. Pure Redis→string.
+fn assemble_brief(
+    scope: &str,
+    sections: &[(&str, &str, Vec<store::Record>)],
+    budget: usize,
+) -> String {
+    let label = format!(
+        "claude-memory brief (scope={scope}) — may already answer this; supersede/delete stale items by [key]."
+    );
+    let mut out = label.clone();
+    let mut running = est_tokens(label.chars().count());
+    // Re-key the "never starve" rule to the invariant partition's position in the
+    // list, so it holds regardless of ordering (seam: a prepended ProjectState
+    // partition must not become the un-starvable one).
+    let inv_idx = sections.iter().position(|(_, et, _)| *et == "invariant");
+    let mut any_item = false;
+    for (si, (header, _et, recs)) in sections.iter().enumerate() {
+        let mut header_written = false;
+        for r in recs.iter() {
+            let line = brief_line(r);
+            // +1 char per piece accounts for the joining newline (keeps the
+            // running estimate an upper bound on the final string's tokens).
+            let header_cost = if header_written {
+                0
+            } else {
+                est_tokens(header.chars().count() + 1)
+            };
+            let line_cost = est_tokens(line.chars().count() + 1);
+            let fits = running + header_cost + line_cost <= budget;
+            if !fits {
+                if !any_item && Some(si) == inv_idx {
+                    // Never fully starve Invariants: force the first invariant in,
+                    // text-truncated to fit, then stop.
+                    let avail = budget.saturating_sub(running + header_cost);
+                    let tline = truncate_line(r, avail);
+                    out.push('\n');
+                    out.push_str(header);
+                    out.push('\n');
+                    out.push_str(&tline);
+                    return out;
+                }
+                if !any_item {
+                    // No invariants (yet) and the first item of this partition
+                    // already overflows → emit that partition's header only.
+                    out.push('\n');
+                    out.push_str(header);
+                    return out;
+                }
+                // Prefix truncation: stop the whole walk at the first overflow.
+                return out;
+            }
+            if !header_written {
+                out.push('\n');
+                out.push_str(header);
+                running += header_cost;
+                header_written = true;
+            }
+            out.push('\n');
+            out.push_str(&line);
+            running += line_cost;
+            any_item = true;
+        }
+    }
+    out
+}
+
+/// Render one `memory_recall` result line.
+///
+/// LOAD-BEARING CONTRACT: the CU1 eval harness (`cmd/memory-eval` in
+/// ops-repo, see docs/pm/specs/claude-memory/CU1-eval-harness.md) parses
+/// the trailing `[key=mem:<scope>:<hex>]` token from each line, in appearance
+/// order, to recover the ranked retrieved-key list. Do NOT drop or reshape the
+/// `[key=...]` suffix without updating that parser — `recall_line_emits_key_suffix`
+/// guards it so a refactor can't silently break the harness.
+fn render_recall_line(rec: &store::Record, score: f64) -> String {
+    format!("[{}] {} (score {:.3}) [key={}]", rec.entity_type, rec.text, score, rec.key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn decay_carveout() {
+        let now = 100 * 86_400;
+        // Invariant: no decay even when old.
+        assert_eq!(decay_weight(0, now, true), 1.0);
+        // Gotcha: 100 days old at 30d half-life → heavily decayed.
+        let w = decay_weight(0, now, false);
+        assert!(w > 0.05 && w < 0.2, "got {w}");
+        // Fresh non-exempt ≈ 1.0
+        assert!(decay_weight(now, now, false) > 0.99);
+    }
+    // --- CU1 recall-output contract (guardrail b) ---
+    // The eval harness depends on each recall line ending with a
+    // `[key=mem:<scope>:<hex>]` token. This test pins that suffix so a recall
+    // refactor cannot silently drop the channel the harness parses.
+    #[test]
+    fn recall_line_emits_key_suffix() {
+        let r = rec("mem:site:ce9ca68815a9655c", "gotcha", "cilium mtu 1450 fix");
+        let line = render_recall_line(&r, 0.027);
+        assert!(
+            line.ends_with("[key=mem:site:ce9ca68815a9655c]"),
+            "recall line must end with the [key=...] token (CU1 parse contract): {line}"
+        );
+        // Full shape: [entity_type] text (score X.XXX) [key=...]
+        assert_eq!(
+            line,
+            "[gotcha] cilium mtu 1450 fix (score 0.027) [key=mem:site:ce9ca68815a9655c]"
+        );
+    }
+
+    #[test]
+    fn rrf_fuses_ranks() {
+        let a = vec!["x".to_string(), "y".to_string()];
+        let b = vec!["y".to_string(), "z".to_string()];
+        let fused = rrf(&[a, b]);
+        // y appears in both lanes → ranked first.
+        assert_eq!(fused[0].0, "y");
+    }
+
+    // --- QW1 brief assembly / budget (pure, no I/O) ---
+
+    fn rec(key: &str, etype: &str, text: &str) -> store::Record {
+        store::Record {
+            key: key.to_string(),
+            text: text.to_string(),
+            entity_type: etype.to_string(),
+            decay_exempt: etype == "invariant",
+            active: true,
+            ..Default::default()
+        }
+    }
+
+    // --- CU2 fuse-stage election helpers/tests (pure, no I/O) ---
+
+    /// A keyed CurrentState record for election tests.
+    fn krec(key: &str, created_at: i64, subject: &str, relation: &str, active: bool, valid_to: i64, superseded_by: &str) -> store::Record {
+        store::Record {
+            key: key.to_string(),
+            text: format!("text of {key}"),
+            entity_type: "current_state".to_string(),
+            created_at,
+            decay_exempt: false,
+            subject: subject.to_string(),
+            relation: relation.to_string(),
+            active,
+            valid_to,
+            superseded_by: superseded_by.to_string(),
+        }
+    }
+
+    #[test]
+    fn recall_filter_assembly() {
+        // Default (Live): exclude episodic+candidate, filter to live.
+        assert_eq!(recall_filter(false, Election::Live), "-@kind:{episodic|candidate} @active:{1} ");
+        // include_history / as_of drop @active:{1}.
+        assert_eq!(recall_filter(false, Election::History), "-@kind:{episodic|candidate} ");
+        assert_eq!(recall_filter(false, Election::AsOf(100)), "-@kind:{episodic|candidate} ");
+        // include_episodes drops the lane exclusions (but Live still filters live).
+        assert_eq!(recall_filter(true, Election::Live), "@active:{1} ");
+        assert_eq!(recall_filter(true, Election::History), "");
+    }
+
+    #[test]
+    fn election_argmax_created_at_default() {
+        // Two versions of the same key; the newer (created_at) is the live one.
+        let old = krec("mem:site:aaaa", 100, "svc:ingress", "controller", false, 200, "mem:site:bbbb");
+        let new = krec("mem:site:bbbb", 200, "svc:ingress", "controller", true, 0, "");
+        // Order: old first, new second — election must still pick `new`.
+        let items = vec![(0.9, old), (0.8, new)];
+        let out = elect("site", items, Election::Live);
+        assert_eq!(out.len(), 1, "only the elected live member survives under default recall");
+        assert_eq!(out[0].1.key, "mem:site:bbbb");
+        assert!(out[0].2.is_none());
+    }
+
+    #[test]
+    fn election_tiebreak_lexicographic_max_key() {
+        // Same created_at → lexicographic-MAX key wins (total order → determinism).
+        let a = krec("mem:site:aaaa", 100, "s", "r", true, 0, "");
+        let b = krec("mem:site:cccc", 100, "s", "r", true, 0, "");
+        let items = vec![(0.5, a), (0.5, b)];
+        let out = elect("site", items, Election::Live);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1.key, "mem:site:cccc");
+    }
+
+    #[test]
+    fn election_unkeyed_passthrough() {
+        // Records without subject/relation are never grouped/elected.
+        let items = vec![
+            (0.9, rec("mem:site:u1", "gotcha", "g1")),
+            (0.8, rec("mem:site:u2", "decision", "d1")),
+        ];
+        let out = elect("site", items, Election::Live);
+        assert_eq!(out.len(), 2, "un-keyed hits pass through untouched");
+        assert_eq!(out[0].1.key, "mem:site:u1");
+        assert_eq!(out[1].1.key, "mem:site:u2");
+    }
+
+    #[test]
+    fn election_distinct_subjects_not_merged() {
+        // Two DIFFERENT subjects must remain two independent timelines.
+        let a = krec("mem:site:aaaa", 100, "svc:ingress", "controller", true, 0, "");
+        let b = krec("mem:site:bbbb", 100, "svc:storage", "chosen", true, 0, "");
+        let out = elect("site", vec![(0.5, a), (0.5, b)], Election::Live);
+        assert_eq!(out.len(), 2, "distinct subjects are distinct keys, both live");
+    }
+
+    #[test]
+    fn election_history_keeps_and_annotates() {
+        let old = krec("mem:site:aaaa", 100, "svc:ingress", "controller", false, 200, "mem:site:bbbb");
+        let new = krec("mem:site:bbbb", 200, "svc:ingress", "controller", true, 0, "");
+        let out = elect("site", vec![(0.9, old), (0.8, new)], Election::History);
+        assert_eq!(out.len(), 2, "include_history returns all versions");
+        // The old one is annotated with its superseder; the new one is clean.
+        let annotated: Vec<_> = out.iter().filter(|(_, _, n)| n.is_some()).collect();
+        assert_eq!(annotated.len(), 1);
+        assert_eq!(annotated[0].1.key, "mem:site:aaaa");
+        assert_eq!(annotated[0].2.as_deref(), Some("mem:site:bbbb"));
+    }
+
+    #[test]
+    fn election_as_of_boundary_valid_to_exclusive() {
+        // old: created 100, valid_to 200 (superseded at 200). new: created 200.
+        let old = krec("mem:site:aaaa", 100, "svc:ingress", "controller", false, 200, "mem:site:bbbb");
+        let new = krec("mem:site:bbbb", 200, "svc:ingress", "controller", true, 0, "");
+        let mk = || vec![(0.9, old.clone()), (0.8, new.clone())];
+        // as_of=150 (before supersession): the OLD version is live.
+        let out = elect("site", mk(), Election::AsOf(150));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1.key, "mem:site:aaaa");
+        // as_of=200 == valid_to: valid_to is EXCLUSIVE, so old is NOT live; new
+        // (created_at==200 ≤ 200) IS live → new elected.
+        let out = elect("site", mk(), Election::AsOf(200));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1.key, "mem:site:bbbb");
+        // as_of=199 (< valid_to): old still live.
+        let out = elect("site", mk(), Election::AsOf(199));
+        assert_eq!(out[0].1.key, "mem:site:aaaa");
+        // as_of=50 (before either existed): neither live → group empty.
+        let out = elect("site", mk(), Election::AsOf(50));
+        assert_eq!(out.len(), 0);
+    }
+
+    #[test]
+    fn election_deterministic_two_runs_identical() {
+        let mk = || vec![
+            (0.9, krec("mem:site:aaaa", 100, "svc:ingress", "controller", false, 200, "mem:site:bbbb")),
+            (0.8, krec("mem:site:bbbb", 200, "svc:ingress", "controller", true, 0, "")),
+            (0.7, rec("mem:site:u1", "gotcha", "g1")),
+        ];
+        let a = elect("site", mk(), Election::Live);
+        let b = elect("site", mk(), Election::Live);
+        let keys = |v: &Vec<(f64, store::Record, Option<String>)>| v.iter().map(|(_, r, _)| r.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&a), keys(&b));
+    }
+
+    /// Build the current 3-partition list in canonical BRIEF_PARTITIONS order
+    /// (Invariants → Current State → recent Decisions) — the input to the
+    /// list-driven `assemble_brief`.
+    fn secs3(
+        inv: &[store::Record],
+        cur: &[store::Record],
+        dec: &[store::Record],
+    ) -> Vec<(&'static str, &'static str, Vec<store::Record>)> {
+        vec![
+            ("## Invariants", "invariant", inv.to_vec()),
+            ("## Current State", "current_state", cur.to_vec()),
+            ("## Recent Decisions", "decision", dec.to_vec()),
+        ]
+    }
+
+    #[test]
+    fn brief_clamp_budget() {
+        assert_eq!(clamp_budget(50), 300);
+        assert_eq!(clamp_budget(1200), 1200);
+        assert_eq!(clamp_budget(99999), 1500);
+    }
+
+    #[test]
+    fn brief_partition_order_and_key_prefix() {
+        let inv = vec![rec("mem:h:i1", "invariant", "wired net only")];
+        let cur = vec![rec("mem:h:c1", "current_state", "5 nodes live")];
+        let dec = vec![rec("mem:h:d1", "decision", "drop ZFS")];
+        let b = assemble_brief("site", &secs3(&inv, &cur, &dec), 1500);
+        // Every line carries its [key].
+        assert!(b.contains("[mem:h:i1] (invariant) wired net only"));
+        assert!(b.contains("[mem:h:c1] (current_state) 5 nodes live"));
+        assert!(b.contains("[mem:h:d1] (decision) drop ZFS"));
+        // Headers present; Invariants precede Current State precede Decisions.
+        let pi = b.find("## Invariants").unwrap();
+        let pc = b.find("## Current State").unwrap();
+        let pd = b.find("## Recent Decisions").unwrap();
+        assert!(pi < pc && pc < pd);
+        assert!(b.find("mem:h:i1").unwrap() < b.find("mem:h:c1").unwrap());
+        assert!(b.find("mem:h:c1").unwrap() < b.find("mem:h:d1").unwrap());
+        // Whole rendered brief respects the budget estimate.
+        assert!(est_tokens(b.chars().count()) <= 1500);
+    }
+
+    #[test]
+    fn brief_empty_partitions_omit_headers() {
+        let inv = vec![rec("mem:h:i1", "invariant", "x")];
+        let b = assemble_brief("site", &secs3(&inv, &[], &[]), 1500);
+        assert!(b.contains("## Invariants"));
+        assert!(!b.contains("## Current State"));
+        assert!(!b.contains("## Recent Decisions"));
+    }
+
+    #[test]
+    fn brief_prefix_truncation_invariants_win() {
+        // Many items but a small budget: only the earliest (Invariants) fit,
+        // and Decisions must be dropped entirely (prefix truncation).
+        let long = "z".repeat(200);
+        let inv: Vec<_> = (0..5).map(|i| rec(&format!("mem:h:i{i}"), "invariant", &long)).collect();
+        let dec = vec![rec("mem:h:d1", "decision", "should never appear")];
+        let b = assemble_brief("site", &secs3(&inv, &[], &dec), 300);
+        assert!(b.contains("## Invariants"));
+        assert!(!b.contains("should never appear"));
+        assert!(!b.contains("## Recent Decisions"));
+        // Budget respected.
+        assert!(est_tokens(b.chars().count()) <= 300, "brief overran budget");
+        // A larger budget yields a strictly longer brief (criterion 2).
+        let big = assemble_brief("site", &secs3(&inv, &[], &dec), 1500);
+        assert!(big.chars().count() > b.chars().count());
+    }
+
+    #[test]
+    fn brief_first_invariant_never_starved() {
+        // A single oversized invariant with a tiny budget → still included,
+        // text-truncated with an ellipsis, and the brief stays near budget.
+        let huge = "w".repeat(4000);
+        let inv = vec![rec("mem:h:i1", "invariant", &huge)];
+        let b = assemble_brief("site", &secs3(&inv, &[], &[]), 300);
+        assert!(b.contains("[mem:h:i1] (invariant)"));
+        assert!(b.contains('…'), "expected ellipsis truncation marker");
+        // Truncated to roughly the budget, not the full 4000 chars.
+        assert!(est_tokens(b.chars().count()) <= 300 + 2, "should fit ~budget");
+        assert!(b.chars().count() < 4000);
+    }
+
+    #[test]
+    fn brief_no_invariants_header_only_when_first_overflows() {
+        // No invariants; first current_state item alone exceeds budget → emit
+        // the Current State header only (never an item that busts the budget).
+        let huge = "q".repeat(4000);
+        let cur = vec![rec("mem:h:c1", "current_state", &huge)];
+        let b = assemble_brief("site", &secs3(&[], &cur, &[]), 300);
+        assert!(b.contains("## Current State"));
+        assert!(!b.contains("[mem:h:c1]"));
+    }
+
+    #[test]
+    fn brief_sections_render_in_list_order() {
+        // Proves the ORDERING SEAM: feed a REORDERED partition list (Decisions,
+        // then Invariants, then Current State) and the rendered sections follow
+        // the list order — nothing hardcodes Invariants-first.
+        let sections = vec![
+            ("## Recent Decisions", "decision", vec![rec("mem:h:d1", "decision", "drop ZFS")]),
+            ("## Invariants", "invariant", vec![rec("mem:h:i1", "invariant", "wired net only")]),
+            ("## Current State", "current_state", vec![rec("mem:h:c1", "current_state", "5 nodes live")]),
+        ];
+        let b = assemble_brief("site", &sections, 1500);
+        let pd = b.find("## Recent Decisions").unwrap();
+        let pi = b.find("## Invariants").unwrap();
+        let pc = b.find("## Current State").unwrap();
+        // Rendered order == list order, not the canonical Invariants-first order.
+        assert!(pd < pi && pi < pc, "sections must render in the given list order");
+        // The invariant "never starve" rule follows the invariant partition
+        // wherever it sits: all three items still present under a roomy budget.
+        assert!(b.contains("[mem:h:d1] (decision) drop ZFS"));
+        assert!(b.contains("[mem:h:i1] (invariant) wired net only"));
+        assert!(b.contains("[mem:h:c1] (current_state) 5 nodes live"));
+    }
+}
+
+async fn embedder_from_vars() -> Result<OllamaEmbedder, String> {
+    let base_url = spin_sdk::variables::get("ollama_url").await.map_err(|e| e.to_string())?;
+    let model = spin_sdk::variables::get("embed_model").await.map_err(|e| e.to_string())?;
+    let expected_dim = spin_sdk::variables::get("embed_dim")
+        .await
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(768usize);
+    Ok(OllamaEmbedder { base_url, model, expected_dim })
+}
+
+// --- response helpers (one concrete type for all paths) ---
+fn resp(status: StatusCode, ctype: &str, body: String) -> (StatusCode, HeaderMap, String) {
+    let mut h = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(ctype) {
+        h.insert(HeaderName::from_static("content-type"), v);
+    }
+    (status, h, body)
+}
+fn json_resp(v: Value) -> (StatusCode, HeaderMap, String) {
+    resp(StatusCode::OK, "application/json", serde_json::to_string(&v).unwrap_or_default())
+}
+fn tool_text(s: String) -> Value {
+    json!({ "content": [{ "type": "text", "text": s }], "isError": false })
+}
+fn rpc_error(id: Value, code: i32, msg: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })
+}
