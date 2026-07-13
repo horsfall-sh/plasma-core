@@ -266,12 +266,16 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             let now = now_secs();
             let src = a.source.as_deref().unwrap_or("");
 
-            // CU2 keyed write: a `current_state` write carrying BOTH subject and
-            // relation is a "supersede-by-key" intent (implicit trigger, PM
-            // decision). Auto-supersession is confined to CurrentState (§Scope &
-            // safety); every other case is a plain create.
-            let keyed = matches!(a.entity_type, ontology::EntityType::CurrentState)
-                && norm_subject.is_some()
+            // CU2 keyed write: a `current_state` (or, per ADR 0019, a
+            // `project_state`) write carrying BOTH subject and relation is a
+            // "supersede-by-key" intent (implicit trigger, PM decision).
+            // Auto-supersession is confined to those two types (§Scope & safety);
+            // every other case is a plain create. A park lands on the reserved key
+            // `(project:<scope>, checkpoint)`, so the prior checkpoint is superseded.
+            let keyed = matches!(
+                a.entity_type,
+                ontology::EntityType::CurrentState | ontology::EntityType::ProjectState
+            ) && norm_subject.is_some()
                 && norm_relation.is_some();
 
             if keyed {
@@ -282,12 +286,21 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                     .await
                     .map_err(|e| e.to_string())?;
                 // Step 3: Invariant carve-out — fail closed BEFORE any mutation.
-                // If any prior live record for the key is a decay_exempt Invariant,
-                // REFUSE the auto-stamp and quarantine the proposed fact instead.
+                // If any prior live record for the key is an **Invariant**, REFUSE
+                // the auto-stamp and quarantine the proposed fact instead.
+                //
+                // ADR 0019: the predicate keys on `entity_type == "invariant"`, NOT
+                // `decay_exempt`. `ProjectState` is ALSO decay-exempt, so the old
+                // `decay_exempt` form would wrongly quarantine every park after the
+                // first. The carve-out's intent is "never auto-supersede a
+                // load-bearing Invariant"; the type predicate preserves that exactly
+                // (today Invariants are the only decay-exempt keyed prior, so this is
+                // behavior-identical for CU2) while letting a prior ProjectState be
+                // superseded normally. Invariant protection is NOT weakened.
                 let mut invariant_prior: Option<String> = None;
                 for pkey in &priors {
                     if let Ok(rec) = store::fetch_record(&conn, pkey).await {
-                        if rec.decay_exempt || rec.entity_type == "invariant" {
+                        if is_carveout_invariant(&rec.entity_type) {
                             invariant_prior = Some(pkey.clone());
                             break;
                         }
@@ -638,7 +651,13 @@ enum Election {
 fn recall_filter(include_episodes: bool, mode: Election) -> String {
     let base = if include_episodes { "" } else { "-@kind:{episodic|candidate} " };
     if matches!(mode, Election::Live) {
-        format!("{base}@active:{{1}} ")
+        // ADR 0019 (decision 6): exclude `project_state` checkpoints from DEFAULT
+        // recall — a checkpoint blob is a brief/resume artifact, not an atomic fact
+        // that should compete in KNN/BM25, so it can never displace a gold answer
+        // (this is what keeps CU1 green). `memory_nn` (dedup) reuses this filter, so
+        // a checkpoint is never a dedup neighbour either. `include_history`/`as_of`
+        // (non-Live) DROP the exclusion so the checkpoint timeline is auditable.
+        format!("{base}-@entity_type:{{project_state}} @active:{{1}} ")
     } else {
         base.to_string()
     }
@@ -740,6 +759,17 @@ fn elect(
     out
 }
 
+/// The CU2 keyed-write **Invariant carve-out** predicate (ADR 0019). A keyed
+/// write REFUSES to auto-supersede a prior live record whose type is `invariant`
+/// (it is quarantined as a candidate for human review, prior left live); any
+/// other prior — including a decay-exempt `project_state` checkpoint — is
+/// superseded normally. Keyed on the **type**, NOT on `decay_exempt`: this is why
+/// adding `ProjectState` to the decay-exempt set does not weaken Invariant
+/// protection (spec §2.2; Acceptance #2). Pure — no I/O.
+fn is_carveout_invariant(entity_type: &str) -> bool {
+    entity_type == "invariant"
+}
+
 /// Recency weight, half-life 30d. Invariants (decay_exempt) never decay.
 fn decay_weight(created_at: i64, now: i64, exempt: bool) -> f64 {
     if exempt {
@@ -754,17 +784,27 @@ fn decay_weight(created_at: i64, now: i64, exempt: bool) -> f64 {
 
 /// Per-partition candidate caps (bound the assembly set — a pathological corpus
 /// can't blow up the brief).
+const PROJ_CAP: usize = 1; // exactly one live checkpoint per scope (ADR 0019)
 const INV_CAP: usize = 12;
 const CUR_CAP: usize = 8;
 const DEC_CAP: usize = 10;
 
+// The ProjectState checkpoint's reserved brief sub-budget (ADR 0019 §3): the
+// checkpoint's contribution is capped at `min(budget/2, 700)` tokens so a large
+// checkpoint can NEVER starve the load-bearing Invariants that follow it. The
+// compact head (goal → status → next-actions → open-questions) leads; the full
+// mental-model is deferred to an explicit fetch.
+const PROJ_STATE_BRIEF_CAP: usize = 700;
+
 // ORDERING SEAM (docs/pm/specs/claude-memory/PROJECT-PARK-RESUME.md): the brief's
-// section order IS this list's order — a future ProjectState partition prepends
-// here to sit at the top of the brief. Nothing else may assume Invariants-first;
-// the "never fully starve the first Invariant" rule is re-keyed to whichever
-// entry has entity_type == "invariant", so it holds regardless of list order.
-// Heading strings are emitted verbatim (`## …`); do not change the text.
+// section order IS this list's order — the ProjectState partition is PREPENDED
+// here (ADR 0019) so the brief LEADS with the live checkpoint (zero-loss resume).
+// Nothing else may assume Invariants-first; the "never fully starve the first
+// Invariant" rule is re-keyed to whichever entry has entity_type == "invariant",
+// so it holds regardless of list order (prepending ProjectState must NOT make it
+// the un-starvable one). Heading strings are emitted verbatim (`## …`).
 const BRIEF_PARTITIONS: &[(&str /*heading*/, &str /*entity_type*/, usize /*cap*/)] = &[
+    ("## Project State", "project_state", PROJ_CAP),
     ("## Invariants", "invariant", INV_CAP),
     ("## Current State", "current_state", CUR_CAP),
     ("## Recent Decisions", "decision", DEC_CAP),
@@ -846,8 +886,19 @@ fn assemble_brief(
     // list, so it holds regardless of ordering (seam: a prepended ProjectState
     // partition must not become the un-starvable one).
     let inv_idx = sections.iter().position(|(_, et, _)| *et == "invariant");
+    // ADR 0019: the ProjectState checkpoint gets a RESERVED sub-budget so it can
+    // never starve the Invariants that follow it. Everything after ProjectState is
+    // then guaranteed at least `budget - min(budget/2, 700)` ≥ budget/2 tokens.
+    let proj_subcap = (budget / 2).min(PROJ_STATE_BRIEF_CAP);
     let mut any_item = false;
-    for (si, (header, _et, recs)) in sections.iter().enumerate() {
+    for (si, (header, et, recs)) in sections.iter().enumerate() {
+        // ProjectState runs against a tighter per-section ceiling (its reserved
+        // sub-budget); all other sections run against the full budget.
+        let sec_ceiling = if *et == "project_state" {
+            (running + proj_subcap).min(budget)
+        } else {
+            budget
+        };
         let mut header_written = false;
         for r in recs.iter() {
             let line = brief_line(r);
@@ -859,11 +910,30 @@ fn assemble_brief(
                 est_tokens(header.chars().count() + 1)
             };
             let line_cost = est_tokens(line.chars().count() + 1);
-            let fits = running + header_cost + line_cost <= budget;
+            let fits = running + header_cost + line_cost <= sec_ceiling;
             if !fits {
-                if !any_item && Some(si) == inv_idx {
-                    // Never fully starve Invariants: force the first invariant in,
-                    // text-truncated to fit, then stop.
+                if *et == "project_state" {
+                    // The checkpoint overflows its reserved sub-budget: truncate it
+                    // to fit and CONTINUE (never `return`) so the Invariants that
+                    // follow keep their floor (ADR 0019 §3). PROJ_CAP == 1, so after
+                    // the single (truncated) checkpoint line we move to the next
+                    // section. The compact head leads; the full mental-model is
+                    // recovered via the explicit resume fetch.
+                    let avail = sec_ceiling.saturating_sub(running + header_cost);
+                    let tline = truncate_line(r, avail);
+                    out.push('\n');
+                    out.push_str(header);
+                    out.push('\n');
+                    out.push_str(&tline);
+                    running += header_cost + est_tokens(tline.chars().count() + 1);
+                    any_item = true;
+                    break; // one live checkpoint per scope — done with this section
+                }
+                if Some(si) == inv_idx && !header_written {
+                    // Never fully starve Invariants: force the FIRST invariant in,
+                    // text-truncated to fit, then stop. Keyed on the invariant
+                    // partition + "no invariant emitted yet" (not `!any_item`) so
+                    // the floor holds even when a ProjectState led the brief.
                     let avail = budget.saturating_sub(running + header_cost);
                     let tline = truncate_line(r, avail);
                     out.push('\n');
@@ -984,13 +1054,23 @@ mod tests {
 
     #[test]
     fn recall_filter_assembly() {
-        // Default (Live): exclude episodic+candidate, filter to live.
-        assert_eq!(recall_filter(false, Election::Live), "-@kind:{episodic|candidate} @active:{1} ");
-        // include_history / as_of drop @active:{1}.
+        // Default (Live): exclude episodic+candidate, exclude project_state
+        // checkpoints (ADR 0019), and filter to live.
+        assert_eq!(
+            recall_filter(false, Election::Live),
+            "-@kind:{episodic|candidate} -@entity_type:{project_state} @active:{1} "
+        );
+        // The project_state exclusion IS present on the default-recall path (keeps
+        // CU1 green — a checkpoint never enters the candidate pool).
+        assert!(recall_filter(false, Election::Live).contains("-@entity_type:{project_state}"));
+        // include_history / as_of drop @active:{1} AND the project_state exclusion,
+        // so the checkpoint timeline stays auditable via include_history.
         assert_eq!(recall_filter(false, Election::History), "-@kind:{episodic|candidate} ");
         assert_eq!(recall_filter(false, Election::AsOf(100)), "-@kind:{episodic|candidate} ");
-        // include_episodes drops the lane exclusions (but Live still filters live).
-        assert_eq!(recall_filter(true, Election::Live), "@active:{1} ");
+        assert!(!recall_filter(false, Election::History).contains("project_state"));
+        // include_episodes drops the lane exclusions (but Live still excludes
+        // project_state + filters to live).
+        assert_eq!(recall_filter(true, Election::Live), "-@entity_type:{project_state} @active:{1} ");
         assert_eq!(recall_filter(true, Election::History), "");
     }
 
@@ -1205,6 +1285,118 @@ mod tests {
         assert!(b.contains("[mem:h:d1] (decision) drop ZFS"));
         assert!(b.contains("[mem:h:i1] (invariant) wired net only"));
         assert!(b.contains("[mem:h:c1] (current_state) 5 nodes live"));
+    }
+
+    #[test]
+    fn carveout_invariant_predicate_keys_on_type_not_decay_exempt() {
+        // ADR 0019 §2.2 / Acceptance #2: the keyed-write carve-out refuses to
+        // supersede a prior INVARIANT (→ quarantine as candidate), but supersedes
+        // a prior project_state / current_state normally. The predicate keys on the
+        // TYPE — a decay-exempt project_state is NOT carved out, so a 2nd park
+        // supersedes the 1st (not wrongly quarantined). Invariant protection is
+        // preserved (the narrowing must NOT weaken it).
+        assert!(is_carveout_invariant("invariant"), "an Invariant prior is still refused");
+        assert!(!is_carveout_invariant("project_state"), "a prior checkpoint is superseded normally");
+        assert!(!is_carveout_invariant("current_state"));
+        assert!(!is_carveout_invariant("decision"));
+    }
+
+    // --- ADR 0019: ProjectState leads the brief; sub-budget preserves the floor ---
+
+    /// The production 4-partition list (ProjectState → Invariants → Current State
+    /// → Recent Decisions) — mirrors BRIEF_PARTITIONS order.
+    fn secs4(
+        proj: &[store::Record],
+        inv: &[store::Record],
+        cur: &[store::Record],
+        dec: &[store::Record],
+    ) -> Vec<(&'static str, &'static str, Vec<store::Record>)> {
+        vec![
+            ("## Project State", "project_state", proj.to_vec()),
+            ("## Invariants", "invariant", inv.to_vec()),
+            ("## Current State", "current_state", cur.to_vec()),
+            ("## Recent Decisions", "decision", dec.to_vec()),
+        ]
+    }
+
+    #[test]
+    fn brief_partitions_lead_with_project_state() {
+        // The const's first partition IS the ProjectState checkpoint (prepended).
+        assert_eq!(BRIEF_PARTITIONS[0].0, "## Project State");
+        assert_eq!(BRIEF_PARTITIONS[0].1, "project_state");
+        assert_eq!(BRIEF_PARTITIONS[0].2, PROJ_CAP);
+        assert_eq!(PROJ_CAP, 1); // exactly one live checkpoint per scope
+        // Invariants are still present, right after ProjectState.
+        assert_eq!(BRIEF_PARTITIONS[1].1, "invariant");
+        // Every entity_type in the list is a real distinct partition.
+        let ets: Vec<&str> = BRIEF_PARTITIONS.iter().map(|p| p.1).collect();
+        assert_eq!(ets, vec!["project_state", "invariant", "current_state", "decision"]);
+    }
+
+    #[test]
+    fn brief_leads_with_project_state_then_invariants() {
+        let proj = vec![rec("mem:h:p1", "project_state", "# Project site — checkpoint\n## Goal\nship it")];
+        let inv = vec![rec("mem:h:i1", "invariant", "wired net only")];
+        let cur = vec![rec("mem:h:c1", "current_state", "5 nodes live")];
+        let b = assemble_brief("site", &secs4(&proj, &inv, &cur, &[]), 1500);
+        let pp = b.find("## Project State").unwrap();
+        let pi = b.find("## Invariants").unwrap();
+        let pc = b.find("## Current State").unwrap();
+        // The brief LEADS with the checkpoint, before Invariants/CurrentState.
+        assert!(pp < pi && pi < pc, "brief must lead with ## Project State");
+        assert!(b.contains("[mem:h:p1] (project_state)"));
+        assert!(b.contains("[mem:h:i1] (invariant) wired net only"));
+    }
+
+    #[test]
+    fn brief_project_state_subbudget_never_starves_invariants() {
+        // A checkpoint whose text ALONE exceeds budget/2 (Acceptance #9): the
+        // ProjectState is truncated to its reserved sub-budget, and the first
+        // Invariant is STILL included (the floor is preserved).
+        let huge = "z".repeat(4000);
+        let proj = vec![rec("mem:h:p1", "project_state", &huge)];
+        let inv = vec![rec("mem:h:i1", "invariant", "wired net only — load bearing")];
+        let budget = 1200;
+        let b = assemble_brief("site", &secs4(&proj, &inv, &[], &[]), budget);
+        // Checkpoint present but truncated with an ellipsis (sub-budget cap).
+        assert!(b.contains("[mem:h:p1] (project_state)"));
+        assert!(b.contains('…'), "checkpoint should be text-truncated to its sub-budget");
+        // The Invariant is NOT starved — it still appears after the checkpoint.
+        assert!(
+            b.contains("[mem:h:i1] (invariant) wired net only — load bearing"),
+            "the Invariant floor must survive a large checkpoint: {b}"
+        );
+        let pp = b.find("## Project State").unwrap();
+        let pi = b.find("## Invariants").unwrap();
+        assert!(pp < pi);
+        // Whole brief still respects the budget estimate.
+        assert!(est_tokens(b.chars().count()) <= budget + 2);
+    }
+
+    #[test]
+    fn brief_project_state_subbudget_floor_is_min_half_700() {
+        // The reserved sub-budget is min(budget/2, 700): with a large budget the
+        // 700 cap binds; with a small budget the budget/2 cap binds. Either way an
+        // oversized invariant that follows a giant checkpoint is still forced in.
+        let giant = "q".repeat(20_000);
+        let big_inv = "w".repeat(20_000);
+        let proj = vec![rec("mem:h:p1", "project_state", &giant)];
+        let inv = vec![rec("mem:h:i1", "invariant", &big_inv)];
+        // budget 300 → sub-budget = min(150,700) = 150; ≥150 left for the invariant.
+        let b = assemble_brief("site", &secs4(&proj, &inv, &[], &[]), 300);
+        assert!(b.contains("[mem:h:p1] (project_state)"));
+        assert!(b.contains("[mem:h:i1] (invariant)"), "invariant floor holds at small budget: {b}");
+        assert!(est_tokens(b.chars().count()) <= 300 + 2);
+    }
+
+    #[test]
+    fn brief_empty_project_state_omits_header() {
+        // No live checkpoint → the ProjectState header is omitted; the brief still
+        // leads with Invariants (graceful — a scope that was never parked).
+        let inv = vec![rec("mem:h:i1", "invariant", "wired net only")];
+        let b = assemble_brief("site", &secs4(&[], &inv, &[], &[]), 1500);
+        assert!(!b.contains("## Project State"));
+        assert!(b.contains("## Invariants"));
     }
 }
 

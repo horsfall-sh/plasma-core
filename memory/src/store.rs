@@ -454,8 +454,17 @@ pub async fn text_keys(conn: &Connection, scope: &str, filter: &str, terms: &str
 /// query embedding: this path must never touch the Ollama/embedder path. Uses
 /// NOCONTENT (flat reply — the only shape spin-sdk's RedisResult can represent;
 /// see note below) so keys come back already ordered `created_at DESC`.
+/// The pure TAG/NUMERIC brief partition query (no embed — ADR 0016 holds on the
+/// resume hot path). ADR 0019 (decision 5): every partition query now appends
+/// `@active:{1}` so the brief surfaces only the LIVE version of a keyed record
+/// (correctly hides a superseded `current_state` or a superseded checkpoint). A
+/// no-op for un-keyed Invariants/Decisions (QW2 backfilled them `active=1`).
+pub fn brief_query(scope: &str, entity_type: &str) -> String {
+    format!("(@scope:{{{scope}}}) (@entity_type:{{{entity_type}}}) -@kind:{{episodic}} (@active:{{1}})")
+}
+
 pub async fn brief_keys(conn: &Connection, scope: &str, entity_type: &str, cap: usize) -> Result<Vec<String>> {
-    let q = format!("(@scope:{{{scope}}}) (@entity_type:{{{entity_type}}}) -@kind:{{episodic}}");
+    let q = brief_query(scope, entity_type);
     let res = conn
         .execute(
             "FT.SEARCH",
@@ -808,6 +817,20 @@ mod tests {
         assert_eq!(escape_tag("project:site"), "project\\:site");
         assert_eq!(escape_tag("mini pc1"), "mini\\ pc1");
         assert_eq!(escape_tag("node-1"), "node-1"); // alnum untouched
+    }
+
+    #[test]
+    fn brief_query_is_live_only_and_no_embed() {
+        // ADR 0019 decision 5: every brief partition query appends @active:{1}.
+        let q = brief_query("site", "project_state");
+        assert!(q.contains("(@active:{1})"), "brief query must filter to live: {q}");
+        assert!(q.contains("(@scope:{site})"));
+        assert!(q.contains("(@entity_type:{project_state})"));
+        assert!(q.contains("-@kind:{episodic}"));
+        // Pure TAG — no vector/KNN/embed token leaks onto the brief path (ADR 0016).
+        assert!(!q.contains("KNN") && !q.contains("$BLOB") && !q.contains("vector"));
+        // Holds for the other partitions too (uniform).
+        assert!(brief_query("site", "invariant").contains("(@active:{1})"));
     }
 
     // --- BB1 (ADR 0018) ---

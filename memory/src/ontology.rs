@@ -35,13 +35,13 @@ impl Scope {
     }
 }
 
-/// The five entity types.
+/// The entity types.
 //
-// QW2 seam (ADR-0015, PROJECT-PARK-RESUME): a future `ProjectState`/`Checkpoint`
+// QW2 seam (ADR-0015, PROJECT-PARK-RESUME): a `ProjectState`/`Checkpoint`
 // entity_type is purely *additive* here — a new snake_case TAG value plus one
 // more enum variant. It needs NO schema/index change: `entity_type` is already an
 // indexed TAG, so a new value participates in the existing brief/recall filters.
-// (Do not add the variant now — this is only the seam.)
+// `ProjectState` (ADR 0019) is now wired: the zero-loss park/resume checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntityType {
@@ -50,6 +50,10 @@ pub enum EntityType {
     Gotcha,
     CurrentState,
     Component,
+    /// Zero-loss project handoff checkpoint (ADR 0019). Decay-exempt, one live
+    /// per scope (elected via the CU2 `(scope, project:<scope>, checkpoint)` key),
+    /// leads the SessionStart brief, excluded from default recall.
+    ProjectState,
 }
 
 impl EntityType {
@@ -60,11 +64,14 @@ impl EntityType {
             EntityType::Gotcha => "gotcha",
             EntityType::CurrentState => "current_state",
             EntityType::Component => "component",
+            EntityType::ProjectState => "project_state",
         }
     }
-    /// Invariants never decay (Phase 5 carve-out).
+    /// Invariants never decay (Phase 5 carve-out). A `ProjectState` checkpoint is
+    /// likewise decay-exempt (ADR 0019) — it must never decay out of the ranking
+    /// or the brief.
     pub fn decay_exempt(&self) -> bool {
-        matches!(self, EntityType::Invariant)
+        matches!(self, EntityType::Invariant | EntityType::ProjectState)
     }
 }
 
@@ -680,5 +687,44 @@ mod tests {
         j["route"] = serde_json::json!("noop");
         let a: DistillCandidateArgs = serde_json::from_value(j).unwrap();
         assert!(a.validate().is_err(), "noop is never a stored route");
+    }
+
+    // --- ADR 0019 ProjectState: additive TAG value + decay-exempt ---
+
+    #[test]
+    fn project_state_tag_value_and_decay_exempt() {
+        // snake_case TAG value (matches serde rename_all + as_str convention).
+        assert_eq!(EntityType::ProjectState.as_str(), "project_state");
+        // Decay-exempt like Invariant — a checkpoint never decays out of ranking/brief.
+        assert!(EntityType::ProjectState.decay_exempt());
+        assert!(EntityType::Invariant.decay_exempt());
+        // The non-exempt types are unchanged.
+        assert!(!EntityType::Decision.decay_exempt());
+        assert!(!EntityType::Gotcha.decay_exempt());
+        assert!(!EntityType::CurrentState.decay_exempt());
+        assert!(!EntityType::Component.decay_exempt());
+    }
+
+    #[test]
+    fn project_state_remember_payload_roundtrips() {
+        // A park is a keyed memory_remember (no new tool): project_state + subject
+        // + relation + provenance/lineage all deserialize and validate.
+        let j = serde_json::json!({
+            "scope": "site",
+            "entity_type": "project_state",
+            "text": "# Project site — checkpoint\n## Goal\nship park/resume",
+            "subject": "project:site",
+            "relation": "checkpoint",
+            "source": "park-project",
+            "transformation": "summarized",
+            "confidence": 0.9,
+            "derived_from": ["mem:site:aaaa"],
+            "paths": ["docs/pm/STATE.md"],
+            "commit_sha": "deadbeef"
+        });
+        let a: RememberArgs = serde_json::from_value(j).expect("project_state payload deserializes");
+        a.validate().expect("project_state payload validates");
+        assert_eq!(a.entity_type.as_str(), "project_state");
+        assert!(a.entity_type.decay_exempt());
     }
 }
