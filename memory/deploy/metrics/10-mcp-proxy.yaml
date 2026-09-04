@@ -1,0 +1,145 @@
+# mcp-proxy — counting reverse proxy in front of the claude-memory SpinApp.
+# Spec: docs/pm/specs/claude-memory/OBSERVABILITY.md (Phase 2).
+#
+# Stock OpenResty + ConfigMap lua: derives tool (JSON-RPC params.name / method)
+# and scope (params.arguments.scope) per request, then increments hour-bucket
+# Redis counters (mcpstats:{calls,lat_ms,errs}:YYYYMMDDHH, field "tool|scope",
+# 8-day TTL) from a zero-delay timer (cosockets are unavailable in log phase).
+# Counting is fail-open: Redis trouble is logged, requests proxy regardless.
+#
+# Traffic path: claude-memory-lb (selector app=mcp-proxy) -> this pod ->
+# claude-memory ClusterIP Service (SpinApp, unchanged).
+# ROLLBACK: kubectl patch svc claude-memory-lb -n claude-memory \
+#   -p '{"spec":{"selector":{"core.spinkube.dev/app-name":"claude-memory"}}}'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcp-proxy-config
+  namespace: claude-memory
+data:
+  nginx.conf: |
+    worker_processes 1;
+    error_log /dev/stderr notice;
+    events { worker_connections 1024; }
+    http {
+      client_body_buffer_size 1m;
+      client_max_body_size 16m;
+      proxy_buffering off;            # MCP streamable HTTP / SSE
+      proxy_read_timeout 300s;
+      server {
+        listen 80;
+        location / {
+          access_by_lua_block {
+            ngx.ctx.tool, ngx.ctx.scope = "-", "-"
+            local method = ngx.req.get_method()
+            if method == "GET" then
+              ngx.ctx.tool = "_get_stream"
+            elseif method == "POST" then
+              ngx.req.read_body()
+              local body = ngx.req.get_body_data()
+              if body then
+                local doc = require("cjson.safe").decode(body)
+                if type(doc) == "table" then
+                  local tool = doc.method or "-"
+                  local scope = "-"
+                  if doc.method == "tools/call" and type(doc.params) == "table" then
+                    tool = doc.params.name or "tools/call"
+                    local args = doc.params.arguments
+                    if type(args) == "table" and type(args.scope) == "string" then
+                      scope = args.scope
+                    end
+                  end
+                  ngx.ctx.tool, ngx.ctx.scope = tool, scope
+                end
+              end
+            end
+          }
+          proxy_pass http://claude-memory.claude-memory.svc.cluster.local:80;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          log_by_lua_block {
+            local tool, scope = ngx.ctx.tool or "-", ngx.ctx.scope or "-"
+            local status = ngx.status
+            local ms = math.floor((tonumber(ngx.var.request_time) or 0) * 1000)
+            local bucket = os.date("!%Y%m%d%H")
+            local ok, err = ngx.timer.at(0, function(premature)
+              if premature then return end
+              local red = require("resty.redis"):new()
+              red:set_timeouts(1000, 1000, 1000)
+              -- ClusterIP of svc redis/claude-memory (cosockets bypass
+              -- /etc/resolv.conf; stable IP, same default as the team
+              -- exporter). Keep in sync if the Service is ever recreated.
+              local c, cerr = red:connect("198.51.100.50", 6379)
+              if not c then
+                ngx.log(ngx.WARN, "mcpstats redis connect: ", cerr)
+                return
+              end
+              local field = tool .. "|" .. scope
+              local ttl = 691200  -- 8 days
+              red:init_pipeline()
+              red:hincrby("mcpstats:calls:" .. bucket, field, 1)
+              red:hincrby("mcpstats:lat_ms:" .. bucket, field, ms)
+              if status >= 400 then
+                red:hincrby("mcpstats:errs:" .. bucket, field, 1)
+              end
+              red:expire("mcpstats:calls:" .. bucket, ttl)
+              red:expire("mcpstats:lat_ms:" .. bucket, ttl)
+              red:expire("mcpstats:errs:" .. bucket, ttl)
+              local _, perr = red:commit_pipeline()
+              if perr then ngx.log(ngx.WARN, "mcpstats pipeline: ", perr) end
+              red:set_keepalive(30000, 8)
+            end)
+            if not ok then ngx.log(ngx.WARN, "mcpstats timer: ", err) end
+          }
+        }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-proxy
+  namespace: claude-memory
+  labels: { app: mcp-proxy }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: mcp-proxy }
+  template:
+    metadata:
+      labels: { app: mcp-proxy }
+      annotations:
+        # bump to roll the pod on nginx.conf changes
+        checksum/config: "v1"
+    spec:
+      containers:
+        - name: openresty
+          image: openresty/openresty:1.25.3.2-alpine
+          ports: [{ containerPort: 80, name: http }]
+          readinessProbe:
+            tcpSocket: { port: 80 }
+            initialDelaySeconds: 2
+          livenessProbe:
+            tcpSocket: { port: 80 }
+            initialDelaySeconds: 5
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          volumeMounts:
+            - name: conf
+              mountPath: /usr/local/openresty/nginx/conf/nginx.conf
+              subPath: nginx.conf
+      volumes:
+        - name: conf
+          configMap: { name: mcp-proxy-config }
+---
+# Direct ClusterIP for pre-cutover testing and debugging.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-proxy
+  namespace: claude-memory
+spec:
+  selector: { app: mcp-proxy }
+  ports: [{ port: 80, targetPort: 80 }]

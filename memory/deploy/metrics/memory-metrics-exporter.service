@@ -1,0 +1,24 @@
+[Unit]
+Description=memory-metrics-exporter — claude-memory Redis->TimescaleDB metrics daemon
+Documentation=file:///home/user/workspace/memory-metrics-exporter.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=operator
+Group=operator
+Environment=REDIS_ADDR=198.51.100.50:6379
+Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+Environment=PG_NAMESPACE=project-a
+Environment=PG_POD=db-0
+Environment=PG_SECRET=db-superuser
+Environment=PG_DB=claude_memory
+Environment=PG_USER=postgres
+Environment=INTERVAL=300
+ExecStart=/usr/bin/python3 /home/user/workspace/memory-metrics-exporter.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
