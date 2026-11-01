@@ -4,7 +4,7 @@ spin_manifest_version = 2
 
 [application]
 name = "claude-memory"
-version = "1.3.0"
+version = "1.4.0"
 authors = ["plasma-core authors"]
 description = "Pure-Wasm agent memory MCP service on Spin/SpinKube"
 
