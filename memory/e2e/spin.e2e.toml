@@ -9,6 +9,7 @@ redis_address = { default = "redis://127.0.0.1:16379" }
 embed_model = { default = "stub" }
 embed_dim = { default = "768" }
 query_prefix = { default = "task: search result | query: " }
+doc_prefix = { default = "" }
 [[trigger.http]]
 route = "/..."
 component = "m"
@@ -22,3 +23,4 @@ redis_address = "{{ redis_address }}"
 embed_model = "{{ embed_model }}"
 embed_dim = "{{ embed_dim }}"
 query_prefix = "{{ query_prefix }}"
+doc_prefix = "{{ doc_prefix }}"

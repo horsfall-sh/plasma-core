@@ -301,7 +301,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             let a: RememberArgs =
                 serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
             a.validate()?; // write-discipline gate
-            let vec = embedder_from_vars().await?.embed(&a.text).await.map_err(|e| e.to_string())?;
+            let vec = embedder_from_vars().await?.embed(&doc_text(&a.text).await).await.map_err(|e| e.to_string())?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, vec.len()).await;
             // CU2 (ADR 0017): normalize subject/relation ONCE and store the
@@ -486,7 +486,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             if a.text.trim().is_empty() {
                 return Err("episode text empty".into());
             }
-            let vec = embedder_from_vars().await?.embed(&a.text).await.map_err(|e| e.to_string())?;
+            let vec = embedder_from_vars().await?.embed(&doc_text(&a.text).await).await.map_err(|e| e.to_string())?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, vec.len()).await;
             let key = store::ingest_episode(&conn, a.scope.as_str(), &a.session_id, a.created_at, &a.text, &vec)
@@ -615,7 +615,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             let a: NnArgs =
                 serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
             a.validate()?;
-            let qvec = embedder_from_vars().await?.embed(&a.text).await.map_err(|e| e.to_string())?;
+            let qvec = embedder_from_vars().await?.embed(&doc_text(&a.text).await).await.map_err(|e| e.to_string())?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, qvec.len()).await;
             // Curated lane only (exclude episodic+candidate, live versions) — the
@@ -651,7 +651,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             let a: DistillCandidateArgs =
                 serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
             a.validate()?; // evidence-or-drop, lineage, project-b, route all gated here
-            let vec = embedder_from_vars().await?.embed(&a.text).await.map_err(|e| e.to_string())?;
+            let vec = embedder_from_vars().await?.embed(&doc_text(&a.text).await).await.map_err(|e| e.to_string())?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, vec.len()).await;
             // Normalize the CU2 key halves (only meaningful for a keyed update),
@@ -1318,6 +1318,12 @@ mod tests {
     }
 
     #[test]
+    fn doc_prefix_is_plain_concatenation_and_off_by_default() {
+        assert_eq!(with_prefix("", "x"), "x", "empty prefix (the default) leaves text untouched");
+        assert_eq!(with_prefix("title: none | text: ", "redis on node-1"), "title: none | text: redis on node-1");
+    }
+
+    #[test]
     fn bearer_compare_is_exact() {
         assert!(ct_eq(b"secret-token", b"secret-token"));
         assert!(!ct_eq(b"secret-token", b"secret-tokeN"));
@@ -1763,6 +1769,21 @@ mod tests {
         assert!(!b.contains("## Project State"));
         assert!(b.contains("## Invariants"));
     }
+}
+
+/// Document-side embedding prefix (Spin variable `doc_prefix`; default "" = off).
+/// EmbeddingGemma's retrieval prompt for documents is "title: none | text: ".
+/// Applied to every DOCUMENT embed — memory_remember, memory_distill_candidate,
+/// memory_ingest_episode — and to memory_nn's input (doc↔doc dedup stays
+/// symmetric). Turning it on changes the vector space, so it is only ever
+/// flipped together with a full re-embed (EMBEDDING-EVAL.md §3).
+async fn doc_text(text: &str) -> String {
+    let prefix = spin_sdk::variables::get("doc_prefix").await.unwrap_or_default();
+    with_prefix(&prefix, text)
+}
+
+fn with_prefix(prefix: &str, text: &str) -> String {
+    format!("{prefix}{text}")
 }
 
 /// Recall query prefix (Spin variable `query_prefix`; empty string disables).
