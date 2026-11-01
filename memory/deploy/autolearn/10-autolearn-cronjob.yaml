@@ -1,0 +1,113 @@
+# memory-autolearn — the nightly AUTOLEARN pipeline (spec:
+# docs/pm/specs/claude-memory/AUTOLEARN.md, ADR 0020). Deployed by Sauron
+# per docs/runbooks/memory-autolearn-deploy.md — do not apply ad hoc.
+#
+# Replaces the node-1 host crontab (`# bb1-distiller`, `harvest.sh --all`):
+# declared in git, survives losing node-1, history visible via `kubectl get jobs`.
+#
+# Engine: CLAUDE_ENGINE=exec:knights-watch runs `claude -p` INSIDE the
+# knights-watch pod with that pod's own credential (no shared OAuth token —
+# see the 2026-11-01 shared-credential incident). The cron pod itself mounts no
+# Claude credential. Engine sessions run in /tmp/autolearn-engine, which the
+# harvester never ingests.
+#
+# AUTOLEARN_MODE=shadow decides + audits everything and promotes NOTHING. Flip
+# to "apply" after the shadow review (AUTOLEARN §11) — one env var.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: memory-autolearn-state
+  namespace: example-agent
+  labels: { app: memory-autolearn }
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: longhorn
+  resources: { requests: { storage: 2Gi } }   # watermarks, run reports, judge cache, Go module/build cache
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: memory-autolearn
+  namespace: example-agent
+  labels: { app: memory-autolearn }
+spec:
+  schedule: "30 3 * * *"            # 03:30 America/New_York, off-peak
+  timeZone: "America/New_York"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 7
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 5400
+      backoffLimit: 0               # a failed run is reported, not retried blind
+      template:
+        metadata:
+          labels: { app: memory-autolearn }
+        spec:
+          serviceAccountName: example-agent    # needs: exec into knights-watch, read pods/nodes
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile: { type: RuntimeDefault }
+          initContainers:
+            - name: checkout
+              image: harbor.example.com/library/example-agent:0.3.4
+              imagePullPolicy: IfNotPresent
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+              command: ["/bin/bash", "-c"]
+              args:
+                - |
+                  set -eu
+                  mkdir -p ~/.ssh && chmod 700 ~/.ssh
+                  install -m 600 /secrets/git/id_ed25519 ~/.ssh/id_ed25519
+                  ssh-keyscan -t ed25519 github.com > ~/.ssh/known_hosts 2>/dev/null
+                  git clone -q --depth 50 git@git.example.test:org/ops-repo.git /work/ops-repo
+                  cp -r ~/.ssh /work/.ssh
+              env: [{ name: HOME, value: /tmp/home }]
+              volumeMounts:
+                - { name: work, mountPath: /work }
+                - { name: git-key, mountPath: /secrets/git, readOnly: true }
+          containers:
+            - name: autolearn
+              image: harbor.example.com/library/example-agent:0.3.4
+              imagePullPolicy: IfNotPresent
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+              command: ["/bin/bash", "-c"]
+              args:
+                - |
+                  set -u
+                  mkdir -p "$HOME" && cp -r /work/.ssh "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+                  export MEMORY_TOKEN="$(cat /secrets/memory/token)"
+                  exec bash /work/ops-repo/deploy/claude-memory/autolearn/run-autolearn.sh
+              env:
+                - { name: HOME, value: /tmp/home }
+                - { name: AUTOLEARN_MODE, value: "shadow" }
+                - { name: AUTOLEARN_STATE, value: /state }
+                - { name: AUTOLEARN_SCOPES, value: "site team project-a" }
+                - { name: CLAUDE_ENGINE, value: "exec:knights-watch" }
+                - { name: MEMORY_URL, value: "http://claude-memory.claude-memory.svc.cluster.local/mcp" }
+                - { name: REPO, value: /work/ops-repo }
+                - { name: DISTILL_MAX_SESSIONS, value: "25" }
+                - { name: DISTILL_BACKFILL_DAYS, value: "7" }
+                - { name: EVAL_TOLERANCE, value: "0.02" }
+                - { name: DRIFT_PUSH, value: "0" }    # 1 = push autolearn/drift-<date> with the deploy key (operator decision)
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+                limits:   { cpu: "1", memory: 1Gi }
+              volumeMounts:
+                - { name: work, mountPath: /work }
+                - { name: state, mountPath: /state }
+                - { name: memory-token, mountPath: /secrets/memory, readOnly: true }
+          volumes:
+            - name: work
+              emptyDir: { sizeLimit: 1Gi }
+            - name: state
+              persistentVolumeClaim: { claimName: memory-autolearn-state }
+            - name: git-key
+              secret: { secretName: git-deploy-key, defaultMode: 0400 }
+            - name: memory-token
+              secret: { secretName: claude-memory-token, defaultMode: 0400 }
