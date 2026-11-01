@@ -1,0 +1,22 @@
+spin_manifest_version = 2
+[application]
+name = "claude-memory-e2e"
+version = "0.0.0"
+[variables]
+bearer_token = { default = "e2e-token" }
+ollama_url = { default = "http://127.0.0.1:11434" }
+redis_address = { default = "redis://127.0.0.1:16379" }
+embed_model = { default = "stub" }
+embed_dim = { default = "768" }
+[[trigger.http]]
+route = "/..."
+component = "m"
+[component.m]
+source = "@WASM@"
+allowed_outbound_hosts = ["http://127.0.0.1:11434", "redis://127.0.0.1:16379"]
+[component.m.variables]
+bearer_token = "{{ bearer_token }}"
+ollama_url = "{{ ollama_url }}"
+redis_address = "{{ redis_address }}"
+embed_model = "{{ embed_model }}"
+embed_dim = "{{ embed_dim }}"

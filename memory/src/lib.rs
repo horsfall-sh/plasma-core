@@ -11,8 +11,8 @@ mod store;
 use embedder::{Embedder, OllamaEmbedder};
 use http_body_util::BodyExt;
 use ontology::{
-    DeleteArgs, DistillCandidateArgs, EpisodeArgs, EpisodesSinceArgs, NnArgs, RecallArgs,
-    RememberArgs, SessionBriefArgs, StatsArgs,
+    CandidatesArgs, DeleteArgs, DistillCandidateArgs, EpisodeArgs, EpisodesSinceArgs, NnArgs,
+    PromoteArgs, RecallArgs, RememberArgs, ResolveArgs, RollbackArgs, SessionBriefArgs, StatsArgs,
 };
 use serde_json::{Value, json};
 use spin_sdk::http::{HeaderMap, HeaderName, HeaderValue, IntoResponse, Method, Request, StatusCode};
@@ -136,7 +136,9 @@ fn tools_list() -> Value {
                     "limit": {"type":"integer"},
                     "include_episodes": {"type":"boolean","description":"also search session-history episodes (default false)"},
                     "include_history": {"type":"boolean","description":"CU2: return superseded versions too, annotated (superseded_by …) (default false)"},
-                    "as_of": {"type":"integer","description":"CU2 time-travel: epoch seconds; return the version of each keyed fact that was live at that instant"}
+                    "as_of": {"type":"integer","description":"CU2 time-travel: epoch seconds; return the version of each keyed fact that was live at that instant"},
+                    "ranking": {"type":"object","description":"eval/tuning only: override ranking params (text_weight, knn_weight, rrf_k, half_life_days, decay_floor, confidence_weight, stopwords). Omit for production defaults.",
+                        "properties": {"text_weight":{"type":"number"},"knn_weight":{"type":"number"},"rrf_k":{"type":"number"},"half_life_days":{"type":"number"},"decay_floor":{"type":"number"},"confidence_weight":{"type":"number"},"stopwords":{"type":"boolean"}}}
                 }
             }
         },
@@ -186,7 +188,8 @@ fn tools_list() -> Value {
                 "properties": {
                     "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
                     "since": {"type":"integer","description":"lower bound (inclusive) on created_at, epoch seconds (the watermark)"},
-                    "limit": {"type":"integer","description":"max episodes to return (default 200)"}
+                    "limit": {"type":"integer","description":"max episodes to return (default 200)"},
+                    "include_text": {"type":"boolean","description":"AUTOLEARN: return JSON lines with each episode's text (default false)"}
                 }
             }
         },
@@ -226,6 +229,64 @@ fn tools_list() -> Value {
                     "entities": {"type":"array","items":{"type":"string"}}
                 }
             }
+        },
+        {
+            "name": "memory_candidates",
+            "description": "AUTOLEARN (ADR 0020): list the candidate lane as JSON lines (confidence, derived_from, route, evidence, subject/relation, resolution). resolution=open (default: no terminal outcome yet) | promoted | rejected | duplicate | rolled_back | all. No-embed. project-b rejected.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "resolution": {"type":"string","enum":["open","promoted","rejected","duplicate","rolled_back","all"]},
+                    "limit": {"type":"integer","description":"default 100, max 500"}
+                }
+            }
+        },
+        {
+            "name": "memory_promote",
+            "description": "AUTOLEARN (ADR 0020): promote one OPEN candidate to curated in place (atomic; keyed current_state goes through CU2 supersession). Refuses invariant/project_state candidates and any keyed prior that is an Invariant. Stamps promotion_run + gate, appends to the memaudit stream. Reversible with memory_rollback_promotion. Called by the autolearn promoter after its gates pass.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "key", "run_id", "gate"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "key": {"type":"string"},
+                    "run_id": {"type":"string","description":"[A-Za-z0-9._:-]{1,64}"},
+                    "gate": {"type":"string","description":"compact gate-result audit string"},
+                    "merge_derived_from": {"type":"array","items":{"type":"string"},"description":"lineage of corroborating candidates merged into this one"}
+                }
+            }
+        },
+        {
+            "name": "memory_resolve_candidate",
+            "description": "AUTOLEARN (ADR 0020): close an open candidate without promoting it — rejected or duplicate (of a curated key). Kept for audit, never deleted.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "key", "run_id", "resolution", "reason"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "key": {"type":"string"},
+                    "run_id": {"type":"string"},
+                    "resolution": {"type":"string","enum":["rejected","duplicate"]},
+                    "reason": {"type":"string"},
+                    "duplicate_of": {"type":"string"}
+                }
+            }
+        },
+        {
+            "name": "memory_rollback_promotion",
+            "description": "AUTOLEARN (ADR 0020): undo a promotion (by key) or every promotion of a run (by run_id): the record returns to the candidate lane (resolution=rolled_back) and anything it superseded is made live again. Never deletes; audited.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "reason"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "key": {"type":"string"},
+                    "run_id": {"type":"string"},
+                    "reason": {"type":"string"}
+                }
+            }
         }
     ]})
 }
@@ -261,6 +322,8 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                 entities: a.entities.as_ref().map(|v| v.join("|")),
                 derived_from: a.derived_from.as_ref().map(|v| v.join("|")),
                 route: a.route.clone(),
+                rationale: a.rationale.clone().filter(|s| !s.trim().is_empty()),
+                root_cause: a.root_cause.clone().filter(|s| !s.trim().is_empty()),
             };
             let scope = a.scope.as_str();
             let etype = a.entity_type.as_str();
@@ -361,7 +424,8 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             let knn = store::knn_keys(&conn, a.scope.as_str(), &filter, &qvec, pool)
                 .await
                 .map_err(|e| e.to_string())?;
-            let terms = sanitize_terms(&a.query);
+            let rp = RankingParams::from_override(a.ranking.as_ref());
+            let terms = if rp.stopwords { sanitize_terms_nostop(&a.query) } else { sanitize_terms(&a.query) };
             let txt = if terms.is_empty() {
                 Vec::new()
             } else {
@@ -370,7 +434,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             // Fuse (RRF), fetch, THEN elect the live version per ledger key (CU2
             // fuse-stage election — deterministic, before the decay-weight sort),
             // THEN decay-weight (Invariants exempt).
-            let fused = rrf(&[knn, txt]);
+            let fused = rrf_weighted(&[(knn, rp.knn_weight), (txt, rp.text_weight)], rp.rrf_k);
             let mut items: Vec<(f64, store::Record)> = Vec::new();
             for (key, base) in fused.into_iter().take(pool) {
                 if let Ok(rec) = store::fetch_record(&conn, &key).await {
@@ -381,8 +445,9 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             let now = now_secs();
             let mut scored: Vec<(f64, store::Record, Option<String>)> = Vec::new();
             for (base, rec, note) in elected {
-                let w = decay_weight(rec.created_at, now, rec.decay_exempt);
-                scored.push((base * w, rec, note));
+                let w = rp.decay(rec.created_at, now, rec.decay_exempt);
+                let cw = rp.confidence_factor(rec.confidence);
+                scored.push((base * w * cw, rec, note));
             }
             scored.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
             scored.truncate(a.limit);
@@ -490,6 +555,14 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                 };
                 lines.push(format!("  {kind}: count={}{ext}", s.count));
             }
+            // AUTOLEARN observability: candidate resolutions + audit stream length.
+            let mut res = Vec::new();
+            for r in ["open", "promoted", "rejected", "duplicate", "rolled_back"] {
+                let n = store::count_query(&conn, &store::candidates_query(scope, r)).await.unwrap_or(-1);
+                res.push(format!("{r}={n}"));
+            }
+            lines.push(format!("  candidates: {}", res.join(" ")));
+            lines.push(format!("  audit_events: {}", store::audit_len(&conn, scope).await));
             Ok(tool_text(lines.join("\n")))
         }
         "memory_episodes_since" => {
@@ -506,6 +579,20 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                 return Ok(tool_text(format!(
                     "no episodes in scope={} since {}",
                     a.scope.as_str(), a.since
+                )));
+            }
+            if a.include_text {
+                // JSON lines (text may contain newlines/tabs): one object per episode.
+                let texts = store::episode_texts(&conn, &eps).await.map_err(|e| e.to_string())?;
+                let body = eps
+                    .iter()
+                    .zip(texts.iter())
+                    .map(|(e, t)| json!({"created_at": e.created_at, "session_id": e.session_id, "key": e.key, "text": t}).to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Ok(tool_text(format!(
+                    "{} episode(s) in scope={} since {} (JSON lines, ASC):\n{}",
+                    eps.len(), a.scope.as_str(), a.since, body
                 )));
             }
             let body = eps
@@ -573,21 +660,90 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                 entities: a.entities.as_ref().map(|v| v.join("|")),
                 derived_from: Some(a.derived_from.join("|")),
                 route: Some(a.route.clone()),
+                rationale: a.rationale.clone().filter(|s| !s.trim().is_empty()),
+                root_cause: a.root_cause.clone().filter(|s| !s.trim().is_empty()),
                 ..Default::default()
             };
             let scope = a.scope.as_str();
             let etype = a.entity_type.as_str();
             let exempt = a.entity_type.decay_exempt();
             let now = now_secs();
-            // ALWAYS the candidate lane (kind=candidate). No auto-promotion path
-            // exists in code — promotion is human-only via /pm-sync (ADR 0018).
+            // ALWAYS the candidate lane (kind=candidate). Promotion is a separate,
+            // gated, audited call (memory_promote, ADR 0020) — never implicit here.
             let key = store::remember_candidate(&conn, scope, etype, exempt, now, &a.text, "distiller", &meta, &vec)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(tool_text(format!(
                 "candidate queued — scope={scope} type={etype} route={} key={key} \
-                 derived_from={} (kind=candidate; hidden from default recall; human promotion only — NOT auto-promoted)",
+                 derived_from={} (kind=candidate; hidden from default recall and the brief; promotion only via the gated memory_promote, ADR 0020)",
                 a.route, a.derived_from.join("|")
+            )))
+        }
+        "memory_candidates" => {
+            let a: CandidatesArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            let conn = redis_conn().await?; // no-embed
+            let rows = store::list_candidates(&conn, a.scope.as_str(), &a.resolution, a.limit.clamp(1, 500))
+                .await
+                .map_err(|e| e.to_string())?;
+            let body = rows
+                .iter()
+                .map(|(k, fields)| {
+                    let mut m = serde_json::Map::new();
+                    m.insert("key".into(), json!(k));
+                    for (f, v) in fields {
+                        m.insert(f.clone(), json!(v));
+                    }
+                    Value::Object(m).to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(tool_text(format!(
+                "{} candidate(s) in scope={} resolution={} (JSON lines, created_at ASC):\n{}",
+                rows.len(), a.scope.as_str(), a.resolution, body
+            )))
+        }
+        "memory_promote" => {
+            let a: PromoteArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            let conn = redis_conn().await?; // no-embed: the candidate's vector is reused
+            store::ensure_index(&conn, index_dim().await).await;
+            let merge = a.merge_derived_from.clone().unwrap_or_default();
+            let out = store::promote(&conn, a.scope.as_str(), &a.key, &a.run_id, &a.gate, &merge, now_secs())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(tool_text(format!(
+                "promoted — scope={} key={} run={} superseded={}",
+                a.scope.as_str(), a.key, a.run_id, out.superseded.join("|")
+            )))
+        }
+        "memory_resolve_candidate" => {
+            let a: ResolveArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            let conn = redis_conn().await?;
+            store::ensure_index(&conn, index_dim().await).await;
+            store::resolve_candidate(&conn, a.scope.as_str(), &a.key, &a.run_id, &a.resolution, &a.reason, a.duplicate_of.as_deref(), now_secs())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(tool_text(format!("resolved — scope={} key={} resolution={}", a.scope.as_str(), a.key, a.resolution)))
+        }
+        "memory_rollback_promotion" => {
+            let a: RollbackArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            let conn = redis_conn().await?;
+            store::ensure_index(&conn, index_dim().await).await;
+            let rep = store::rollback(&conn, a.scope.as_str(), a.key.as_deref(), a.run_id.as_deref(), &a.reason, now_secs())
+                .await
+                .map_err(|e| e.to_string())?;
+            let skipped = rep.skipped.iter().map(|(k, w)| format!("{k} ({w})")).collect::<Vec<_>>().join("; ");
+            Ok(tool_text(format!(
+                "rolled back {} promotion(s) in scope={}: {} | restored {} superseded record(s): {} | skipped: {}",
+                rep.rolled_back.len(), a.scope.as_str(), rep.rolled_back.join("|"),
+                rep.restored.len(), rep.restored.join("|"), if skipped.is_empty() { "none".into() } else { skipped }
             )))
         }
         _ => Err(format!("unknown tool: {name}")),
@@ -633,20 +789,117 @@ fn sanitize_terms(q: &str) -> String {
         .join("|")
 }
 
-/// Reciprocal Rank Fusion across lanes (rank-only, scale-free).
-fn rrf(lanes: &[Vec<String>]) -> Vec<(String, f64)> {
-    use std::collections::HashMap;
-    const K: f64 = 60.0;
-    let mut scores: HashMap<String, f64> = HashMap::new();
-    for lane in lanes {
-        for (rank, key) in lane.iter().enumerate() {
-            *scores.entry(key.clone()).or_insert(0.0) += 1.0 / (K + rank as f64 + 1.0);
+// --- Ranking parameters (item 9, measured 2026-11-01 against the CU1 gold sets) ---
+//
+// Production defaults come from a read-only offline replica of this function
+// swept over 44 gold queries (site 26, project-a 12, team 6). Before:
+// 30-day half-life decay on every non-invariant + equal-weight BM25 over an
+// OR of every query word. That buried 4-month-old-but-true answers (decay
+// weight ~0.05-0.07 vs 1.0 for anything written today) and let long recent
+// records win on stopwords. Aggregate MRR 0.342 → 0.791, recall@5 0.299 →
+// 0.719, nDCG@10 0.323 → 0.752. Staleness is handled by CU2 supersession and
+// the autolearn drift/dedupe passes, not by age. See EMBEDDING-EVAL.md §Ranking.
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RankingParams {
+    pub knn_weight: f64,
+    pub text_weight: f64,
+    pub rrf_k: f64,
+    /// 0 or non-finite ⇒ no time decay.
+    pub half_life_days: f64,
+    /// Weight never falls below this (1.0 ⇒ decay disabled).
+    pub decay_floor: f64,
+    /// 0 ⇒ confidence ignored; c ⇒ factor = 1 - c·(1 - confidence).
+    pub confidence_weight: f64,
+    pub stopwords: bool,
+}
+
+impl Default for RankingParams {
+    fn default() -> Self {
+        RankingParams {
+            knn_weight: 1.0,
+            text_weight: 0.15,
+            rrf_k: 60.0,
+            half_life_days: 0.0,
+            decay_floor: 1.0,
+            confidence_weight: 0.0,
+            stopwords: true,
         }
     }
-    let mut v: Vec<(String, f64)> = scores.into_iter().collect();
-    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+}
+
+impl RankingParams {
+    fn from_override(o: Option<&ontology::RankingOverride>) -> Self {
+        let mut p = RankingParams::default();
+        if let Some(o) = o {
+            let clamp01 = |x: f64| x.clamp(0.0, 1.0);
+            if let Some(v) = o.knn_weight { p.knn_weight = v.clamp(0.0, 10.0); }
+            if let Some(v) = o.text_weight { p.text_weight = v.clamp(0.0, 10.0); }
+            if let Some(v) = o.rrf_k { p.rrf_k = v.clamp(1.0, 1000.0); }
+            if let Some(v) = o.half_life_days { p.half_life_days = v.max(0.0); }
+            if let Some(v) = o.decay_floor { p.decay_floor = clamp01(v); }
+            if let Some(v) = o.confidence_weight { p.confidence_weight = clamp01(v); }
+            if let Some(v) = o.stopwords { p.stopwords = v; }
+        }
+        p
+    }
+
+    fn decay(&self, created_at: i64, now: i64, exempt: bool) -> f64 {
+        if exempt || self.decay_floor >= 1.0 || !(self.half_life_days > 0.0) || !self.half_life_days.is_finite() {
+            return 1.0;
+        }
+        let age_days = (now - created_at).max(0) as f64 / 86_400.0;
+        self.decay_floor + (1.0 - self.decay_floor) * 0.5f64.powf(age_days / self.half_life_days)
+    }
+
+    fn confidence_factor(&self, confidence: f32) -> f64 {
+        1.0 - self.confidence_weight * (1.0 - (confidence as f64).clamp(0.0, 1.0))
+    }
+}
+
+const STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "has",
+    "have", "how", "i", "in", "is", "it", "its", "of", "on", "or", "our", "the", "this", "to",
+    "was", "we", "what", "when", "where", "which", "who", "why", "will", "with", "did", "should",
+    "would", "could", "there", "their", "they", "them", "then", "than", "that", "these", "those",
+    "into", "out", "about", "over", "under", "use", "used", "using", "get", "got", "any", "all",
+    "not", "no", "yes", "vs", "via", "per",
+];
+
+/// `sanitize_terms` minus stopwords (the BM25 lane matched long records on
+/// "how"/"is"/"the"). Falls back to the plain terms if only stopwords remain.
+fn sanitize_terms_nostop(q: &str) -> String {
+    let kept: Vec<String> = q
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(|w| w.to_lowercase())
+        .filter(|w| !STOPWORDS.contains(&w.as_str()))
+        .collect();
+    if kept.is_empty() { sanitize_terms(q) } else { kept.join("|") }
+}
+
+/// Weighted Reciprocal Rank Fusion: lane weight × 1/(k + rank).
+fn rrf_weighted(lanes: &[(Vec<String>, f64)], k: f64) -> Vec<(String, f64)> {
+    use std::collections::HashMap;
+    let mut scores: HashMap<String, f64> = HashMap::new();
+    let mut first_seen: HashMap<String, usize> = HashMap::new();
+    let mut order = 0usize;
+    for (lane, w) in lanes {
+        for (rank, key) in lane.iter().enumerate() {
+            *scores.entry(key.clone()).or_insert(0.0) += w / (k + rank as f64 + 1.0);
+            first_seen.entry(key.clone()).or_insert_with(|| { order += 1; order });
+        }
+    }
+    let mut v: Vec<(String, f64)> = scores.into_iter().filter(|(_, s)| *s > 0.0).collect();
+    // Deterministic: score desc, then first appearance (KNN lane first).
+    v.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(first_seen[&a.0].cmp(&first_seen[&b.0]))
+    });
     v
 }
+
 
 // --- CU2 deterministic live-version election (ADR 0017) ---
 
@@ -788,15 +1041,6 @@ fn is_carveout_invariant(entity_type: &str) -> bool {
     entity_type == "invariant"
 }
 
-/// Recency weight, half-life 30d. Invariants (decay_exempt) never decay.
-fn decay_weight(created_at: i64, now: i64, exempt: bool) -> f64 {
-    if exempt {
-        return 1.0;
-    }
-    const HALF_LIFE_DAYS: f64 = 30.0;
-    let age_days = (now - created_at).max(0) as f64 / 86_400.0;
-    0.5f64.powf(age_days / HALF_LIFE_DAYS)
-}
 
 // --- QW1 SessionStart brief (ADR 0016: TAG-only, no-embed) ---
 
@@ -1001,15 +1245,48 @@ fn render_recall_line(rec: &store::Record, score: f64) -> String {
 mod tests {
     use super::*;
     #[test]
-    fn decay_carveout() {
+    fn ranking_defaults_are_the_measured_ones() {
+        let p = RankingParams::default();
+        // Production: no time decay (it buried old-but-true answers), BM25 lane
+        // at 0.15 with stopwords dropped, confidence measured-neutral (0).
+        assert_eq!(p.decay(0, 400 * 86_400, false), 1.0, "no age penalty by default");
+        assert_eq!(p.text_weight, 0.15);
+        assert!(p.stopwords);
+        assert_eq!(p.confidence_factor(0.5), 1.0);
+    }
+
+    #[test]
+    fn ranking_override_decay_floor_and_carveout() {
+        let o = ontology::RankingOverride { half_life_days: Some(30.0), decay_floor: Some(0.5), confidence_weight: Some(0.5), ..Default::default() };
+        let p = RankingParams::from_override(Some(&o));
         let now = 100 * 86_400;
-        // Invariant: no decay even when old.
-        assert_eq!(decay_weight(0, now, true), 1.0);
-        // Gotcha: 100 days old at 30d half-life → heavily decayed.
-        let w = decay_weight(0, now, false);
-        assert!(w > 0.05 && w < 0.2, "got {w}");
-        // Fresh non-exempt ≈ 1.0
-        assert!(decay_weight(now, now, false) > 0.99);
+        assert_eq!(p.decay(0, now, true), 1.0, "invariants never decay");
+        let w = p.decay(0, now, false);
+        assert!(w > 0.5 && w < 0.6, "floor holds: {w}");
+        assert!(p.decay(now, now, false) > 0.99);
+        assert!((p.confidence_factor(0.6) - 0.8).abs() < 1e-6);
+        // Out-of-range overrides are clamped, never panic.
+        let wild = ontology::RankingOverride { text_weight: Some(-3.0), rrf_k: Some(0.0), decay_floor: Some(7.0), ..Default::default() };
+        let p = RankingParams::from_override(Some(&wild));
+        assert_eq!((p.text_weight, p.rrf_k, p.decay_floor), (0.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn stopword_terms() {
+        assert_eq!(sanitize_terms_nostop("how is ingress done on the cluster"), "ingress|done|cluster");
+        // Only stopwords ⇒ fall back so the lane is never silently empty.
+        assert_eq!(sanitize_terms_nostop("what is it"), sanitize_terms("what is it"));
+    }
+
+    #[test]
+    fn weighted_rrf_zero_weight_drops_lane_and_is_deterministic() {
+        let knn = vec!["a".to_string(), "b".to_string()];
+        let txt = vec!["c".to_string(), "a".to_string()];
+        let f = rrf_weighted(&[(knn.clone(), 1.0), (txt.clone(), 0.0)], 60.0);
+        assert_eq!(f.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+        let f = rrf_weighted(&[(knn.clone(), 1.0), (txt.clone(), 0.15)], 60.0);
+        assert_eq!(f[0].0, "a", "in both lanes ⇒ first");
+        assert_eq!(f, rrf_weighted(&[(knn, 1.0), (txt, 0.15)], 60.0));
     }
     // --- CU1 recall-output contract (guardrail b) ---
     // The eval harness depends on each recall line ending with a
@@ -1078,7 +1355,7 @@ mod tests {
     fn recall_schema_publishes_every_accepted_field() {
         let s = tool_schema("memory_recall");
         let props = s["properties"].as_object().unwrap();
-        for f in ["scope", "query", "limit", "include_episodes", "include_history", "as_of"] {
+        for f in ["scope", "query", "limit", "include_episodes", "include_history", "as_of", "ranking"] {
             assert!(props.contains_key(f), "memory_recall schema hides accepted field {f}");
         }
         // And each published field really is accepted (RecallArgs denies unknown fields).
@@ -1093,7 +1370,7 @@ mod tests {
     fn rrf_fuses_ranks() {
         let a = vec!["x".to_string(), "y".to_string()];
         let b = vec!["y".to_string(), "z".to_string()];
-        let fused = rrf(&[a, b]);
+        let fused = rrf_weighted(&[(a, 1.0), (b, 1.0)], 60.0);
         // y appears in both lanes → ranked first.
         assert_eq!(fused[0].0, "y");
     }
@@ -1126,6 +1403,7 @@ mod tests {
             active,
             valid_to,
             superseded_by: superseded_by.to_string(),
+            confidence: 1.0,
         }
     }
 
@@ -1475,6 +1753,11 @@ mod tests {
         assert!(!b.contains("## Project State"));
         assert!(b.contains("## Invariants"));
     }
+}
+
+/// Index vector dimension for paths that do not embed (the configured embed_dim).
+async fn index_dim() -> usize {
+    spin_sdk::variables::get("embed_dim").await.ok().and_then(|s| s.parse().ok()).unwrap_or(768)
 }
 
 async fn embedder_from_vars() -> Result<OllamaEmbedder, String> {

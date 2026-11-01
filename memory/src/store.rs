@@ -159,7 +159,7 @@ pub const SCHEMA_VERSION_KEY: &str = "mem_idx:schema_version";
 /// idempotent migration once and records the new version; every later call is a
 /// single `GET`. To force a re-run (e.g. after dropping the index by hand):
 /// `DEL mem_idx:schema_version`.
-pub const SCHEMA_VERSION: &str = "bb1-1";
+pub const SCHEMA_VERSION: &str = "autolearn-1";
 
 /// Should the index migration run, given the stored version marker? Pure.
 pub fn schema_needs_migration(stored: Option<&str>) -> bool {
@@ -251,6 +251,11 @@ async fn migrate_index(conn: &Connection, dim: usize) {
         // Same best-effort self-healing add (duplicate-field ignored, ADR 0015).
         vec![p("derived_from"), p("TAG"), p("SEPARATOR"), p("|")],
         vec![p("route"), p("TAG")],
+        // AUTOLEARN (ADR 0020): candidate resolution + promotion/rollback audit
+        // tags. Additive, same self-healing pattern (SCHEMA_VERSION autolearn-1).
+        vec![p("resolution"), p("TAG")],
+        vec![p("promotion_run"), p("TAG")],
+        vec![p("superseded_by_run"), p("TAG")],
     ] {
         let mut args = vec![p(INDEX), p("SCHEMA"), p("ADD")];
         args.extend(field);
@@ -277,6 +282,10 @@ pub struct WriteMeta {
     // BB1 (ADR 0018): lineage + route, pre-joined (`derived_from` with `|`).
     pub derived_from: Option<String>,
     pub route: Option<String>,
+    // Required by write discipline for decisions/gotchas but, before
+    // 2026-11-01, validated and then DISCARDED. Stored (not indexed) now.
+    pub rationale: Option<String>,
+    pub root_cause: Option<String>,
 }
 
 /// Build the `HSET` argument vector for one record (base + QW2 lifecycle /
@@ -329,6 +338,8 @@ fn build_record_args(
         ("entities", &meta.entities),
         ("derived_from", &meta.derived_from),
         ("route", &meta.route),
+        ("rationale", &meta.rationale),
+        ("root_cause", &meta.root_cause),
     ] {
         if let Some(v) = val {
             args.push(p(name));
@@ -376,11 +387,33 @@ pub async fn remember_candidate(
     vec: &[f32],
 ) -> Result<String> {
     let key = key_for(scope, entity_type, text);
+    // Candidate and curated records share the content-addressed key, so an
+    // identical-text candidate would overwrite (and so DEMOTE) a curated record.
+    // Refuse instead: the fact is already known.
+    let existing = conn
+        .execute("HMGET", vec![p(&key), p("kind")])
+        .await
+        .map_err(|e| anyhow!("HMGET(candidate guard): {e:?}"))?;
+    if field_str(&existing, 0) == "curated" {
+        return Err(anyhow!("duplicate: identical curated record already exists key={key}"));
+    }
     let args = build_record_args("candidate", &key, scope, entity_type, decay_exempt, created_at, text, source, meta, vec);
     conn.execute("HSET", args)
         .await
         .map_err(|e| anyhow!("HSET(candidate): {e:?}"))?;
     Ok(key)
+}
+
+/// The CU2 prior-live lookup query. Curated lane only: candidates and episodes
+/// are also written `active=1`, and before 2026-11-01 a keyed write could
+/// "supersede" a pending candidate (or be quarantined by an invariant
+/// *candidate*). Pure, so the lane exclusion is unit-tested.
+pub fn live_keyed_query(scope: &str, norm_subject: &str, norm_relation: &str) -> String {
+    format!(
+        "(@scope:{{{scope}}}) (@subject:{{{s}}}) (@relation:{{{r}}}) (@active:{{1}}) -@kind:{{episodic|candidate}}",
+        s = escape_tag(norm_subject),
+        r = escape_tag(norm_relation),
+    )
 }
 
 /// CU2 keyed-write step 2: the prior **live** record key(s) for a canonical key,
@@ -393,11 +426,7 @@ pub async fn find_live_keyed(
     norm_subject: &str,
     norm_relation: &str,
 ) -> Result<Vec<String>> {
-    let q = format!(
-        "(@scope:{{{scope}}}) (@subject:{{{s}}}) (@relation:{{{r}}}) (@active:{{1}})",
-        s = escape_tag(norm_subject),
-        r = escape_tag(norm_relation),
-    );
+    let q = live_keyed_query(scope, norm_subject, norm_relation);
     let res = conn
         .execute(
             "FT.SEARCH",
@@ -510,6 +539,8 @@ pub struct Record {
     pub active: bool,
     pub valid_to: i64,
     pub superseded_by: String,
+    /// QW2 confidence (missing ⇒ 1.0). Used by ranking when confidence_weight > 0.
+    pub confidence: f32,
 }
 
 /// Vector-KNN lane: scope-scoped ANN, NOCONTENT → keys ranked by similarity.
@@ -590,6 +621,7 @@ pub async fn fetch_record(conn: &Connection, key: &str) -> Result<Record> {
                 p("text"), p("entity_type"), p("created_at"), p("decay_exempt"),
                 // CU2 additive reads.
                 p("subject"), p("relation"), p("active"), p("valid_to"), p("superseded_by"),
+                p("confidence"),
             ],
         )
         .await
@@ -608,6 +640,7 @@ pub async fn fetch_record(conn: &Connection, key: &str) -> Result<Record> {
         active: active_raw != "0",
         valid_to: field_str(&f, 8).parse().unwrap_or(0),
         superseded_by: field_str(&f, 9),
+        confidence: field_str(&f, 10).parse().unwrap_or(1.0),
     })
 }
 
@@ -843,6 +876,333 @@ pub async fn knn_scored(
     Ok(out)
 }
 
+// --- AUTOLEARN (ADR 0020): candidate lane listing, promotion, rollback, audit ---
+
+/// Audit stream for a scope. Outside the `mem:` prefix: never indexed.
+pub fn audit_stream(scope: &str) -> String {
+    format!("memaudit:{scope}")
+}
+
+/// Append one audit event (best-effort: an audit write failure is reported to
+/// the caller but never undoes the state change it describes).
+pub async fn audit(conn: &Connection, scope: &str, fields: &[(&str, &str)]) -> Result<()> {
+    let mut args = vec![p(&audit_stream(scope)), p("MAXLEN"), p("~"), p("20000"), p("*")];
+    for (k, v) in fields {
+        args.push(p(k));
+        args.push(p(v));
+    }
+    conn.execute("XADD", args).await.map_err(|e| anyhow!("XADD(audit): {e:?}"))?;
+    Ok(())
+}
+
+pub async fn audit_len(conn: &Connection, scope: &str) -> i64 {
+    match conn.execute("XLEN", vec![p(&audit_stream(scope))]).await {
+        Ok(r) => match r.first() {
+            Some(RedisResult::Int64(n)) => *n,
+            _ => 0,
+        },
+        Err(_) => 0,
+    }
+}
+
+/// Candidate-lane query for a resolution filter. Pure. `open` = a candidate
+/// with no terminal resolution; `promoted` records are curated now (same key).
+pub fn candidates_query(scope: &str, resolution: &str) -> String {
+    let terminal = "promoted|rejected|duplicate|rolled_back";
+    match resolution {
+        "open" => format!("(@scope:{{{scope}}}) (@kind:{{candidate}}) -@resolution:{{{terminal}}}"),
+        "all" => format!("(@scope:{{{scope}}}) ((@kind:{{candidate}}) | (@resolution:{{promoted}}))"),
+        "promoted" => format!("(@scope:{{{scope}}}) (@resolution:{{promoted}})"),
+        r => format!("(@scope:{{{scope}}}) (@kind:{{candidate}}) (@resolution:{{{}}})", escape_tag(r)),
+    }
+}
+
+pub async fn count_query(conn: &Connection, q: &str) -> Result<i64> {
+    let res = conn
+        .execute("FT.SEARCH", vec![p(INDEX), p(q), p("NOCONTENT"), p("DIALECT"), p("2"), p("LIMIT"), p("0"), p("0")])
+        .await
+        .map_err(|e| anyhow!("FT.SEARCH(count): {e:?}"))?;
+    Ok(count_from_search(&res))
+}
+
+pub const CANDIDATE_FIELDS: &[&str] = &[
+    "text", "entity_type", "created_at", "confidence", "derived_from", "route",
+    "source_ref", "subject", "relation", "resolution", "kind", "supersedes",
+    "rationale", "root_cause", "promotion_run", "gate",
+];
+
+/// List candidate-lane records as (key, field map), created_at ASC. No-embed.
+pub async fn list_candidates(
+    conn: &Connection,
+    scope: &str,
+    resolution: &str,
+    limit: usize,
+) -> Result<Vec<(String, Vec<(String, String)>)>> {
+    let q = candidates_query(scope, resolution);
+    let res = conn
+        .execute(
+            "FT.SEARCH",
+            vec![
+                p(INDEX), p(&q), p("SORTBY"), p("created_at"), p("ASC"),
+                p("NOCONTENT"), p("DIALECT"), p("2"), p("LIMIT"), p("0"), p(&limit.to_string()),
+            ],
+        )
+        .await
+        .map_err(|e| anyhow!("FT.SEARCH(candidates): {e:?}"))?;
+    let mut out = Vec::new();
+    for key in keys_from_search(&res) {
+        let mut args = vec![p(&key)];
+        args.extend(CANDIDATE_FIELDS.iter().map(|f| p(f)));
+        let f = conn.execute("HMGET", args).await.map_err(|e| anyhow!("HMGET(candidate): {e:?}"))?;
+        let fields = CANDIDATE_FIELDS
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.to_string(), field_str(&f, i)))
+            .filter(|(_, v)| !v.is_empty())
+            .collect();
+        out.push((key, fields));
+    }
+    Ok(out)
+}
+
+/// Types the promoter may never write (server-side backstop of gate G1).
+pub fn human_only_type(entity_type: &str) -> bool {
+    matches!(entity_type, "invariant" | "project_state")
+}
+
+/// Union two `|`-joined lineage lists, preserving first-seen order. Pure.
+pub fn merge_lineage(a: &str, extra: &[String]) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    for x in a.split('|').map(str::to_string).chain(extra.iter().cloned()) {
+        if !x.is_empty() && !seen.contains(&x) {
+            seen.push(x);
+        }
+    }
+    seen.join("|")
+}
+
+#[derive(Debug, Default)]
+pub struct PromoteOutcome {
+    pub superseded: Vec<String>,
+}
+
+/// Promote a candidate in place (same content-addressed key) to curated, in one
+/// MULTI/EXEC with the CU2 stamping of any live keyed prior. Refuses: a record
+/// that is not an open candidate; a human-only type; a keyed prior that is an
+/// invariant (the CU2 carve-out). `created_at` becomes the promotion time (so
+/// the CU2 election and decay see it as new knowledge); the distillation time is
+/// kept in `distilled_at`.
+pub async fn promote(
+    conn: &Connection,
+    scope: &str,
+    key: &str,
+    run_id: &str,
+    gate: &str,
+    merge_df: &[String],
+    now: i64,
+) -> Result<PromoteOutcome> {
+    let f = conn
+        .execute(
+            "HMGET",
+            vec![p(key), p("kind"), p("resolution"), p("entity_type"), p("subject"), p("relation"), p("derived_from"), p("created_at")],
+        )
+        .await
+        .map_err(|e| anyhow!("HMGET(promote): {e:?}"))?;
+    let (kind, resolution, etype) = (field_str(&f, 0), field_str(&f, 1), field_str(&f, 2));
+    let (subject, relation, df, created) = (field_str(&f, 3), field_str(&f, 4), field_str(&f, 5), field_str(&f, 6));
+    if kind != "candidate" {
+        return Err(anyhow!("not a candidate (kind='{kind}') key={key}"));
+    }
+    if crate::ontology::TERMINAL_RESOLUTIONS.contains(&resolution.as_str()) {
+        return Err(anyhow!("candidate already resolved ({resolution}) key={key}"));
+    }
+    if human_only_type(&etype) {
+        return Err(anyhow!("held: entity_type '{etype}' is human-only (ADR 0020) key={key}"));
+    }
+    let mut priors: Vec<String> = Vec::new();
+    if etype == "current_state" && !subject.is_empty() && !relation.is_empty() {
+        priors = find_live_keyed(conn, scope, &subject, &relation).await?;
+        priors.retain(|k| k != key);
+        for pk in &priors {
+            let r = fetch_record(conn, pk).await?;
+            if r.entity_type == "invariant" {
+                return Err(anyhow!("held: keyed prior {pk} is an Invariant (CU2 carve-out) key={key}"));
+            }
+        }
+    }
+    let now_s = now.to_string();
+    let lineage = merge_lineage(&df, merge_df);
+    conn.execute("MULTI", vec![]).await.map_err(|e| anyhow!("MULTI: {e:?}"))?;
+    for pk in &priors {
+        conn.execute(
+            "HSET",
+            vec![
+                p(pk), p("active"), p("0"), p("valid_to"), p(&now_s), p("superseded_by"), p(key),
+                p("superseded_by_run"), p(run_id), p("updated_at"), p(&now_s), p("superseded"), p("true"),
+            ],
+        )
+        .await
+        .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
+    }
+    conn.execute(
+        "HSET",
+        vec![
+            p(key), p("kind"), p("curated"), p("resolution"), p("promoted"), p("promotion_run"), p(run_id),
+            p("gate"), p(gate), p("distilled_at"), p(&created), p("created_at"), p(&now_s),
+            p("updated_at"), p(&now_s), p("valid_from"), p(&now_s), p("valid_to"), p("0"),
+            p("active"), p("1"), p("superseded"), p("false"), p("derived_from"), p(&lineage),
+        ],
+    )
+    .await
+    .map_err(|e| anyhow!("HSET(promote) queue: {e:?}"))?;
+    conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
+    let sup = priors.join("|");
+    let _ = audit(conn, scope, &[("run", run_id), ("action", "promote"), ("key", key), ("gate", gate), ("superseded", &sup), ("ts", &now_s)]).await;
+    Ok(PromoteOutcome { superseded: priors })
+}
+
+/// Terminal non-promotion outcome for an open candidate (kept for audit).
+pub async fn resolve_candidate(
+    conn: &Connection,
+    scope: &str,
+    key: &str,
+    run_id: &str,
+    resolution: &str,
+    reason: &str,
+    duplicate_of: Option<&str>,
+    now: i64,
+) -> Result<()> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("kind"), p("resolution")])
+        .await
+        .map_err(|e| anyhow!("HMGET(resolve): {e:?}"))?;
+    if field_str(&f, 0) != "candidate" {
+        return Err(anyhow!("not a candidate key={key}"));
+    }
+    let cur = field_str(&f, 1);
+    if crate::ontology::TERMINAL_RESOLUTIONS.contains(&cur.as_str()) {
+        return Err(anyhow!("candidate already resolved ({cur}) key={key}"));
+    }
+    let now_s = now.to_string();
+    let mut args = vec![
+        p(key), p("resolution"), p(resolution), p("resolution_reason"), p(reason),
+        p("resolution_run"), p(run_id), p("resolved_at"), p(&now_s),
+    ];
+    if let Some(d) = duplicate_of {
+        args.push(p("duplicate_of"));
+        args.push(p(d));
+    }
+    conn.execute("HSET", args).await.map_err(|e| anyhow!("HSET(resolve): {e:?}"))?;
+    let _ = audit(conn, scope, &[("run", run_id), ("action", resolution), ("key", key), ("reason", reason), ("target", duplicate_of.unwrap_or("")), ("ts", &now_s)]).await;
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+pub struct RollbackReport {
+    pub rolled_back: Vec<String>,
+    pub restored: Vec<String>,
+    pub skipped: Vec<(String, String)>,
+}
+
+/// Search keys for a pure query (NOCONTENT, up to `limit`).
+async fn search_keys(conn: &Connection, q: &str, limit: usize) -> Result<Vec<String>> {
+    let res = conn
+        .execute("FT.SEARCH", vec![p(INDEX), p(q), p("NOCONTENT"), p("DIALECT"), p("2"), p("LIMIT"), p("0"), p(&limit.to_string())])
+        .await
+        .map_err(|e| anyhow!("FT.SEARCH: {e:?}"))?;
+    Ok(keys_from_search(&res))
+}
+
+pub fn promoted_by_run_query(scope: &str, run_id: &str) -> String {
+    format!("(@scope:{{{scope}}}) (@promotion_run:{{{}}}) (@resolution:{{promoted}})", escape_tag(run_id))
+}
+
+pub fn stamped_by_query(scope: &str, promoted_key: &str, run_id: &str) -> String {
+    format!(
+        "(@scope:{{{scope}}}) (@superseded_by:{{{}}}) (@superseded_by_run:{{{}}})",
+        escape_tag(promoted_key),
+        escape_tag(run_id)
+    )
+}
+
+/// Undo promotions (by key, or every promotion of a run): the promoted record
+/// returns to the candidate lane (`resolution=rolled_back`) and every record it
+/// superseded in that run is made live again. Never deletes. A promoted record
+/// that has itself been superseded since is skipped (restoring its prior would
+/// leave two live versions of one key).
+pub async fn rollback(
+    conn: &Connection,
+    scope: &str,
+    key: Option<&str>,
+    run_id: Option<&str>,
+    reason: &str,
+    now: i64,
+) -> Result<RollbackReport> {
+    let targets = match (key, run_id) {
+        (Some(k), _) => vec![k.to_string()],
+        (None, Some(r)) => search_keys(conn, &promoted_by_run_query(scope, r), 1000).await?,
+        _ => return Err(anyhow!("key or run_id required")),
+    };
+    let now_s = now.to_string();
+    let mut rep = RollbackReport::default();
+    for pk in targets {
+        let f = conn
+            .execute("HMGET", vec![p(&pk), p("resolution"), p("active"), p("promotion_run")])
+            .await
+            .map_err(|e| anyhow!("HMGET(rollback): {e:?}"))?;
+        let (res, active, prun) = (field_str(&f, 0), field_str(&f, 1), field_str(&f, 2));
+        if res != "promoted" {
+            rep.skipped.push((pk, format!("not promoted (resolution='{res}')")));
+            continue;
+        }
+        if active == "0" {
+            rep.skipped.push((pk, "superseded since promotion; roll back the later change first".into()));
+            continue;
+        }
+        let priors = search_keys(conn, &stamped_by_query(scope, &pk, &prun), 64).await?;
+        conn.execute("MULTI", vec![]).await.map_err(|e| anyhow!("MULTI: {e:?}"))?;
+        conn.execute(
+            "HSET",
+            vec![
+                p(&pk), p("kind"), p("candidate"), p("resolution"), p("rolled_back"),
+                p("rolled_back_at"), p(&now_s), p("rollback_reason"), p(reason), p("updated_at"), p(&now_s),
+            ],
+        )
+        .await
+        .map_err(|e| anyhow!("HSET(rollback) queue: {e:?}"))?;
+        for prior in &priors {
+            conn.execute(
+                "HSET",
+                vec![p(prior), p("active"), p("1"), p("valid_to"), p("0"), p("superseded"), p("false"), p("updated_at"), p(&now_s)],
+            )
+            .await
+            .map_err(|e| anyhow!("HSET(restore) queue: {e:?}"))?;
+            conn.execute("HDEL", vec![p(prior), p("superseded_by"), p("superseded_by_run")])
+                .await
+                .map_err(|e| anyhow!("HDEL(restore) queue: {e:?}"))?;
+        }
+        conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
+        let restored = priors.join("|");
+        let _ = audit(conn, scope, &[("run", &prun), ("action", "rollback"), ("key", &pk), ("restored", &restored), ("reason", reason), ("ts", &now_s)]).await;
+        rep.restored.extend(priors);
+        rep.rolled_back.push(pk);
+    }
+    Ok(rep)
+}
+
+/// Episodes with text, for the central distiller (no-embed).
+pub async fn episode_texts(conn: &Connection, refs: &[EpisodeRef]) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        let f = conn
+            .execute("HMGET", vec![p(&r.key), p("text")])
+            .await
+            .map_err(|e| anyhow!("HMGET(episode text): {e:?}"))?;
+        out.push(field_str(&f, 0));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1058,6 +1418,46 @@ mod tests {
         assert!(!schema_needs_migration(Some(SCHEMA_VERSION)), "current marker ⇒ skip");
         // The marker key must never be indexed as a memory record.
         assert!(!SCHEMA_VERSION_KEY.starts_with(PREFIX));
+    }
+
+    #[test]
+    fn live_keyed_query_is_curated_only() {
+        let q = live_keyed_query("site", "memory-autolearn", "status");
+        assert!(q.contains("-@kind:{episodic|candidate}"), "{q}");
+        assert!(q.contains("(@active:{1})") && q.contains("(@subject:{memory\\-autolearn})"), "{q}");
+    }
+
+    #[test]
+    fn candidates_query_shapes() {
+        let open = candidates_query("site", "open");
+        assert!(open.contains("(@kind:{candidate})") && open.contains("-@resolution:{promoted|rejected|duplicate|rolled_back}"));
+        assert_eq!(candidates_query("site", "promoted"), "(@scope:{site}) (@resolution:{promoted})");
+        assert!(candidates_query("site", "rolled_back").contains("(@resolution:{rolled\\_back})"));
+        for r in ["open", "all", "promoted", "rejected"] {
+            let q = candidates_query("site", r);
+            assert!(!q.contains("KNN") && !q.contains("$BLOB"), "no-embed: {q}");
+        }
+    }
+
+    #[test]
+    fn rollback_queries_escape_and_scope() {
+        let q = promoted_by_run_query("site", "2026-11-01T03:30");
+        assert_eq!(q, "(@scope:{site}) (@promotion_run:{2026\\-11\\-01T03\\:30}) (@resolution:{promoted})");
+        let q = stamped_by_query("site", "mem:site:ab", "r1");
+        assert!(q.contains("(@superseded_by:{mem\\:site\\:ab})") && q.contains("(@superseded_by_run:{r1})"));
+    }
+
+    #[test]
+    fn human_only_types_and_lineage_merge() {
+        assert!(human_only_type("invariant") && human_only_type("project_state"));
+        assert!(!human_only_type("gotcha") && !human_only_type("current_state"));
+        assert_eq!(merge_lineage("session:a|mem:h:ep:1", &["session:b".into(), "session:a".into()]), "session:a|mem:h:ep:1|session:b");
+        assert_eq!(merge_lineage("", &[]), "");
+    }
+
+    #[test]
+    fn audit_stream_is_never_indexed() {
+        assert!(!audit_stream("site").starts_with(PREFIX));
     }
 
     #[test]

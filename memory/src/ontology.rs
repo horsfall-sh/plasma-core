@@ -256,6 +256,23 @@ pub struct RecallArgs {
     /// (`valid_to == 0` or `valid_to > t`)). Epoch seconds.
     #[serde(default)]
     pub as_of: Option<i64>,
+    /// Ranking overrides (eval/tuning only — the CU1 harness sweeps these; normal
+    /// callers omit it and get the measured production defaults).
+    #[serde(default)]
+    pub ranking: Option<RankingOverride>,
+}
+
+/// Optional per-call ranking overrides. Every field absent ⇒ production default.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RankingOverride {
+    pub text_weight: Option<f64>,
+    pub knn_weight: Option<f64>,
+    pub rrf_k: Option<f64>,
+    pub half_life_days: Option<f64>,
+    pub decay_floor: Option<f64>,
+    pub confidence_weight: Option<f64>,
+    pub stopwords: Option<bool>,
 }
 
 fn default_limit() -> usize {
@@ -309,6 +326,10 @@ pub struct EpisodesSinceArgs {
     pub since: i64,
     #[serde(default = "default_since_limit")]
     pub limit: usize,
+    /// AUTOLEARN §2.2: also return each episode's text (JSON lines), so the
+    /// central distiller can rebuild segments from the store. No-embed.
+    #[serde(default)]
+    pub include_text: bool,
 }
 
 fn default_since_limit() -> usize {
@@ -453,6 +474,152 @@ impl DistillCandidateArgs {
     }
 }
 
+// --- AUTOLEARN (ADR 0020): candidate listing / promotion / resolution / rollback ---
+
+/// Terminal candidate resolutions. A candidate with none of these is `open`
+/// (a "hold" is not terminal: it is only audited and re-evaluated next run).
+pub const TERMINAL_RESOLUTIONS: &[&str] = &["promoted", "rejected", "duplicate", "rolled_back"];
+
+/// `run_id` / short-token shape: `[A-Za-z0-9._:-]{1,64}` (it is stored as a TAG
+/// and echoed into queries, so keep it boring).
+pub fn valid_token(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c))
+}
+
+fn key_in_scope(scope: Scope, key: &str) -> Result<(), String> {
+    let prefix = format!("mem:{}:", scope.as_str());
+    if !key.starts_with(&prefix) || key[prefix.len()..].starts_with("ep:") {
+        return Err(format!("key '{key}' is not a {} memory record", scope.as_str()));
+    }
+    if !key[prefix.len()..].chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("key '{key}' is malformed"));
+    }
+    Ok(())
+}
+
+fn reject_project-b_and_disabled(scope: Scope) -> Result<(), String> {
+    if matches!(scope, Scope::ProjectB) {
+        return Err("scope 'project-b' is excluded from autolearn (fail-closed)".into());
+    }
+    reject_disabled_scope(scope)
+}
+
+/// `memory_candidates` — list the candidate lane. No-embed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidatesArgs {
+    pub scope: Scope,
+    /// `open` (default), one of TERMINAL_RESOLUTIONS, or `all`.
+    #[serde(default = "default_resolution_filter")]
+    pub resolution: String,
+    #[serde(default = "default_candidates_limit")]
+    pub limit: usize,
+}
+fn default_resolution_filter() -> String {
+    "open".into()
+}
+fn default_candidates_limit() -> usize {
+    100
+}
+impl CandidatesArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        reject_project-b_and_disabled(self.scope)?;
+        let r = self.resolution.as_str();
+        if r != "open" && r != "all" && !TERMINAL_RESOLUTIONS.contains(&r) {
+            return Err(format!("resolution '{r}' must be open|all|{}", TERMINAL_RESOLUTIONS.join("|")));
+        }
+        Ok(())
+    }
+}
+
+/// `memory_promote` — candidate → curated (ADR 0020). `gate` is the compact
+/// gate-result string recorded for audit.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromoteArgs {
+    pub scope: Scope,
+    pub key: String,
+    pub run_id: String,
+    pub gate: String,
+    /// Extra session lineage merged in from a corroboration cluster.
+    #[serde(default)]
+    pub merge_derived_from: Option<Vec<String>>,
+}
+impl PromoteArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        reject_project-b_and_disabled(self.scope)?;
+        key_in_scope(self.scope, &self.key)?;
+        if !valid_token(&self.run_id) {
+            return Err("run_id must match [A-Za-z0-9._:-]{1,64}".into());
+        }
+        if self.gate.trim().is_empty() || self.gate.len() > 512 {
+            return Err("gate must be a non-empty audit string (≤512 chars)".into());
+        }
+        Ok(())
+    }
+}
+
+/// `memory_resolve_candidate` — terminal non-promotion outcome (kept, never deleted).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveArgs {
+    pub scope: Scope,
+    pub key: String,
+    pub run_id: String,
+    /// `rejected` | `duplicate`.
+    pub resolution: String,
+    pub reason: String,
+    #[serde(default)]
+    pub duplicate_of: Option<String>,
+}
+impl ResolveArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        reject_project-b_and_disabled(self.scope)?;
+        key_in_scope(self.scope, &self.key)?;
+        if !valid_token(&self.run_id) {
+            return Err("run_id must match [A-Za-z0-9._:-]{1,64}".into());
+        }
+        if !matches!(self.resolution.as_str(), "rejected" | "duplicate") {
+            return Err("resolution must be rejected|duplicate (promotion uses memory_promote)".into());
+        }
+        if self.reason.trim().is_empty() {
+            return Err("reason required".into());
+        }
+        if let Some(d) = &self.duplicate_of {
+            key_in_scope(self.scope, d)?;
+        }
+        Ok(())
+    }
+}
+
+/// `memory_rollback_promotion` — by exactly one of `key` / `run_id`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollbackArgs {
+    pub scope: Scope,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// Audit label for this rollback (e.g. `eval-regression`, `operator`).
+    pub reason: String,
+}
+impl RollbackArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        reject_project-b_and_disabled(self.scope)?;
+        match (&self.key, &self.run_id) {
+            (Some(k), None) => key_in_scope(self.scope, k)?,
+            (None, Some(r)) if valid_token(r) => {}
+            (None, Some(_)) => return Err("run_id must match [A-Za-z0-9._:-]{1,64}".into()),
+            _ => return Err("exactly one of key / run_id is required".into()),
+        }
+        if self.reason.trim().is_empty() {
+            return Err("reason required".into());
+        }
+        Ok(())
+    }
+}
+
 /// Shared disabled-scope gate (project-b stays `is_enabled()==false`).
 fn reject_disabled_scope(scope: Scope) -> Result<(), String> {
     if !scope.is_enabled() {
@@ -464,6 +631,34 @@ fn reject_disabled_scope(scope: Scope) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- AUTOLEARN arg gates ---
+    #[test]
+    fn autolearn_args_gate_scope_key_and_run() {
+        let ok: PromoteArgs = serde_json::from_value(serde_json::json!({
+            "scope":"site","key":"mem:site:0123456789abcdef","run_id":"2026-11-01T03:30","gate":"G3:0.9"})).unwrap();
+        assert!(ok.validate().is_ok());
+        let cross: PromoteArgs = serde_json::from_value(serde_json::json!({
+            "scope":"site","key":"mem:project-a:0123456789abcdef","run_id":"r1","gate":"g"})).unwrap();
+        assert!(cross.validate().is_err(), "cross-scope key must be refused");
+        let ep: PromoteArgs = serde_json::from_value(serde_json::json!({
+            "scope":"site","key":"mem:site:ep:0123456789abcdef","run_id":"r1","gate":"g"})).unwrap();
+        assert!(ep.validate().is_err(), "episodes are never promotable");
+        let inj: PromoteArgs = serde_json::from_value(serde_json::json!({
+            "scope":"site","key":"mem:site:0123}|*","run_id":"r1","gate":"g"})).unwrap();
+        assert!(inj.validate().is_err(), "malformed key refused");
+        let badrun: PromoteArgs = serde_json::from_value(serde_json::json!({
+            "scope":"site","key":"mem:site:0123456789abcdef","run_id":"r 1}","gate":"g"})).unwrap();
+        assert!(badrun.validate().is_err(), "run_id is a TAG value: no spaces/braces");
+        let t: CandidatesArgs = serde_json::from_value(serde_json::json!({"scope":"project-b"})).unwrap();
+        assert!(t.validate().is_err(), "project-b never enters autolearn");
+        let both: RollbackArgs = serde_json::from_value(serde_json::json!({
+            "scope":"site","key":"mem:site:0123456789abcdef","run_id":"r1","reason":"x"})).unwrap();
+        assert!(both.validate().is_err(), "exactly one of key/run_id");
+        let res: ResolveArgs = serde_json::from_value(serde_json::json!({
+            "scope":"site","key":"mem:site:0123456789abcdef","run_id":"r1","resolution":"promoted","reason":"x"})).unwrap();
+        assert!(res.validate().is_err(), "promotion only via memory_promote");
+    }
 
     // --- QW2: serde round-trips OLD payloads (no new fields) unchanged. ---
     #[test]
@@ -603,11 +798,11 @@ mod tests {
 
     #[test]
     fn episodes_since_rejects_project-b() {
-        let a = EpisodesSinceArgs { scope: Scope::ProjectB, since: 0, limit: 200 };
+        let a = EpisodesSinceArgs { scope: Scope::ProjectB, since: 0, limit: 200, include_text: false };
         let e = a.validate().expect_err("project-b must be rejected before any query runs");
         assert!(e.contains("project-b") && e.contains("excluded"));
         // A non-project-b enabled scope validates.
-        EpisodesSinceArgs { scope: Scope::Site, since: 0, limit: 200 }
+        EpisodesSinceArgs { scope: Scope::Site, since: 0, limit: 200, include_text: false }
             .validate()
             .expect("site enumerates");
     }
