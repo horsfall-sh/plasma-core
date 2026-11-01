@@ -17,6 +17,8 @@ ollama_url = { default = "http://ollama.claude-memory.svc.cluster.local:11434" }
 redis_address = { default = "redis://redis.claude-memory.svc.cluster.local:6379" }
 embed_model = { default = "embeddinggemma" }
 embed_dim = { default = "768" }
+# Recall-query task prompt for EmbeddingGemma (EMBEDDING-EVAL.md). "" disables.
+query_prefix = { default = "task: search result | query: " }
 
 [[trigger.http]]
 route = "/..."
@@ -34,6 +36,7 @@ ollama_url = "{{ ollama_url }}"
 redis_address = "{{ redis_address }}"
 embed_model = "{{ embed_model }}"
 embed_dim = "{{ embed_dim }}"
+query_prefix = "{{ query_prefix }}"
 [component.claude-memory.build]
 command = "cargo build --target wasm32-wasip2 --release"
 watch = ["src/**/*.rs", "Cargo.toml"]

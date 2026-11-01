@@ -406,7 +406,12 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             if !a.scope.is_enabled() {
                 return Err(format!("scope '{}' is disabled", a.scope.as_str()));
             }
-            let qvec = embedder_from_vars().await?.embed(&a.query).await.map_err(|e| e.to_string())?;
+            // Query-side task prompt (EmbeddingGemma's own retrieval prompt):
+            // applied to RECALL queries only — stored vectors are untouched (no
+            // re-embed) and memory_nn (doc↔doc dedup) stays symmetric.
+            // Measured 2026-11-01: KNN MRR 0.802 → 0.855 (EMBEDDING-EVAL.md).
+            let qtext = format!("{}{}", query_prefix().await, a.query);
+            let qvec = embedder_from_vars().await?.embed(&qtext).await.map_err(|e| e.to_string())?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, qvec.len()).await;
             let pool = a.limit.max(1) * 4; // candidate pool per lane
@@ -801,8 +806,8 @@ fn sanitize_terms(q: &str) -> String {
 // 30-day half-life decay on every non-invariant + equal-weight BM25 over an
 // OR of every query word. That buried 4-month-old-but-true answers (decay
 // weight ~0.05-0.07 vs 1.0 for anything written today) and let long recent
-// records win on stopwords. Aggregate MRR 0.342 → 0.791, recall@5 0.299 →
-// 0.719, nDCG@10 0.323 → 0.752. Staleness is handled by CU2 supersession and
+// records win on stopwords. With the recall query prompt and text weight 0.05:
+// aggregate MRR 0.342 → 0.844, recall@5 0.299 → 0.798, nDCG@10 0.323 → 0.815. Staleness is handled by CU2 supersession and
 // the autolearn drift/dedupe passes, not by age. See EMBEDDING-EVAL.md §Ranking.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -823,7 +828,7 @@ impl Default for RankingParams {
     fn default() -> Self {
         RankingParams {
             knn_weight: 1.0,
-            text_weight: 0.15,
+            text_weight: 0.05,
             rrf_k: 60.0,
             half_life_days: 0.0,
             decay_floor: 1.0,
@@ -1255,7 +1260,7 @@ mod tests {
         // Production: no time decay (it buried old-but-true answers), BM25 lane
         // at 0.15 with stopwords dropped, confidence measured-neutral (0).
         assert_eq!(p.decay(0, 400 * 86_400, false), 1.0, "no age penalty by default");
-        assert_eq!(p.text_weight, 0.15);
+        assert_eq!(p.text_weight, 0.05);
         assert!(p.stopwords);
         assert_eq!(p.confidence_factor(0.5), 1.0);
     }
@@ -1758,6 +1763,11 @@ mod tests {
         assert!(!b.contains("## Project State"));
         assert!(b.contains("## Invariants"));
     }
+}
+
+/// Recall query prefix (Spin variable `query_prefix`; empty string disables).
+async fn query_prefix() -> String {
+    spin_sdk::variables::get("query_prefix").await.unwrap_or_default()
 }
 
 /// Index vector dimension for paths that do not embed (the configured embed_dim).

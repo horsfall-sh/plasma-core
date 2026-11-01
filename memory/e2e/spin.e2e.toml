@@ -8,6 +8,7 @@ ollama_url = { default = "http://127.0.0.1:11434" }
 redis_address = { default = "redis://127.0.0.1:16379" }
 embed_model = { default = "stub" }
 embed_dim = { default = "768" }
+query_prefix = { default = "task: search result | query: " }
 [[trigger.http]]
 route = "/..."
 component = "m"
@@ -20,3 +21,4 @@ ollama_url = "{{ ollama_url }}"
 redis_address = "{{ redis_address }}"
 embed_model = "{{ embed_model }}"
 embed_dim = "{{ embed_dim }}"
+query_prefix = "{{ query_prefix }}"
