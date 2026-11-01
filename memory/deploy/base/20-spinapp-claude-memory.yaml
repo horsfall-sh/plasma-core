@@ -34,6 +34,11 @@ spec:
       ephemeral-storage: 1Gi
   runtimeConfig: {}
   variables:
+  # Re-embed migration 2026-11-01 (EMBEDDING-EVAL.md §3): document-side prompt.
+  # Must ONLY change together with a full re-embed of every stored vector.
+  # Rollback: remove this entry AND restore vector_v1 (see the runbook in §3).
+  - name: doc_prefix
+    value: "title: none | text: "
   - name: bearer_token
     valueFrom:
       secretKeyRef:
