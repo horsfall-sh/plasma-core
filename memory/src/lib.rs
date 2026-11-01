@@ -202,7 +202,8 @@ fn tools_list() -> Value {
                 "properties": {
                     "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
                     "text": {"type":"string"},
-                    "k": {"type":"integer","description":"neighbours to return (default 5)"}
+                    "k": {"type":"integer","description":"neighbours to return (default 5)"},
+                    "lane": {"type":"string","enum":["curated","candidate"],"description":"curated (default) or open candidates (AUTOLEARN corroboration)"}
                 }
             }
         },
@@ -614,7 +615,11 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             store::ensure_index(&conn, qvec.len()).await;
             // Curated lane only (exclude episodic+candidate, live versions) — the
             // dedup baseline is what recall would actually serve.
-            let filter = recall_filter(false, Election::Live);
+            let filter = if a.lane == "candidate" {
+                store::open_candidate_filter().to_string()
+            } else {
+                recall_filter(false, Election::Live)
+            };
             let neighbors = store::knn_scored(&conn, a.scope.as_str(), &filter, &qvec, a.k.max(1))
                 .await
                 .map_err(|e| e.to_string())?;
@@ -633,8 +638,8 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                 .collect::<Vec<_>>()
                 .join("\n");
             Ok(tool_text(format!(
-                "{} curated neighbour(s) in scope={} (raw cosine_distance, nearest first):\n{}",
-                neighbors.len(), a.scope.as_str(), body
+                "{} {} neighbour(s) in scope={} (raw cosine_distance, nearest first):\n{}",
+                neighbors.len(), a.lane, a.scope.as_str(), body
             )))
         }
         "memory_distill_candidate" => {

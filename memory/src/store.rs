@@ -907,6 +907,11 @@ pub async fn audit_len(conn: &Connection, scope: &str) -> i64 {
 
 /// Candidate-lane query for a resolution filter. Pure. `open` = a candidate
 /// with no terminal resolution; `promoted` records are curated now (same key).
+/// KNN prefilter for the OPEN candidate lane (memory_nn lane=candidate).
+pub fn open_candidate_filter() -> &'static str {
+    "@kind:{candidate} -@resolution:{promoted|rejected|duplicate|rolled_back}"
+}
+
 pub fn candidates_query(scope: &str, resolution: &str) -> String {
     let terminal = "promoted|rejected|duplicate|rolled_back";
     match resolution {

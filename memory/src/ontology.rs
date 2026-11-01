@@ -358,6 +358,14 @@ pub struct NnArgs {
     pub text: String,
     #[serde(default = "default_nn_k")]
     pub k: usize,
+    /// `curated` (default: the dedup baseline) or `candidate` (open candidates
+    /// only — the AUTOLEARN corroboration signal, gate G6a).
+    #[serde(default = "default_nn_lane")]
+    pub lane: String,
+}
+
+fn default_nn_lane() -> String {
+    "curated".into()
 }
 
 fn default_nn_k() -> usize {
@@ -366,6 +374,9 @@ fn default_nn_k() -> usize {
 
 impl NnArgs {
     pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.lane.as_str(), "curated" | "candidate") {
+            return Err("lane must be curated|candidate".into());
+        }
         if self.text.trim().is_empty() {
             return Err("text must not be empty".into());
         }
