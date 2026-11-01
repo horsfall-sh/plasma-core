@@ -1,5 +1,38 @@
 # Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
 # See docs/pm/specs/memory-team-hardening.md
+#
+# STAGE B1 (2026-11-01, operator-approved) — the node pin, the memory limit and
+# the bounded keep-alive. Sized from docs/pm/specs/local-ai-stack.md (S2/S3).
+#
+# WHY THE NODE PIN IS NOT OPTIONAL (principle 4: divergence must be DECLARED):
+#   OLLAMA_KEEP_ALIVE=-1 never released a model. Measured 5740 MiB resident with
+#   only 2 of 7 models loaded; six concurrent models reach ~34 GB permanently.
+#   node-b has 62 GiB; node-1/3/4/5 have 19 GiB each. So the worst case fit on
+#   exactly ONE node in the fleet, with `resources: {}` meaning no limit to stop
+#   it and no request to reserve the room. On 2026-11-01 a disk-pressure
+#   eviction moved Ollama onto node-1 (19 GiB) - one qwen3:30b-a3b request from
+#   OOM-killing a CONTROL-PLANE node and taking claude-memory, team,
+#   mcp-proxy and the Istio front door with it. This pin closes that.
+#
+#   This is a DECLARED per-host divergence, not drift: node-b is the only node
+#   that can hold the working set. Revisit if a second 64 GB node appears.
+#
+# KEEP_ALIVE 30m (was -1) + MAX_LOADED_MODELS 4 (was 6): a burst of team runs
+# can no longer pile models into RAM and leave them there. After >30m idle the
+# first embed pays a short reload (embeddinggemma is 692 MiB, seconds) - that is
+# the deliberate trade for a bounded footprint.
+#
+# CPU is deliberately UNLIMITED (local-ai-stack S2): a CPU limit throttles
+# inference without protecting anything the memory limit doesn't already.
+#
+# OLLAMA_CONTEXT_LENGTH=16384 must EQUAL team's draft/critic_num_ctx, or a
+# caller forces a ctx-mismatch model reload on every alternation. It also fixes
+# router/Blinko truncation, since the OpenAI-compatible endpoint cannot pass
+# num_ctx.
+#
+# NOT here yet: the iGPU (local-ai-stack S1 - OLLAMA_IGPU_ENABLE=1 + /dev/dri)
+# and FA/q8 KV. Those come after B1 has been stable, and G2 says FA/q8 are only
+# ever set TOGETHER WITH the iGPU (measured -53% prompt rate on CPU-only).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,13 +54,15 @@ spec:
     spec:
       containers:
       - env:
+        - name: OLLAMA_CONTEXT_LENGTH
+          value: '16384'
         - name: OLLAMA_HOST
           value: 0.0.0.0
-        - name: OLLAMA_MAX_LOADED_MODELS
-          value: '6'
         - name: OLLAMA_KEEP_ALIVE
-          value: '-1'
-        image: ollama/ollama:latest
+          value: 30m
+        - name: OLLAMA_MAX_LOADED_MODELS
+          value: '4'
+        image: ollama/ollama@sha256:b2f0122c476bc9fe7ce679d8bb4bd555351e25e2554eefb156f61cb0a89cf429
         imagePullPolicy: IfNotPresent
         name: ollama
         ports:
@@ -43,7 +78,14 @@ spec:
           periodSeconds: 10
           successThreshold: 1
           timeoutSeconds: 1
-        resources: {}
+        resources:
+          requests:
+            cpu: '2'
+            memory: 8Gi
+            ephemeral-storage: 2Gi
+          limits:
+            memory: 40Gi
+            ephemeral-storage: 8Gi
         terminationMessagePath: /dev/termination-log
         terminationMessagePolicy: File
         volumeMounts:
@@ -58,3 +100,5 @@ spec:
       - name: models
         persistentVolumeClaim:
           claimName: ollama-models
+      nodeSelector:
+        kubernetes.io/hostname: node-b

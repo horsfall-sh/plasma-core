@@ -1,5 +1,35 @@
 # Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
 # See docs/pm/specs/memory-team-hardening.md
+#
+# STAGE B (2026-11-01, operator-approved): limits, digest pin, a readiness probe
+# that means something, and anti-affinity from Ollama.
+#
+# READINESS - the important fix. This was `tcpSocket: 6379`, which passes as
+# soon as Redis accepts a connection, i.e. while it is still replaying the AOF
+# and answering every command with -LOADING. A rolling change could therefore
+# cut over to a Redis that cannot serve, and both MCP servers would see errors
+# while the probe reported Ready. The exec probe now asserts all three things
+# that have to be true before a client can be served:
+#   1. PING -> PONG,
+#   2. INFO persistence -> loading:0  (AOF/RDB replay finished),
+#   3. FT._LIST succeeds             (the RediSearch module is up - claude-memory
+#                                     is useless without it, and a plain PING
+#                                     cannot tell you it loaded).
+#
+# NO livenessProbe, deliberately. This is a single-replica store on an RWO
+# volume: a liveness probe that trips during a BGSAVE fork or an AOF rewrite
+# would RESTART Redis mid-write, turning a slow moment into data risk. Failing
+# readiness (stop sending traffic) is the correct response here; killing the
+# only copy is not.
+#
+# ANTI-AFFINITY from Ollama: before this, redis and ollama shared node-b, so one
+# reboot took out all memory state AND every embedding at once. Ollama is now
+# pinned to node-b (Stage B1), so this required rule pushes Redis onto a
+# different node - which is the whole point of the pairing fix.
+#
+# LIMITS: measured 55 MiB RSS with 846 keys / 9.1 MB on disk, so 1Gi request /
+# 4Gi limit is generous headroom, not a guess. The request is what stops the
+# scheduler treating Redis as free and stacking it next to Ollama again.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,21 +53,33 @@ spec:
       - env:
         - name: REDIS_ARGS
           value: --appendonly yes
-        image: redis/redis-stack-server:latest
+        image: redis/redis-stack-server@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a
         imagePullPolicy: IfNotPresent
         name: redis
         ports:
         - containerPort: 6379
           protocol: TCP
         readinessProbe:
-          failureThreshold: 3
+          exec:
+            command:
+            - sh
+            - -c
+            - redis-cli PING | grep -q PONG && [ "$(redis-cli INFO persistence | tr
+              -d '\r' | sed -n 's/^loading:\(.*\)$/\1/p')" = 0 ] && redis-cli FT._LIST
+              >/dev/null
           initialDelaySeconds: 5
           periodSeconds: 10
+          timeoutSeconds: 5
           successThreshold: 1
-          tcpSocket:
-            port: 6379
-          timeoutSeconds: 1
-        resources: {}
+          failureThreshold: 3
+        resources:
+          requests:
+            cpu: 250m
+            memory: 1Gi
+            ephemeral-storage: 1Gi
+          limits:
+            memory: 4Gi
+            ephemeral-storage: 4Gi
         terminationMessagePath: /dev/termination-log
         terminationMessagePolicy: File
         volumeMounts:
@@ -52,3 +94,10 @@ spec:
       - name: data
         persistentVolumeClaim:
           claimName: redis-data
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app: ollama
+            topologyKey: kubernetes.io/hostname
