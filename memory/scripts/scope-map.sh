@@ -19,7 +19,8 @@
 # scripts/test-scope-map.sh in the same commit.
 scope_for() {
   [[ -n "${MEMORY_SCOPE:-}" ]] && { echo "$MEMORY_SCOPE"; return; }
-  case "${1,,}" in
+  # tr, not ${1,,}: this must run on macOS /bin/bash 3.2 (the Mac hooks).
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
     *project-b*)     echo project-b;;
     *project-a*) echo project-a;;
     *project-c*)   echo project-c;;
