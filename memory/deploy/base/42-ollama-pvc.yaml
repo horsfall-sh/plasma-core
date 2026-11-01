@@ -1,0 +1,16 @@
+# Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
+# See docs/pm/specs/memory-team-hardening.md
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  finalizers:
+  - kubernetes.io/pvc-protection
+  name: ollama-models
+  namespace: claude-memory
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 60Gi
+  storageClassName: longhorn

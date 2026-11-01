@@ -1,0 +1,36 @@
+# Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
+# See docs/pm/specs/memory-team-hardening.md
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: claude-memory-egress
+  namespace: claude-memory
+spec:
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        app: redis
+    toPorts:
+    - ports:
+      - port: '6379'
+        protocol: TCP
+  - toEndpoints:
+    - matchLabels:
+        app: ollama
+    toPorts:
+    - ports:
+      - port: '11434'
+        protocol: TCP
+  - toEndpoints:
+    - matchLabels:
+        k8s-app: kube-dns
+        k8s:io.kubernetes.pod.namespace: kube-system
+    toPorts:
+    - ports:
+      - port: '53'
+        protocol: UDP
+      - port: '53'
+        protocol: TCP
+  endpointSelector:
+    matchLabels:
+      core.spinkube.dev/app-name: claude-memory

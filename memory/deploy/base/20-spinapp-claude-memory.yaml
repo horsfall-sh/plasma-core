@@ -1,0 +1,21 @@
+# Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
+# See docs/pm/specs/memory-team-hardening.md
+apiVersion: core.spinkube.dev/v1alpha1
+kind: SpinApp
+metadata:
+  name: claude-memory
+  namespace: claude-memory
+spec:
+  checks: {}
+  enableAutoscaling: false
+  executor: containerd-shim-spin
+  image: registry.example.com/claude-memory/claude-memory:1.3.0@sha256:2d4c22b540ea6fc22ff8a4e114a823e1f10f43e10ca4116fcaebd91b09d74f53
+  replicas: 1
+  resources: {}
+  runtimeConfig: {}
+  variables:
+  - name: bearer_token
+    valueFrom:
+      secretKeyRef:
+        key: token
+        name: claude-memory-auth

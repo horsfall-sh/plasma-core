@@ -1,0 +1,24 @@
+# Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
+# See docs/pm/specs/memory-team-hardening.md
+apiVersion: v1
+kind: Service
+metadata:
+  name: claude-memory-lb
+  namespace: claude-memory
+spec:
+  allocateLoadBalancerNodePorts: true
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  ipFamilies:
+  - IPv4
+  ipFamilyPolicy: SingleStack
+  loadBalancerIP: 192.0.2.202
+  ports:
+  - nodePort: 30232
+    port: 80
+    protocol: TCP
+    targetPort: 80
+  selector:
+    app: mcp-proxy
+  sessionAffinity: None
+  type: LoadBalancer
