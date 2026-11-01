@@ -79,18 +79,119 @@ pub fn vec_to_blob(v: &[f32]) -> Vec<u8> {
     out
 }
 
+// --- Stable content-address hash (hygiene item 10) ---------------------------
+//
+// Record keys were derived with `std::collections::hash_map::DefaultHasher`,
+// whose algorithm std explicitly does NOT guarantee across Rust releases. A
+// toolchain bump that changed it would silently re-key every new write: the same
+// fact would stop being idempotent and land as a duplicate next to its old key.
+//
+// `stable_hash` pins the algorithm DefaultHasher uses today — SipHash-1-3 with
+// zero keys over the byte stream `str::hash` feeds it (each part's UTF-8 bytes
+// followed by a 0xFF terminator) — so every EXISTING key is reproduced exactly
+// (no data migration) and future toolchains can no longer move it. Two tests pin
+// it: equality with DefaultHasher on the current toolchain, and fixed golden
+// vectors that keep holding even if std's hasher changes.
+
+/// SipHash-1-3, k0 = k1 = 0, over `bytes`. Pure; no std hasher involved.
+fn siphash13_zero_key(bytes: &[u8]) -> u64 {
+    let (mut v0, mut v1, mut v2, mut v3): (u64, u64, u64, u64) = (
+        0x736f6d6570736575,
+        0x646f72616e646f6d,
+        0x6c7967656e657261,
+        0x7465646279746573,
+    );
+    #[inline(always)]
+    fn round(v0: &mut u64, v1: &mut u64, v2: &mut u64, v3: &mut u64) {
+        *v0 = v0.wrapping_add(*v1); *v1 = v1.rotate_left(13); *v1 ^= *v0; *v0 = v0.rotate_left(32);
+        *v2 = v2.wrapping_add(*v3); *v3 = v3.rotate_left(16); *v3 ^= *v2;
+        *v0 = v0.wrapping_add(*v3); *v3 = v3.rotate_left(21); *v3 ^= *v0;
+        *v2 = v2.wrapping_add(*v1); *v1 = v1.rotate_left(17); *v1 ^= *v2; *v2 = v2.rotate_left(32);
+    }
+    let len = bytes.len();
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        let m = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        v3 ^= m;
+        round(&mut v0, &mut v1, &mut v2, &mut v3); // c = 1
+        v0 ^= m;
+    }
+    let mut last = [0u8; 8];
+    let rem = chunks.remainder();
+    last[..rem.len()].copy_from_slice(rem);
+    let b = u64::from_le_bytes(last) | ((len as u64 & 0xff) << 56);
+    v3 ^= b;
+    round(&mut v0, &mut v1, &mut v2, &mut v3);
+    v0 ^= b;
+    v2 ^= 0xff;
+    for _ in 0..3 {
+        round(&mut v0, &mut v1, &mut v2, &mut v3); // d = 3
+    }
+    v0 ^ v1 ^ v2 ^ v3
+}
+
+/// Hash an ordered tuple of strings exactly as `(a, b, c).hash(&mut DefaultHasher)`
+/// does today — each part's bytes followed by 0xFF — but with a pinned algorithm.
+pub fn stable_hash(parts: &[&str]) -> u64 {
+    let mut buf = Vec::with_capacity(parts.iter().map(|s| s.len() + 1).sum());
+    for s in parts {
+        buf.extend_from_slice(s.as_bytes());
+        buf.push(0xff);
+    }
+    siphash13_zero_key(&buf)
+}
+
 pub fn key_for(scope: &str, entity_type: &str, text: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    scope.hash(&mut h);
-    entity_type.hash(&mut h);
-    text.hash(&mut h);
-    format!("{PREFIX}{scope}:{:016x}", h.finish())
+    format!("{PREFIX}{scope}:{:016x}", stable_hash(&[scope, entity_type, text]))
+}
+
+/// Episode key — same stable hash over (scope, session_id, text).
+pub fn episode_key_for(scope: &str, session_id: &str, text: &str) -> String {
+    format!("{PREFIX}{scope}:ep:{:016x}", stable_hash(&[scope, session_id, text]))
+}
+
+/// Redis key recording which index-schema revision `ensure_index` last applied.
+/// Deliberately NOT under the `mem:` prefix, so it is never indexed as a record.
+pub const SCHEMA_VERSION_KEY: &str = "mem_idx:schema_version";
+
+/// Bump whenever the FT.CREATE / FT.ALTER field list below changes. A running
+/// replica that sees an older (or missing) stored version re-applies the whole
+/// idempotent migration once and records the new version; every later call is a
+/// single `GET`. To force a re-run (e.g. after dropping the index by hand):
+/// `DEL mem_idx:schema_version`.
+pub const SCHEMA_VERSION: &str = "bb1-1";
+
+/// Should the index migration run, given the stored version marker? Pure.
+pub fn schema_needs_migration(stored: Option<&str>) -> bool {
+    stored != Some(SCHEMA_VERSION)
+}
+
+/// Version-gated index ensure (hygiene item 5). Spin builds a fresh instance per
+/// request, so "once per process" is "once per request" — instead the applied
+/// schema revision is recorded in Redis and the ~22-command migration runs only
+/// when it is missing or stale. Fail-open: if the marker read errors we migrate
+/// (the migration itself is idempotent, ADR 0015).
+pub async fn ensure_index(conn: &Connection, dim: usize) {
+    let stored = match conn.execute("GET", vec![p(SCHEMA_VERSION_KEY)]).await {
+        Ok(r) => match r.first() {
+            Some(RedisResult::Binary(b)) => Some(String::from_utf8_lossy(b).to_string()),
+            Some(RedisResult::Status(s)) => Some(s.clone()),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+    if !schema_needs_migration(stored.as_deref()) {
+        return;
+    }
+    migrate_index(conn, dim).await;
+    let _ = conn
+        .execute("SET", vec![p(SCHEMA_VERSION_KEY), p(SCHEMA_VERSION)])
+        .await;
 }
 
 /// Idempotent: create the index if absent (ignore "already exists"), and
-/// best-effort add the episodic fields to a pre-existing index.
-pub async fn ensure_index(conn: &Connection, dim: usize) {
+/// best-effort add every later field to a pre-existing index (ADR 0015).
+async fn migrate_index(conn: &Connection, dim: usize) {
     let _ = conn
         .execute(
             "FT.CREATE",
@@ -370,12 +471,7 @@ pub async fn ingest_episode(
     text: &str,
     vec: &[f32],
 ) -> Result<String> {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    scope.hash(&mut h);
-    session_id.hash(&mut h);
-    text.hash(&mut h);
-    let key = format!("{PREFIX}{scope}:ep:{:016x}", h.finish());
+    let key = episode_key_for(scope, session_id, text);
     conn.execute(
         "HSET",
         vec![
@@ -459,8 +555,13 @@ pub async fn text_keys(conn: &Connection, scope: &str, filter: &str, terms: &str
 /// `@active:{1}` so the brief surfaces only the LIVE version of a keyed record
 /// (correctly hides a superseded `current_state` or a superseded checkpoint). A
 /// no-op for un-keyed Invariants/Decisions (QW2 backfilled them `active=1`).
+///
+/// The `candidate` lane is excluded too: distiller candidates and CU2
+/// Invariant-carve-out quarantines are written `active=1` (they share
+/// `build_record_args`), so filtering on `@active` alone let UNREVIEWED
+/// candidates render in the brief as if they were curated facts.
 pub fn brief_query(scope: &str, entity_type: &str) -> String {
-    format!("(@scope:{{{scope}}}) (@entity_type:{{{entity_type}}}) -@kind:{{episodic}} (@active:{{1}})")
+    format!("(@scope:{{{scope}}}) (@entity_type:{{{entity_type}}}) -@kind:{{episodic|candidate}} (@active:{{1}})")
 }
 
 pub async fn brief_keys(conn: &Connection, scope: &str, entity_type: &str, cap: usize) -> Result<Vec<String>> {
@@ -826,7 +927,7 @@ mod tests {
         assert!(q.contains("(@active:{1})"), "brief query must filter to live: {q}");
         assert!(q.contains("(@scope:{site})"));
         assert!(q.contains("(@entity_type:{project_state})"));
-        assert!(q.contains("-@kind:{episodic}"));
+        assert!(q.contains("-@kind:{episodic|candidate}"));
         // Pure TAG — no vector/KNN/embed token leaks onto the brief path (ADR 0016).
         assert!(!q.contains("KNN") && !q.contains("$BLOB") && !q.contains("vector"));
         // Holds for the other partitions too (uniform).
@@ -886,6 +987,77 @@ mod tests {
             assert!(!q.contains("$BLOB") && !q.contains("@vector") && !q.contains("KNN"),
                 "memory_stats must be no-embed: {q}");
         }
+    }
+
+    #[test]
+    fn brief_query_excludes_candidate_lane() {
+        // Regression (2026-11-01): candidates are written active=1, so the brief
+        // must exclude the candidate lane explicitly, in every partition.
+        for et in ["project_state", "invariant", "current_state", "decision"] {
+            let q = brief_query("site", et);
+            assert!(q.contains("-@kind:{episodic|candidate}"), "candidate lane leaks into brief: {q}");
+        }
+        // And the candidate record shape really is active=1 + kind=candidate, i.e.
+        // the @active filter alone would NOT have hidden it.
+        let meta = WriteMeta { confidence: 0.5, transformation: "distilled".into(), ..Default::default() };
+        let args = build_record_args("candidate", "mem:site:x", "site", "invariant", true, 1, "t", "distiller", &meta, &[0.0]);
+        let flat: Vec<String> = args.iter().map(|a| match a {
+            RedisParameter::Binary(b) => String::from_utf8_lossy(b).to_string(),
+            #[allow(unreachable_patterns)]
+            _ => String::new(),
+        }).collect();
+        let field = |name: &str| flat.iter().position(|x| x == name).map(|i| flat[i + 1].clone());
+        assert_eq!(field("kind").as_deref(), Some("candidate"));
+        assert_eq!(field("active").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn stable_hash_matches_default_hasher_today() {
+        // Equality with the hasher every existing key was minted with ⇒ the
+        // switch needs NO data migration. If a future toolchain changes
+        // DefaultHasher this test fails — delete it then; the golden test below
+        // is the durable contract.
+        use std::hash::{Hash, Hasher};
+        let cases: &[(&str, &str, &str)] = &[
+            ("site", "invariant", "k3s cluster node-to-node traffic uses the wired 192.0.2.0/24 network"),
+            ("site", "current_state", ""),
+            ("", "", ""),
+            ("team", "decision", "ünïcødé — and a long text that spans several 8-byte SipHash blocks …"),
+            ("project-a", "gotcha", "1234567"),
+            ("project-a", "gotcha", "12345678"),
+        ];
+        for (a, b, c) in cases {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            a.hash(&mut h);
+            b.hash(&mut h);
+            c.hash(&mut h);
+            assert_eq!(stable_hash(&[a, b, c]), h.finish(), "diverged for {a:?}/{b:?}/{c:?}");
+        }
+    }
+
+    const GOLDEN_KEY_X: &str = "mem:site:d9c410e5201e4862";
+    const GOLDEN_EP_X: &str = "mem:site:ep:12dae5c086935f74";
+
+    #[test]
+    fn stable_hash_golden_vectors() {
+        // Pinned outputs — the durable key-stability contract. Never change these.
+        assert_eq!(key_for("site", "invariant", "x"), GOLDEN_KEY_X);
+        assert_eq!(episode_key_for("site", "s1", "x"), GOLDEN_EP_X);
+        // A REAL live record (site brief, 2026-11-01): the pinned hash
+        // reproduces the key it was stored under, so no re-keying is needed.
+        assert_eq!(
+            key_for("site", "invariant", "cluster node-to-node traffic uses the wired 192.0.2.0/24 network"),
+            "mem:site:65d6b7c2a600f50f"
+        );
+    }
+
+    #[test]
+    fn schema_version_gate() {
+        assert!(schema_needs_migration(None), "missing marker ⇒ migrate");
+        assert!(schema_needs_migration(Some("qw2")), "stale marker ⇒ migrate");
+        assert!(!schema_needs_migration(Some(SCHEMA_VERSION)), "current marker ⇒ skip");
+        // The marker key must never be indexed as a memory record.
+        assert!(!SCHEMA_VERSION_KEY.starts_with(PREFIX));
     }
 
     #[test]

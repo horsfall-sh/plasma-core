@@ -43,7 +43,7 @@ async fn handle(req: Request) -> impl IntoResponse {
     // --- policy gateway, step 1: bearer auth ---
     let expected = spin_sdk::variables::get("bearer_token").await.unwrap_or_default();
     let presented = auth.strip_prefix("Bearer ").unwrap_or("");
-    if expected.is_empty() || presented != expected {
+    if expected.is_empty() || !ct_eq(presented.as_bytes(), expected.as_bytes()) {
         return resp(StatusCode::UNAUTHORIZED, "text/plain", "unauthorized".into());
     }
 
@@ -92,7 +92,7 @@ fn tools_list() -> Value {
                 "required": ["scope", "entity_type", "text"],
                 "properties": {
                     "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
-                    "entity_type": {"type":"string","enum":["invariant","decision","gotcha","current_state","component"]},
+                    "entity_type": {"type":"string","enum":["invariant","decision","gotcha","current_state","component","project_state"],"description":"project_state = a park/resume checkpoint (ADR 0019); key it with subject=project:<scope>, relation=checkpoint"},
                     "text": {"type":"string"},
                     "rationale": {"type":"string"},
                     "root_cause": {"type":"string"},
@@ -134,7 +134,9 @@ fn tools_list() -> Value {
                     "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
                     "query": {"type":"string"},
                     "limit": {"type":"integer"},
-                    "include_episodes": {"type":"boolean","description":"also search session-history episodes (default false)"}
+                    "include_episodes": {"type":"boolean","description":"also search session-history episodes (default false)"},
+                    "include_history": {"type":"boolean","description":"CU2: return superseded versions too, annotated (superseded_by …) (default false)"},
+                    "as_of": {"type":"integer","description":"CU2 time-travel: epoch seconds; return the version of each keyed fact that was live at that instant"}
                 }
             }
         },
@@ -597,6 +599,22 @@ async fn redis_conn() -> Result<spin_sdk::redis::Connection, String> {
     spin_sdk::redis::Connection::open(&addr).await.map_err(|e| format!("redis open: {e:?}"))
 }
 
+/// Constant-time byte comparison for the bearer check (hygiene item 10): the
+/// running time depends only on the lengths, never on where the first
+/// mismatching byte is, so the token cannot be recovered byte-by-byte by timing.
+/// A length mismatch returns early — it leaks only the token length, which is
+/// fixed and not secret.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1010,6 +1028,65 @@ mod tests {
             line,
             "[gotcha] cilium mtu 1450 fix (score 0.027) [key=mem:site:ce9ca68815a9655c]"
         );
+    }
+
+    #[test]
+    fn bearer_compare_is_exact() {
+        assert!(ct_eq(b"secret-token", b"secret-token"));
+        assert!(!ct_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!ct_eq(b"secret-token", b"secret-toke"));
+        assert!(!ct_eq(b"", b"x"));
+        assert!(ct_eq(b"", b""));
+    }
+
+    // --- published tool schemas must match what the handlers accept ---
+
+    fn tool_schema(name: &str) -> Value {
+        tools_list()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("tool {name} not published"))
+            ["inputSchema"]
+            .clone()
+    }
+
+    #[test]
+    fn remember_schema_entity_enum_matches_ontology() {
+        let s = tool_schema("memory_remember");
+        let published: Vec<String> = s["properties"]["entity_type"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        // Every published value is accepted by the ontology…
+        for v in &published {
+            let et: ontology::EntityType = serde_json::from_value(json!(v))
+                .unwrap_or_else(|e| panic!("schema advertises {v} but serde rejects it: {e}"));
+            assert_eq!(et.as_str(), v);
+        }
+        // …and every ontology type a caller may write is published (project_state
+        // was accepted but hidden, so park/resume callers had to guess).
+        for v in ["invariant", "decision", "gotcha", "current_state", "component", "project_state"] {
+            assert!(published.iter().any(|p| p == v), "{v} missing from memory_remember schema");
+        }
+    }
+
+    #[test]
+    fn recall_schema_publishes_every_accepted_field() {
+        let s = tool_schema("memory_recall");
+        let props = s["properties"].as_object().unwrap();
+        for f in ["scope", "query", "limit", "include_episodes", "include_history", "as_of"] {
+            assert!(props.contains_key(f), "memory_recall schema hides accepted field {f}");
+        }
+        // And each published field really is accepted (RecallArgs denies unknown fields).
+        let a: Result<RecallArgs, _> = serde_json::from_value(json!({
+            "scope": "site", "query": "q", "limit": 3, "include_episodes": false,
+            "include_history": true, "as_of": 1700000000
+        }));
+        assert!(a.is_ok(), "{:?}", a.err());
     }
 
     #[test]

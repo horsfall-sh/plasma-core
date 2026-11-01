@@ -14,12 +14,15 @@ TOKEN="${MEMORY_TOKEN:-}"
 STATE_DIR="${HOME}/.claude/harvester-state"
 mkdir -p "$STATE_DIR"
 
-scope_for() {
-  [[ -n "${MEMORY_SCOPE:-}" ]] && { echo "$MEMORY_SCOPE"; return; }
-  case "${1,,}" in
-    *project-a*) echo project-a;; *project-c*) echo project-c;; *project-d*) echo project-d;; *) echo site;;
-  esac
-}
+# The ONE shared scope map (fixes the drift where team → site and
+# project-b → site). Look next to this script, then in the repo layout; SCOPE_MAP
+# overrides. FAIL CLOSED if it is missing: misfiling a session into the wrong
+# scope is worse than not harvesting it.
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for _m in "${SCOPE_MAP:-}" "$SELF_DIR/scope-map.sh" "$SELF_DIR/../scripts/scope-map.sh"; do
+  [[ -n "$_m" && -f "$_m" ]] && { . "$_m"; break; }
+done
+declare -F scope_for >/dev/null || { echo "harvest: scope-map.sh not found — refusing to guess scopes" >&2; exit 0; }
 
 read -r -d '' JQ_PROG <<'JQ' || true
 def prompt_text: .message.content | if type=="string" then . else ([.[]?|select(.type=="text")|.text]|join("\n")) end;
@@ -43,6 +46,8 @@ harvest_file() {
   statef="$STATE_DIR/$key.count"
   last=$(cat "$statef" 2>/dev/null || echo 0)
   scope=$(scope_for "$hint")
+  # project-b is hard-isolated (disabled server-side): never send its transcripts.
+  if [[ "$scope" == "project-b" || "${file,,}" == *project-b* ]]; then echo 0; return 0; fi
   eps=$(jq -s "$JQ_PROG" "$file" 2>/dev/null) || return 0
   total=$(jq 'length' <<<"$eps" 2>/dev/null || echo 0)
   [[ "$total" -le "$last" ]] && { echo 0; return 0; }

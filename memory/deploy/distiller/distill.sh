@@ -40,16 +40,13 @@ die() { echo "[distill] FATAL: $*" >&2; exit 1; }
 command -v claude >/dev/null || die "claude CLI (the distiller engine) not found"
 command -v jq >/dev/null || die "jq not found"
 
-# --- scope assignment (mirrors the harvester keyword map). NOTE: project-b can only
-# arise from an explicit MEMORY_SCOPE=project-b or a project-b-tagged path; either way the
-# project-b guard below refuses it. The default is site. ---
-scope_for() {
-  [[ -n "${MEMORY_SCOPE:-}" ]] && { echo "$MEMORY_SCOPE"; return; }
-  case "${1,,}" in
-    *project-a*) echo project-a;; *project-c*) echo project-c;; *project-d*) echo project-d;;
-    *team*)   echo team;;   *project-b*)   echo project-b;;   *) echo site;;
-  esac
-}
+# --- scope assignment: the ONE shared map, services/claude-memory/scripts/
+# scope-map.sh. project-b is matched first there; the project-b guard below refuses it. ---
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for _m in "${SCOPE_MAP:-}" "$SELF_DIR/scope-map.sh" "$SELF_DIR/../../../services/claude-memory/scripts/scope-map.sh"; do
+  [[ -n "$_m" && -f "$_m" ]] && { . "$_m"; break; }
+done
+declare -F scope_for >/dev/null || die "scope-map.sh not found (set SCOPE_MAP) — refusing to guess scopes"
 
 mcp() { # mcp <json-payload> -> raw response body
   curl -s -m 60 -X POST "$MEMORY_URL" \
@@ -151,8 +148,18 @@ distill_file() {
 
   # derived_from lineage: the session + the source episode keys for this session.
   local ep_payload ep_keys derived_json
-  ep_payload=$(jq -nc --arg s "$scope" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"memory_episodes_since",arguments:{scope:$s,since:0,limit:500}}}')
-  ep_keys=$(mcp "$ep_payload" | mcp_text | grep -oE 'key=mem:[a-z]+:ep:[0-9a-f]+' | sed 's/key=//' | head -20)
+  # Enumerate from this segment's first turn (minus 1h clock slack), not epoch 0 —
+  # with since=0 the 500-row page holds only the scope's oldest history.
+  local seg_ts seg_since
+  seg_ts=$(jq -r ".[${last}].ts // \"\"" <<<"$segs")
+  seg_since=$(( $(date -d "$seg_ts" +%s 2>/dev/null || echo 3600) - 3600 ))
+  (( seg_since < 0 )) && seg_since=0
+  ep_payload=$(jq -nc --arg s "$scope" --argjson since "$seg_since" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"memory_episodes_since",arguments:{scope:$s,since:$since,limit:500}}}')
+  # Lines are "created_at<TAB>session_id<TAB>[key=…]": keep ONLY this session's
+  # episodes. (Previously it took the scope's 20 OLDEST episodes regardless of
+  # session, so every candidate's lineage pointed at unrelated sessions.)
+  ep_keys=$(mcp "$ep_payload" | mcp_text | awk -F'\t' -v s="$sess" '$2==s' \
+    | grep -oE 'key=mem:[a-z]+:ep:[0-9a-f]+' | sed 's/key=//' | head -20)
   derived_json=$(jq -nc --arg sid "$sess" --arg eps "$ep_keys" \
     '[ "session:" + $sid ] + ( $eps | split("\n") | map(select(length>0)) )')
 

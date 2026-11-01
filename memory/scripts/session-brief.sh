@@ -27,17 +27,14 @@ emit_empty() {
   exit 0
 }
 
-# scope_for — identical keyword map to harvester/harvest.sh (uniform derivation).
-scope_for() {
-  [[ -n "${MEMORY_SCOPE:-}" ]] && { echo "$MEMORY_SCOPE"; return; }
-  case "${1,,}" in
-    *project-a*) echo project-a;;
-    *project-c*)   echo project-c;;
-    *project-d*)      echo project-d;;
-    *team*)   echo team;;
-    *)           echo site;;
-  esac
-}
+# scope_for comes from the ONE shared map (scope-map.sh, installed next to this
+# script; SCOPE_MAP overrides the location). Missing map → empty brief: never
+# guess a scope, never block session start.
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCOPE_MAP="${SCOPE_MAP:-$SELF_DIR/scope-map.sh}"
+# shellcheck source=scope-map.sh
+[[ -f "$SCOPE_MAP" ]] && . "$SCOPE_MAP"
+declare -F scope_for >/dev/null || emit_empty
 
 command -v jq >/dev/null 2>&1 || exit 0   # no jq → emit nothing, don't block
 [[ -z "$TOKEN" ]] && emit_empty
@@ -45,6 +42,7 @@ command -v jq >/dev/null 2>&1 || exit 0   # no jq → emit nothing, don't block
 hook=$(cat)
 cwd=$(jq -r '.cwd // empty' <<<"$hook" 2>/dev/null || true)
 scope=$(scope_for "${cwd:-site}")
+[[ "$scope" == "project-b" ]] && emit_empty   # hard-isolated, disabled scope
 
 payload=$(jq -nc --arg s "$scope" --argjson b "$BUDGET" \
   '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"memory_session_brief",arguments:{scope:$s,token_budget:$b}}}')
