@@ -1,8 +1,11 @@
 # Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
 # See docs/pm/specs/memory-team-hardening.md
-# STAGE A (2026-11-01): replicas 1 -> 2 and resources set.
+# STAGE A (2026-11-01): replicas 1 -> 2, then 3 once node-3 became spin-capable.
 #  - Stateless: all state is in Redis, so replicating is free.
-#  - 2, NOT 3: the `wasmtime-spin-v2` RuntimeClass carries
+#  - Was capped at 2 by the spin 2-node ceiling; node-3 was made spin-capable
+#    on 2026-11-01 (shim via the RCM Shim resource, then labelled spin=true
+#    LAST), so 3 is now schedulable. Historical note on the ceiling:
+#  - the `wasmtime-spin-v2` RuntimeClass carries
 #    `nodeSelector: {spin: "true"}` and ONLY node-1 + node-b have that
 #    label, so a 3rd replica is unschedulable BY CONSTRUCTION. Raising this
 #    above 2 requires making another node spin-capable first (shim install +
@@ -23,7 +26,7 @@ spec:
   enableAutoscaling: false
   executor: containerd-shim-spin
   image: registry.example.com/claude-memory/claude-memory:1.4.1@sha256:7d2f1351abc6db7a871515bd6e2040a1c3b19a6a6496ec0b695f60b8b85e07dd
-  replicas: 2
+  replicas: 3
   resources:
     requests:
       cpu: 50m
@@ -34,11 +37,8 @@ spec:
       ephemeral-storage: 1Gi
   runtimeConfig: {}
   variables:
-  # Re-embed migration 2026-11-01 (EMBEDDING-EVAL.md §3): document-side prompt.
-  # Must ONLY change together with a full re-embed of every stored vector.
-  # Rollback: remove this entry AND restore vector_v1 (see the runbook in §3).
   - name: doc_prefix
-    value: "title: none | text: "
+    value: 'title: none | text: '
   - name: bearer_token
     valueFrom:
       secretKeyRef:
