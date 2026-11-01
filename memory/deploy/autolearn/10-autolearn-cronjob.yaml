@@ -125,7 +125,11 @@ spec:
                 - { name: DISTILL_MAX_SESSIONS, value: "25" }
                 - { name: DISTILL_BACKFILL_DAYS, value: "7" }
                 - { name: EVAL_TOLERANCE, value: "0.02" }
-                - { name: DRIFT_PUSH, value: "0" }    # 1 = push autolearn/drift-<date> with the deploy key (operator decision)
+                # 1 = push autolearn/drift-<date> with the deploy key. Enabled 2026-11-01 on
+                # operator approval. NOTE this is a branch push only, no PR token - review
+                # the branch before merging. The GIT_SSH_COMMAND above is what makes it work
+                # at all (ssh resolves ~ from the passwd entry, not HOME).
+                - { name: DRIFT_PUSH, value: "1" }
               resources:
                 requests: { cpu: 100m, memory: 256Mi }
                 limits:   { cpu: "1", memory: 1Gi }
