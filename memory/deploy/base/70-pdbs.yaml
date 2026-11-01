@@ -1,0 +1,32 @@
+# STAGE A (2026-11-01) — PodDisruptionBudgets.
+#
+# Before this there were ZERO PDBs in claude-memory and team, so a node
+# drain never waited for any of them: `kubectl drain` would evict the single
+# replica of the memory MCP and move on. That is how a routine patch run
+# became an MCP outage.
+#
+# minAvailable: 1 is deliberately the weakest useful guarantee — it lets a
+# drain proceed while at least one replica stays up, and FAILS CLOSED (blocks
+# the drain) if the replicas ever end up co-located. A blocked drain is the
+# correct outcome there: patch-nodes.sh refusing is the gate working, not a
+# gate to loosen (CLAUDE.md principle 5).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: claude-memory
+  namespace: claude-memory
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      core.spinkube.dev/app-name: claude-memory
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mcp-proxy
+  namespace: claude-memory
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: mcp-proxy }
