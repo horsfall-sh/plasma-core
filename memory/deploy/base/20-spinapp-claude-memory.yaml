@@ -22,7 +22,7 @@ spec:
   checks: {}
   enableAutoscaling: false
   executor: containerd-shim-spin
-  image: registry.example.com/claude-memory/claude-memory:1.4.0@sha256:c6d5d296e962566b5ebb7b97613d761bc7e605d4c842d8a36dfdf9682d81fb25
+  image: registry.example.com/claude-memory/claude-memory:1.4.1@sha256:7d2f1351abc6db7a871515bd6e2040a1c3b19a6a6496ec0b695f60b8b85e07dd
   replicas: 2
   resources:
     requests:
@@ -34,6 +34,11 @@ spec:
       ephemeral-storage: 1Gi
   runtimeConfig: {}
   variables:
+  # Re-embed migration 2026-11-01 (EMBEDDING-EVAL.md §3): document-side prompt.
+  # Must ONLY change together with a full re-embed of every stored vector.
+  # Rollback: remove this entry AND restore vector_v1 (see the runbook in §3).
+  - name: doc_prefix
+    value: "title: none | text: "
   - name: bearer_token
     valueFrom:
       secretKeyRef:
