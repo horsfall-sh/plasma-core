@@ -64,7 +64,34 @@ spec:
                   set -eu
                   mkdir -p ~/.ssh && chmod 700 ~/.ssh
                   install -m 600 /secrets/git/id_ed25519 ~/.ssh/id_ed25519
-                  ssh-keyscan -t ed25519 github.com > ~/.ssh/known_hosts 2>/dev/null
+                  # GitHub's host key is PINNED, not scanned.
+                  #
+                  # Two failed runs on 2026-11-01 showed why. `ssh-keyscan -t ed25519
+                  # github.com > known_hosts 2>/dev/null` wrote NOTHING usable: the
+                  # "# github.com:22 SSH-2.0-..." banner goes to stderr and the key to
+                  # stdout, and here only the banner appeared - the key never arrived.
+                  # ssh-keyscan still exited 0, so `set -e` did not fire, known_hosts was
+                  # non-empty but KEYLESS, and git reported "Host key verification
+                  # failed" - which reads like a problem with the deploy key and is not.
+                  #
+                  # Pinning is also strictly better security: a keyscan is trust-on-first-
+                  # use, so it would happily record whatever answered on port 22. This is
+                  # GitHub's published ed25519 key. If GitHub ever rotates it this job
+                  # fails loudly, which is the correct outcome.
+                  cat > ~/.ssh/known_hosts <<'KH'
+                  github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+                  KH
+                  sed -i 's/^[[:space:]]*//' ~/.ssh/known_hosts
+                  chmod 600 ~/.ssh/known_hosts
+                  # OpenSSH expands ~ from the PASSWD ENTRY (getpwuid), NOT from $HOME.
+                  # This container sets HOME=/tmp/home, so ssh looked in
+                  # /home/user/.ssh and found nothing - every identity file logged
+                  # "type -1" and known_hosts was never read either, so the failure
+                  # surfaced as "Host key verification failed" and looked like a bad
+                  # host key or a bad deploy key. It was neither. Verified 2026-11-01
+                  # with `ssh -v` in a pod replicating this exact spec.
+                  # So: pass both paths ABSOLUTELY and never rely on ~ expansion.
+                  export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/id_ed25519 -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o IdentitiesOnly=yes -o BatchMode=yes"
                   git clone -q --depth 50 git@git.example.test:org/ops-repo.git /work/ops-repo
                   cp -r ~/.ssh /work/.ssh
               env: [{ name: HOME, value: /tmp/home }]
@@ -85,6 +112,10 @@ spec:
                   exec bash /work/ops-repo/deploy/claude-memory/autolearn/run-autolearn.sh
               env:
                 - { name: HOME, value: /tmp/home }
+                  # Absolute paths for the same reason as the init container: ssh
+                  # resolves ~ from the passwd entry, not HOME. Any git operation in
+                  # run-autolearn.sh (e.g. the drift branch) needs this.
+                - { name: GIT_SSH_COMMAND, value: "ssh -i /tmp/home/.ssh/id_ed25519 -o UserKnownHostsFile=/tmp/home/.ssh/known_hosts -o IdentitiesOnly=yes -o BatchMode=yes" }
                 - { name: AUTOLEARN_MODE, value: "shadow" }
                 - { name: AUTOLEARN_STATE, value: /state }
                 - { name: AUTOLEARN_SCOPES, value: "site team project-a" }
