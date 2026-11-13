@@ -351,14 +351,19 @@ pub fn defang(s: &str) -> String {
     s.replace("<<<", "‹‹‹").replace(">>>", "›››").replace('\n', " ")
 }
 
-/// One search or pack line. The `by` name is the row's agent; F-063: unless a
-/// verified caller last changed the row, that name is only a claim, and the
-/// line says `(unverified)` after it. A row from before rows were stamped has
-/// no stamp and is unverified too.
+/// One search or pack line. The `by` name is the row's agent; F-063: unless the
+/// row was last changed by that same agent as a verified caller, the name is
+/// only a claim, and the line says `(unverified)` after it. A row from before
+/// rows were stamped has no stamp and is unverified too. The indexer lets a
+/// verified caller index only under its own name, so a verified stamp that is
+/// not the agent should never be stored; if one is, the line is still marked.
+/// The legacy stamp is checked by itself as well, since `unverified` is also a
+/// valid agent name.
 pub fn render_artifact(a: &Artifact) -> String {
     let tags = if a.tags.is_empty() { String::new() } else { format!(", tags {}", a.tags.replace('|', ",")) };
     let ver = if a.verified.is_empty() { String::new() } else { format!(" verified {}", a.verified) };
-    let claim = if a.updated_by.is_empty() || a.updated_by == store::UNVERIFIED { " (unverified)" } else { "" };
+    let verified = !a.updated_by.is_empty() && a.updated_by != store::UNVERIFIED && a.updated_by == a.agent;
+    let claim = if verified { "" } else { " (unverified)" };
     defang(&format!("- {} · {} [{} {}{}]{} by {}{} :: {}", a.path, a.title, a.kind, a.status, tags, ver, a.agent, claim, a.summary))
 }
 
@@ -801,9 +806,13 @@ mod tests {
             updated_by: updated_by.into(),
         };
         assert!(render_artifact(&row("alice")).contains(" by alice :: "));
-        for unverified in [store::UNVERIFIED, ""] {
+        // A verified caller that is not the agent (pair review L1), the legacy stamp, and no stamp.
+        for unverified in ["bob", store::UNVERIFIED, ""] {
             assert!(render_artifact(&row(unverified)).contains(" by alice (unverified) :: "), "{unverified:?}");
         }
+        // A legacy row that claims the agent name `unverified` is still marked.
+        let legacy = Artifact { agent: store::UNVERIFIED.into(), ..row(store::UNVERIFIED) };
+        assert!(render_artifact(&legacy).contains(" by unverified (unverified) :: "));
     }
 
     fn put_args(path: &str, summary: &str) -> ArtifactPutArgs {
