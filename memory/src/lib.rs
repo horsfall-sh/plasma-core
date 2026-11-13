@@ -2324,6 +2324,20 @@ mod tests {
         }
     }
 
+    /// F-067 (mutation M9): a hash setting that is the SHA-256 of the empty
+    /// string must not be opened by an empty token, nor make an empty relay
+    /// setting look like the legacy token.
+    #[test]
+    fn the_hash_of_the_empty_string_is_not_opened_by_an_empty_token() {
+        let [plain, hashed] = legacy_keys("");
+        assert_eq!(plain, LegacyKey::None, "an empty plain token is no key at all");
+        assert!(matches!(hashed, LegacyKey::Sha256(_)));
+        assert!(!hashed.opened_by(""));
+        assert_eq!(door("", "relay-t", &hashed), Ok(None));
+        assert_eq!(door("", "", &hashed), Ok(None));
+        assert_eq!(door("relay-t", "relay-t", &hashed), Ok(Some(Door::Relay)));
+    }
+
     #[test]
     fn the_legacy_key_is_the_token_or_its_hash_never_both() {
         let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"; // SHA-256 of "test"
