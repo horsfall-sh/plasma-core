@@ -136,4 +136,17 @@ ok "by-ledger: a rollback of a run names the run" '"key":"run:r2"' "$(by site bu
 r=$(by site bus-e2e/27); ok "by-ledger: the record is now deleted" '"record":"deleted"' "$r"
 ok "audit entries = 25 writes + 3 of the store's own (2 promotes, 1 rollback)" "^28$" "$($RC XLEN memaudit:site)"
 ok "the internal promote entry names the caller" "action promote .* by bob" "$($RC XRANGE memaudit:site - + | tr '\n' ' ')"
+# rev 4: the changed record's key is a value beside the text, and the ledger reads only that
+raw(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'content-type: application/json' \
+  -H "x-verified-identity: $1" -H "x-ledger-entry: bus-e2e/$2/$3" \
+  -d "$(jq -nc --arg n "$4" --argjson a "$5" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}')"; }
+r=$(raw alice 60 $H1 memory_remember '{"scope":"site","entity_type":"gotcha","text":"a key travels as a value","root_cause":"x"}')
+K4=$(jq -r '.result.structuredContent.key' <<<"$r"); ok "a write gives its key as a value" '^mem:site:[0-9a-f]{16}$' "$K4"
+ok "the value is the key in the text" "key=$K4 " "$(jq -r '.result.content[0].text' <<<"$r")"
+ok "by-ledger names that key" "\"key\":\"$K4\"" "$(by site bus-e2e/60)"
+r=$(raw alice 61 $H1 memory_delete '{"scope":"site","key":"mem:site:00000000000000ff"}')
+ok "a delete that changed nothing carries no key value" '^null$' "$(jq -c '.result.structuredContent' <<<"$r")"
+no "and its ledger row names no record" 'mem:site:00000000000000ff' "$(by site bus-e2e/61)"
+r=$(raw alice 62 $H1 memory_ingest_episode '{"scope":"site","session_id":"s key=mem:site:forged","text":"x","created_at":1794000000}')
+ok "a session_id that is not one word is refused" 'session_id' "$(jq -r '.error.message // .result.content[0].text' <<<"$r")"
 echo "e2e-callers: $([[ $fail == 0 ]] && echo ALL PASS || echo FAILURES)"; exit $fail

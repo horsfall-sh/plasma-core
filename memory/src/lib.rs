@@ -325,7 +325,7 @@ fn tools_list() -> Value {
                 "type": "object",
                 "required": ["scope"],
                 "properties": {
-                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
                     "ledger_id": {"type":"string","description":"<relay id>/<index>. Give this or since, not both."},
                     "since": {"type":"integer","description":"epoch seconds, inclusive: the start of a time window"},
                     "until": {"type":"integer","description":"epoch seconds, inclusive; omitted = now"}
@@ -461,6 +461,10 @@ impl From<String> for Refusal {
 const CODE_CLASS_MISMATCH: &str = "class_mismatch";
 /// A write call whose ledger entry an earlier call used.
 const CODE_LEDGER_REUSED: &str = "ledger_reused";
+/// The write WAS applied, and then its ledger row or its audit entry could not
+/// be written. It is not a refusal: the caller must not send the write again,
+/// and `memory_by_ledger` shows the row still at `intent`.
+const CODE_EFFECT_APPLIED: &str = "effect_applied";
 
 /// The tools that change stored state. Each gets one audit entry per call.
 const WRITE_TOOLS: &[&str] = &[
@@ -649,18 +653,22 @@ async fn provenance(
     }))
 }
 
-/// The record a write tool acted on: its `key` argument, else the first
-/// `key=` in its reply, else `run:<run_id>` for a rollback of a whole run.
-/// Empty when there is none of these.
+/// The record a write tool changed: the key its reply carries as a value
+/// ([`tool_record`]), else `run:<run_id>` for a rollback of a whole run. Empty
+/// when the call changed no record (a delete of nothing, a second delete).
+///
+/// The reply's text is never read for this: it repeats arguments the caller
+/// chose, so a `key=` in it proves nothing.
 fn audit_key(args: &Value, reply: &Value) -> String {
-    if let Some(k) = args.get("key").and_then(|k| k.as_str()) {
+    if let Some(k) = record_key(reply) {
         return k.to_string();
     }
-    let text = reply["content"][0]["text"].as_str().unwrap_or("");
-    if let Some(rest) = text.split("key=").nth(1) {
-        return rest.chars().take_while(|c| !c.is_whitespace() && *c != ']').collect();
-    }
     args.get("run_id").and_then(|r| r.as_str()).map(|r| format!("run:{r}")).unwrap_or_default()
+}
+
+/// The key a tool reply carries as a value, if it changed a record.
+fn record_key(reply: &Value) -> Option<&str> {
+    reply.pointer("/structuredContent/key").and_then(Value::as_str)
 }
 
 /// The scope a write call's ledger row is kept under: its `scope` argument
@@ -725,15 +733,19 @@ async fn tools_call(params: Value, caller: Option<&Caller>, door: Door) -> Resul
     let (key, ts) = (audit_key(&args, &reply), now_secs().to_string());
     store::close_ledger_entry(&conn, &c.ledger_id, "done", &key, now_secs())
         .await
-        .map_err(|e| format!("the write was applied, but its ledger entry could not be closed: {e}"))?;
+        .map_err(|e| applied_unrecorded(format!("the write was applied, but its ledger entry could not be closed: {e}")))?;
     store::audit(
         &conn,
         scope,
         &[("action", name), ("by", &c.id), ("ledger_id", &c.ledger_id), ("request_hash", &c.request_hash), ("key", &key), ("ts", &ts)],
     )
     .await
-    .map_err(|e| format!("the write was applied, but its audit entry failed: {e}"))?;
+    .map_err(|e| applied_unrecorded(format!("the write was applied, but its audit entry failed: {e}")))?;
     Ok(reply)
+}
+
+fn applied_unrecorded(message: String) -> Refusal {
+    Refusal { message, code: Some(CODE_EFFECT_APPLIED) }
 }
 
 async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Value, String> {
@@ -820,30 +832,34 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                     let cand = store::remember_candidate(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec)
                         .await
                         .map_err(|e| e.to_string())?;
-                    return Ok(tool_text(format!(
-                        "review required — supersession of Invariant {inv_key} needs human review; \
-                         new record stored as a candidate (kind=candidate, hidden from default recall) \
-                         and the prior Invariant left live. scope={scope} key={cand}"
-                    )));
+                    return Ok(tool_record(
+                        format!(
+                            "review required — supersession of Invariant {inv_key} needs human review; \
+                             new record stored as a candidate (kind=candidate, hidden from default recall) \
+                             and the prior Invariant left live. scope={scope} key={cand}"
+                        ),
+                        &cand,
+                    ));
                 }
                 // Step 4: atomic stamp(priors) + write(new).
                 let key = store::stamp_and_write(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec, &priors)
                     .await
                     .map_err(|e| e.to_string())?;
                 let stamped = priors.iter().filter(|k| *k != &key).count();
-                return Ok(tool_text(format!(
-                    "stored — scope={scope} type={etype} key={key} decay_exempt={exempt} \
-                     keyed=({ns}|{nr}) superseded={stamped}"
-                )));
+                return Ok(tool_record(
+                    format!(
+                        "stored — scope={scope} type={etype} key={key} decay_exempt={exempt} \
+                         keyed=({ns}|{nr}) superseded={stamped}"
+                    ),
+                    &key,
+                ));
             }
 
             meta.caller = provenance(&conn, caller, &store::key_for(scope, etype, &a.text), &[]).await?;
             let key = store::remember(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(tool_text(format!(
-                "stored — scope={scope} type={etype} key={key} decay_exempt={exempt}"
-            )))
+            Ok(tool_record(format!("stored — scope={scope} type={etype} key={key} decay_exempt={exempt}"), &key))
         }
         "memory_recall" => {
             let a: RecallArgs =
@@ -928,6 +944,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             if !a.scope.is_enabled() {
                 return Err(format!("scope '{}' is disabled", a.scope.as_str()));
             }
+            a.validate()?;
             if a.text.trim().is_empty() {
                 return Err("episode text empty".into());
             }
@@ -939,7 +956,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let key = store::ingest_episode(&conn, a.scope.as_str(), &a.session_id, a.created_at, &a.text, &vec, who.as_ref())
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(tool_text(format!("episode stored — scope={} session={} key={}", a.scope.as_str(), a.session_id, key)))
+            Ok(tool_record(format!("episode stored — scope={} session={} key={}", a.scope.as_str(), a.session_id, key), &key))
         }
         "memory_delete" => {
             let a: DeleteArgs =
@@ -968,17 +985,19 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             // A verified caller's delete is a tombstone: nothing is removed.
             if let Some(who) = caller.map(Caller::stamp) {
                 let done = store::tombstone(&conn, &a.key, &who, now_secs()).await.map_err(|e| e.to_string())?;
-                return Ok(tool_text(format!(
+                let text = format!(
                     "{} — scope={} key={} by={} (kept as a tombstone; was: {snippet})",
                     if done { "deleted" } else { "already deleted" },
                     a.scope.as_str(), a.key, who.updated_by
-                )));
+                );
+                // A second delete changed nothing, so its reply names no changed record.
+                return Ok(if done { tool_record(text, &a.key) } else { tool_text(text) });
             }
             store::delete(&conn, &a.key).await.map_err(|e| e.to_string())?;
-            Ok(tool_text(format!(
-                "deleted — scope={} type={} key={} text=\"{}\"",
-                a.scope.as_str(), rec.entity_type, a.key, snippet
-            )))
+            Ok(tool_record(
+                format!("deleted — scope={} type={} key={} text=\"{}\"", a.scope.as_str(), rec.entity_type, a.key, snippet),
+                &a.key,
+            ))
         }
         "memory_session_brief" => {
             let a: SessionBriefArgs =
@@ -1140,11 +1159,14 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let key = store::remember_candidate(&conn, scope, etype, exempt, now, &a.text, "distiller", &meta, &vec)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(tool_text(format!(
-                "candidate queued — scope={scope} type={etype} route={} key={key} \
-                 derived_from={} (kind=candidate; hidden from default recall and the brief; promotion only via the gated memory_promote, ADR 0020)",
-                a.route, a.derived_from.join("|")
-            )))
+            Ok(tool_record(
+                format!(
+                    "candidate queued — scope={scope} type={etype} route={} key={key} \
+                     derived_from={} (kind=candidate; hidden from default recall and the brief; promotion only via the gated memory_promote, ADR 0020)",
+                    a.route, a.derived_from.join("|")
+                ),
+                &key,
+            ))
         }
         "memory_candidates" => {
             let a: CandidatesArgs =
@@ -1182,10 +1204,10 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let out = store::promote(&conn, a.scope.as_str(), &a.key, &a.run_id, &a.gate, &merge, now_secs(), who.as_ref())
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(tool_text(format!(
-                "promoted — scope={} key={} run={} superseded={}",
-                a.scope.as_str(), a.key, a.run_id, out.superseded.join("|")
-            )))
+            Ok(tool_record(
+                format!("promoted — scope={} key={} run={} superseded={}", a.scope.as_str(), a.key, a.run_id, out.superseded.join("|")),
+                &a.key,
+            ))
         }
         "memory_resolve_candidate" => {
             let a: ResolveArgs =
@@ -1197,7 +1219,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             store::resolve_candidate(&conn, a.scope.as_str(), &a.key, &a.run_id, &a.resolution, &a.reason, a.duplicate_of.as_deref(), now_secs(), who.as_ref())
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(tool_text(format!("resolved — scope={} key={} resolution={}", a.scope.as_str(), a.key, a.resolution)))
+            Ok(tool_record(format!("resolved — scope={} key={} resolution={}", a.scope.as_str(), a.key, a.resolution), &a.key))
         }
         "memory_rollback_promotion" => {
             let a: RollbackArgs =
@@ -1210,11 +1232,17 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 .await
                 .map_err(|e| e.to_string())?;
             let skipped = rep.skipped.iter().map(|(k, w)| format!("{k} ({w})")).collect::<Vec<_>>().join("; ");
-            Ok(tool_text(format!(
+            let text = format!(
                 "rolled back {} promotion(s) in scope={}: {} | restored {} superseded record(s): {} | skipped: {}",
                 rep.rolled_back.len(), a.scope.as_str(), rep.rolled_back.join("|"),
                 rep.restored.len(), rep.restored.join("|"), if skipped.is_empty() { "none".into() } else { skipped }
-            )))
+            );
+            // A rollback of one record names it when it was rolled back; a
+            // rollback of a whole run has no one record (see `audit_key`).
+            Ok(match a.key.as_deref().filter(|k| rep.rolled_back.iter().any(|r| r == k)) {
+                Some(key) => tool_record(text, key),
+                None => tool_text(text),
+            })
         }
         "memory_by_ledger" => {
             let a: ByLedgerArgs =
@@ -1258,7 +1286,8 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             knowledge::ensure_art_index(&conn).await;
             let r = knowledge::put(&conn, &a, now_secs()).await?;
             knowledge::log_use(&conn, &a.agent, "index_put", r, now_secs()).await;
-            Ok(tool_text(format!("artifact {r} key={} path={}", a.key(), a.path)))
+            let (key, text) = (a.key(), format!("artifact {r} key={} path={}", a.key(), a.path));
+            Ok(if r == "unchanged" { tool_text(text) } else { tool_record(text, &key) })
         }
         "artifact_search" => {
             let a: knowledge::ArtifactSearchArgs =
@@ -2107,13 +2136,66 @@ mod tests {
     }
 
     #[test]
-    fn audit_key_prefers_the_argument_then_the_reply() {
-        let reply = tool_text("stored — scope=site type=gotcha key=mem:site:ab12 decay_exempt=false".into());
-        assert_eq!(audit_key(&json!({"key": "mem:site:ff"}), &reply), "mem:site:ff");
+    fn audit_key_reads_the_reply_value_and_never_its_text() {
+        let reply = tool_record("stored — scope=site type=gotcha key=mem:site:ab12 decay_exempt=false".into(), "mem:site:ab12");
         assert_eq!(audit_key(&json!({}), &reply), "mem:site:ab12");
+        // The reply's value wins over a `key` argument: the argument is what was asked.
+        assert_eq!(audit_key(&json!({"key": "mem:site:ff"}), &reply), "mem:site:ab12");
+        // goldcloaks R1: an episode whose session id carries a `key=` word. The
+        // text names the forged key first; the row gets the real one.
+        let forged = tool_record(
+            "episode stored — scope=site session=s key=mem:site:forged key=mem:site:ep:00aa".into(),
+            "mem:site:ep:00aa",
+        );
+        assert_eq!(audit_key(&json!({"session_id": "s key=mem:site:forged"}), &forged), "mem:site:ep:00aa");
+        // A reply with no value names no record, whatever its text or the arguments say.
+        let nothing = tool_text("no memory found for key=mem:site:ff in scope=site".into());
+        assert_eq!(audit_key(&json!({"key": "mem:site:ff"}), &nothing), "");
         let rolled_back = tool_text("rolled back 2 promotion(s)".into());
         assert_eq!(audit_key(&json!({"run_id": "r7"}), &rolled_back), "run:r7");
         assert_eq!(audit_key(&json!({}), &rolled_back), "");
+    }
+
+    #[test]
+    fn a_session_id_is_one_word() {
+        let episode = |id: &str| -> Result<(), String> {
+            let a: ontology::EpisodeArgs =
+                serde_json::from_value(json!({"scope": "site", "session_id": id, "created_at": 1, "text": "t"})).unwrap();
+            a.validate()
+        };
+        for good in ["", "s1", "3f2c9e1a-7b6d-4c0e-9a51-0d2e8b7c6f10", "session:red-keep/2026-11-13", &"a".repeat(200)] {
+            assert!(episode(good).is_ok(), "{good:?}");
+        }
+        for bad in ["s key=mem:site:forged", "a=b", "a b", "a\tb", "a\nb", "a\u{0}b", "a\u{a0}b", &"a".repeat(201)] {
+            assert!(episode(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_applied_write_that_was_not_recorded_is_not_a_refusal() {
+        let r = applied_unrecorded("the write was applied, but its audit entry failed: x".into());
+        assert_eq!(r.code, Some("effect_applied"));
+        assert_ne!(r.code, Some(CODE_CLASS_MISMATCH));
+        assert_ne!(r.code, Some(CODE_LEDGER_REUSED));
+    }
+
+    /// The relay's tool table must class exactly these as changing state.
+    #[test]
+    fn the_write_tools_are_the_listed_tools_that_change_state() {
+        let listed: Vec<String> =
+            tools_list()["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        for w in WRITE_TOOLS {
+            assert!(listed.iter().any(|l| l == w), "{w} is not listed");
+        }
+        let mut reads: Vec<&str> = listed.iter().map(String::as_str).filter(|l| !WRITE_TOOLS.contains(l)).collect();
+        reads.sort_unstable();
+        assert_eq!(
+            reads,
+            [
+                "artifact_search", "context_pack", "knowledge_route", "memory_by_ledger", "memory_candidates",
+                "memory_episodes_since", "memory_nn", "memory_recall", "memory_session_brief", "memory_stats",
+            ]
+        );
     }
 
     #[test]
@@ -2682,6 +2764,12 @@ fn json_resp(v: Value) -> (StatusCode, HeaderMap, String) {
 }
 fn tool_text(s: String) -> Value {
     json!({ "content": [{ "type": "text", "text": s }], "isError": false })
+}
+/// The reply of a call that changed the record `key`. The key travels as a
+/// value beside the text (`structuredContent.key`); the ledger row, the audit
+/// entry and the relay read it there and nowhere else.
+fn tool_record(s: String, key: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": s }], "isError": false, "structuredContent": { "key": key } })
 }
 fn rpc_error(id: Value, code: i32, msg: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })

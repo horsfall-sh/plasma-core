@@ -289,6 +289,23 @@ pub struct EpisodeArgs {
     pub text: String,
 }
 
+/// The longest session id an episode may name, in bytes.
+pub const MAX_SESSION_ID: usize = 200;
+
+impl EpisodeArgs {
+    /// A session id is one word: at most [`MAX_SESSION_ID`] bytes, with no white
+    /// space, no control character and no `=`. The reply repeats it in a line of
+    /// `name=value` words, so an id that could hold a word of its own would let
+    /// the caller write one.
+    pub fn validate(&self) -> Result<(), String> {
+        let id = &self.session_id;
+        if id.len() > MAX_SESSION_ID || id.chars().any(|c| c.is_whitespace() || c.is_control() || c == '=') {
+            return Err(format!("session_id must be at most {MAX_SESSION_ID} bytes with no white space, control character or '='"));
+        }
+        Ok(())
+    }
+}
+
 /// Arguments for `memory_delete` — remove one memory by key (curation).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
