@@ -1,7 +1,9 @@
 #!/bin/bash
 # W-1 e2e: artifact_index_put / artifact_search / knowledge_route / context_pack against the
 # local rig (e2e/up.sh: throwaway Redis Stack :16379 + Spin :3999 + stub embedder). Never prod.
-# Run after e2e/up.sh (the bus is NOT configured in the rig, so context_pack must degrade).
+# Run after e2e/up.sh. Every call here comes through the legacy door, which verifies nobody, so
+# context_pack must leave the bus lane out and stay complete (e2e-doors.sh and e2e-callers.sh
+# cover the lane for a verified caller).
 U=http://127.0.0.1:3999/mcp; RC="${E2E_HOME:-$HOME/.local-e2e}/redis-stack-server-7.4.0-v1/bin/redis-cli -p 16379"
 call(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-token' -H 'content-type: application/json' \
   -d "$(jq -nc --arg n "$1" --argjson a "$2" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}')" \
@@ -39,15 +41,15 @@ ok "route: live + who rules" "rules=\[live_state,who_doing\]" "$r"; ok "route: r
 r=$(call knowledge_route '{"scope":"site","agent":"red-keep","query":"tell me about node-3"}'); ok "route: fallback = precedence" "1\. ledger \(fallback\)" "$r"
 ok "route uses counted" "^2$" "$($RC HGET kr:counts:red-keep route)"
 no "route log holds no question text" "node-3" "$($RC XRANGE kr:log - +)"
-# --- context pack (no bus in the rig: must degrade, not fail) ---
+# --- context pack (the legacy door: no bus lane, and the pack is otherwise complete) ---
 call memory_remember '{"scope":"site","entity_type":"gotcha","text":"longhorn rebuild after reboot needs a 30 min hold-down","root_cause":"replica rebuild"}' >/dev/null
 r=$(call context_pack '{"scope":"site","agent":"red-keep","task":"rebalance longhorn replicas","budget":800}')
 ok "pack header" "CONTEXT PACK \(server part\) agent=red-keep budget=800" "$r"
 ok "pack memory lane" "hold-down" "$r"
 ok "pack shows OTHER agents' notes, fenced" "<<<DATA artifact-index" "$r"; ok "pack has sauron's runbook" "rwo-roll.md" "$r"
 no "pack omits the caller's own notes (local builder adds them)" "longhorn-sched.md" "$r"
-ok "pack degrades without the bus" "Bus: unavailable \(not configured\)" "$r"
+ok "pack says the bus lane is not shown" "Bus: not shown" "$r"
 tok=$(( ($(printf %s "$r" | wc -m) + 3) / 4 )); ok "pack within budget ($tok tok)" "^([0-9]|[1-7][0-9]{2}|80[0-9])$" "$tok"
-ok "pack counted as pack_bus_down" "^1$" "$($RC HGET kr:counts:red-keep pack_bus_down)"
+ok "pack counted as pack_bus_withheld" "^1$" "$($RC HGET kr:counts:red-keep pack_bus_withheld)"
 r=$(call context_pack '{"scope":"site","agent":"Red Keep","task":"x"}'); ok "pack validates agent" "agent must match" "$r"
 echo; [ $fail = 0 ] && echo "W-1 e2e: ALL PASS" || { echo "W-1 e2e: FAILURES"; exit 1; }

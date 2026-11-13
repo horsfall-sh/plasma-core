@@ -4,6 +4,7 @@ name = "claude-memory-e2e"
 version = "0.0.0"
 [variables]
 bearer_token = { default = "e2e-token" }
+bearer_token_sha256 = { default = "" }
 relay_token = { default = "e2e-relay-token" }
 ollama_url = { default = "http://127.0.0.1:11434" }
 redis_address = { default = "redis://127.0.0.1:16379" }
@@ -19,9 +20,10 @@ route = "/..."
 component = "m"
 [component.m]
 source = "@WASM@"
-allowed_outbound_hosts = ["{{ ollama_url }}", "{{ redis_address }}", "http://127.0.0.1:18080"]
+allowed_outbound_hosts = ["{{ ollama_url }}", "{{ redis_address }}", "{{ bus_url }}"]
 [component.m.variables]
 bearer_token = "{{ bearer_token }}"
+bearer_token_sha256 = "{{ bearer_token_sha256 }}"
 relay_token = "{{ relay_token }}"
 ollama_url = "{{ ollama_url }}"
 redis_address = "{{ redis_address }}"

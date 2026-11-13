@@ -10,19 +10,23 @@ H1=$(printf 'a%.0s' {1..64}); H2=$(printf 'b%.0s' {1..64})
 as(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'content-type: application/json' \
   -H "x-verified-identity: $1" -H "x-ledger-entry: bus-e2e/$2/$3" \
   -d "$(jq -nc --arg n "$4" --argjson a "$5" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}')" \
-  | jq -r '.result.content[0].text // ("ERROR: " + .error.message)'; }
-key(){ grep -oE 'key=mem:site:[0-9a-f]+' <<<"$1" | head -1 | cut -d= -f2; }
+  | tee "$LAST" | jq -r '.result.content[0].text // ("ERROR: " + .error.message)'; }
+# key: the changed record's key from the last reply, read as a value (never out of the text)
+LAST=$(mktemp); trap 'rm -f "$LAST"' EXIT
+key(){ jq -r '.result.structuredContent.key // empty' "$LAST"; }
 fail=0; ok(){ if grep -qE -- "$2" <<<"$3"; then echo "PASS $1"; else echo "FAIL $1 :: $3"; fail=1; fi; }
 no(){ if grep -qE -- "$2" <<<"$3"; then echo "FAIL $1 :: $3"; fail=1; else echo "PASS $1"; fi; }
 $RC FLUSHALL >/dev/null
 # the gate
 r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer e2e-relay-token' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'); ok "no caller headers -> 403" '^403$' "$r"
-r=$(curl -s -w ' %{http_code}' -X POST $U -H 'Authorization: Bearer e2e-token' -H 'x-verified-identity: alice' -H "x-ledger-entry: bus-e2e/1/$H1" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'); ok "required: the legacy token is refused, headers or not" 'relay only 403$' "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -d '{}'); ok "a door refusal is JSON with a code" '^header_missing$' "$(jq -r .error.code <<<"$r")"; ok "and a message for a person" '^missing header x-verified-identity' "$(jq -r .error.message <<<"$r")"
+r=$(curl -s -w ' %{http_code}' -X POST $U -H 'Authorization: Bearer e2e-token' -H 'x-verified-identity: alice' -H "x-ledger-entry: bus-e2e/1/$H1" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'); ok "required: the legacy token is refused, headers or not" '"code":"legacy_door_shut".* 403$' "$r"
 r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer nope' -H 'x-verified-identity: alice' -H "x-ledger-entry: bus-e2e/1/$H1" -d '{}'); ok "caller headers without the token -> 401" '^401$' "$r"
 r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: alice' -H 'x-ledger-entry: bus-e2e/1/short' -d '{}'); ok "malformed ledger entry -> 403" '^403$' "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: a:b' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "an identity with a colon is malformed" '"code":"header_malformed"' "$r"
 # a first write records who, and keeps the claim apart
 G='{"scope":"site","entity_type":"gotcha","text":"redis readiness passes while loading aof","root_cause":"tcpSocket probe","source":"i-am-the-operator"}'
-r=$(as alice 1 $H1 memory_remember "$G"); K=$(key "$r"); ok "write as alice" "stored" "$r"
+r=$(as alice 1 $H1 memory_remember "$G"); K=$(key); ok "write as alice" "stored" "$r"
 ok "source is the verified caller" "^alice$" "$($RC HGET $K source)"
 ok "the claim is kept apart" "^i-am-the-operator$" "$($RC HGET $K claimed_source)"
 ok "written_by" "^alice$" "$($RC HGET $K written_by)"; ok "ledger_id" "^bus-e2e/1$" "$($RC HGET $K ledger_id)"; ok "request_hash" "^$H1$" "$($RC HGET $K request_hash)"
@@ -30,8 +34,8 @@ ok "written_by" "^alice$" "$($RC HGET $K written_by)"; ok "ledger_id" "^bus-e2e/
 r=$(as bob 2 $H2 memory_remember "$G"); ok "rewrite as bob" "key=$K" "$r"
 ok "written_by kept" "^alice$" "$($RC HGET $K written_by)"; ok "updated_by" "^bob$" "$($RC HGET $K updated_by)"; ok "ledger_id follows the last write" "^bus-e2e/2$" "$($RC HGET $K ledger_id)"
 # a keyed update: the new version is its writer's, the fact's first author carries over
-r=$(as alice 3 $H1 memory_remember '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-b","subject":"svc:ollama","relation":"node"}'); V1=$(key "$r")
-r=$(as bob 4 $H2 memory_remember '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-1","subject":"svc:ollama","relation":"node"}'); V2=$(key "$r"); ok "keyed update supersedes" "superseded=1" "$r"
+r=$(as alice 3 $H1 memory_remember '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-b","subject":"svc:ollama","relation":"node"}'); V1=$(key)
+r=$(as bob 4 $H2 memory_remember '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-1","subject":"svc:ollama","relation":"node"}'); V2=$(key); ok "keyed update supersedes" "superseded=1" "$r"
 ok "new version: written_by is its writer" "^bob$" "$($RC HGET $V2 written_by)"; ok "new version: first_written_by is the first author" "^alice$" "$($RC HGET $V2 first_written_by)"
 ok "first version: first_written_by" "^alice$" "$($RC HGET $V1 first_written_by)"
 ok "old version untouched" "^alice$" "$($RC HGET $V1 updated_by)"
@@ -85,27 +89,30 @@ ok "window: neither is refused" "give either" "$(win '{"scope":"site"}')"
 # --- the squire is a note: on the record and on the ledger row ---
 sq(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'content-type: application/json' -H 'x-verified-identity: alice' -H "x-ledger-entry: bus-e2e/$1/$H1" -H "x-caller-squire: $2" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_remember","arguments":{"scope":"site","entity_type":"gotcha","text":"a squire wrote this for alice","root_cause":"x"}}}'; }
-r=$(sq 40 scribe-2 | jq -r '.result.content[0].text'); SK=$(key "$r"); ok "write through a squire" "stored" "$r"
+r=$(sq 40 scribe-2 | tee "$LAST" | jq -r '.result.content[0].text'); SK=$(key); ok "write through a squire" "stored" "$r"
 ok "squire on the record" "^scribe-2$" "$($RC HGET $SK squire)"; ok "the author is the identity, not the squire" "^alice$" "$($RC HGET $SK written_by)"
 ok "squire on the ledger row" '"squire":"scribe-2"' "$(by site bus-e2e/40)"
-ok "a malformed squire is refused" "^malformed header x-caller-squire" "$(sq 41 'Not A Squire')"
+ok "a malformed squire is refused" '"code":"header_malformed"' "$(sq 41 'Not A Squire')"
 ok "and its ledger entry stays unused" "^no call" "$(by site bus-e2e/41)"
 as alice 42 $H1 memory_remember '{"scope":"site","entity_type":"gotcha","text":"a squire wrote this for alice","root_cause":"x"}' >/dev/null; ok "a later write without a squire clears the note" "^$" "$($RC HGET $SK squire)"
 as alice 43 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$SK\"}" >/dev/null
 # --- indexing a note is a write: one ledger entry, one call ---
 A='{"path":"docs/notes/e2e.md","title":"e2e note","hash":"abcdef1","summary":"an indexed note"}'
-r=$(as alice 44 $H1 artifact_index_put "$A"); ok "index a note" "^artifact " "$r"
+r=$(as alice 44 $H1 artifact_index_put "$A"); ok "index a note with no agent: it goes under the caller" "^artifact new key=art:site:alice:" "$r"
+AK=$(key); ok "the row names who changed it" "^alice$" "$($RC HGET "$AK" updated_by)"; ok "and the ledger entry" "^bus-e2e/44$" "$($RC HGET "$AK" ledger_id)"
+r=$(as alice 45 $H1 artifact_index_put "$(jq -c '.agent="bob"' <<<"$A")"); ok "indexing under another agent's name is refused" "agent must be the verified caller \(alice\)" "$r"
+ok "and wrote no row for that agent" "^0$" "$($RC --scan --pattern 'art:site:bob:*' | wc -l)"
 r=$(by site bus-e2e/44); ok "its ledger row is under the default scope" '"tool":"artifact_index_put"' "$r"; ok "and is done" '"state":"done"' "$r"
 ok "indexing again on the same entry is refused" "already used" "$(as alice 44 $H1 artifact_index_put "$A")"
 ok "indexing without a ledger entry is refused" "needs a ledger entry" "$(as alice - $H1 artifact_index_put "$A")"
 # --- header hygiene ---
-r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: alice' -H 'x-verified-identity: mallory' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "a repeated identity header is refused" "^repeated header" "$r"
-r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: unattributed' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the reserved identity is refused" "reserved" "$r"
-r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: unverified' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the legacy door's name is refused as an identity" "reserved" "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: alice' -H 'x-verified-identity: mallory' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "a repeated identity header is refused" '"code":"header_repeated"' "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: unattributed' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the reserved identity is refused" '"code":"identity_reserved"' "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: unverified' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the legacy door's name is refused as an identity" '"code":"identity_reserved"' "$r"
 # --- episodes carry the caller; lists hide tombstones ---
 E='{"scope":"site","session_id":"s1","created_at":1700000000,"text":"PROMPT: x\nOUTCOME: y"}'
 since(){ as alice - $H1 memory_episodes_since '{"scope":"site","since":0,"include_text":true}'; }
-r=$(as alice 20 $H1 memory_ingest_episode "$E"); EK=$(grep -oE 'key=mem:site:ep:[0-9a-f]+' <<<"$r" | cut -d= -f2); ok "episode stored" "episode stored" "$r"
+r=$(as alice 20 $H1 memory_ingest_episode "$E"); EK=$(key); ok "episode stored" "episode stored" "$r"
 ok "episode: written_by" "^alice$" "$($RC HGET $EK written_by)"; ok "episode: ledger_id" "^bus-e2e/20$" "$($RC HGET $EK ledger_id)"
 ok "episodes_since lists it" '"session_id":"s1"' "$(since)"
 r=$(as bob 21 $H2 memory_delete "{\"scope\":\"site\",\"key\":\"$EK\"}"); ok "episode deleted" "^deleted " "$r"
@@ -114,20 +121,20 @@ as bob 22 $H2 memory_ingest_episode "$E" >/dev/null; ok "a re-ingested episode i
 ok "episode: author kept" "^alice$" "$($RC HGET $EK written_by)"; ok "episode: updated_by" "^bob$" "$($RC HGET $EK updated_by)"
 ok "episode: tombstone cleared" "^0$" "$($RC HGET $EK deleted_at)"; ok "episode: no active field left" "^0$" "$($RC HEXISTS $EK active)"
 cand(){ as "$1" "$2" $H1 memory_distill_candidate "$3"; }
-r=$(cand alice 23 '{"scope":"site","entity_type":"gotcha","text":"never stage bench files on the kubelet nodefs","confidence":0.9,"derived_from":["session:s2"],"route":"add","evidence":"evicted","root_cause":"nodefs below threshold"}'); CG=$(key "$r"); ok "candidate queued" "candidate queued" "$r"
+r=$(cand alice 23 '{"scope":"site","entity_type":"gotcha","text":"never stage bench files on the kubelet nodefs","confidence":0.9,"derived_from":["session:s2"],"route":"add","evidence":"evicted","root_cause":"nodefs below threshold"}'); CG=$(key); ok "candidate queued" "candidate queued" "$r"
 ok "candidates lists it" "bench files" "$(as alice - $H1 memory_candidates '{"scope":"site"}')"
 ok "nn finds it" "$CG" "$(as alice - $H1 memory_nn '{"scope":"site","text":"never stage bench files on the kubelet nodefs","lane":"candidate"}')"
 as alice 24 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$CG\"}" >/dev/null
 no "candidates hides a tombstone" "bench files" "$(as alice - $H1 memory_candidates '{"scope":"site"}')"
 no "nn hides a tombstone" "$CG" "$(as alice - $H1 memory_nn '{"scope":"site","text":"never stage bench files on the kubelet nodefs","lane":"candidate"}')"
 # --- promote records who; a rollback never revives a tombstone ---
-r=$(cand alice 25 '{"scope":"site","entity_type":"gotcha","text":"a drained node keeps its local-path volumes","confidence":0.9,"derived_from":["session:s5"],"route":"add","evidence":"pvc pending","root_cause":"node affinity"}'); CP=$(key "$r")
+r=$(cand alice 25 '{"scope":"site","entity_type":"gotcha","text":"a drained node keeps its local-path volumes","confidence":0.9,"derived_from":["session:s5"],"route":"add","evidence":"pvc pending","root_cause":"node affinity"}'); CP=$(key)
 r=$(as bob 26 $H2 memory_promote "{\"scope\":\"site\",\"key\":\"$CP\",\"run_id\":\"r1\",\"gate\":\"G3:0.9\"}"); ok "promote" "^promoted" "$r"
 ok "promoted_by" "^bob$" "$($RC HGET $CP promoted_by)"; ok "promoted_ledger_id" "^bus-e2e/26$" "$($RC HGET $CP promoted_ledger_id)"; ok "promote keeps the author" "^alice$" "$($RC HGET $CP written_by)"
 as alice 27 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$CP\"}" >/dev/null
 r=$(as bob 28 $H2 memory_rollback_promotion "{\"scope\":\"site\",\"key\":\"$CP\",\"reason\":\"e2e\"}"); ok "rollback skips a deleted promotion" "rolled back 0 .*deleted since promotion" "$r"
 ok "it is still a tombstone" "^alice$" "$($RC HGET $CP deleted_by)"; ok "and was not demoted" "^curated$" "$($RC HGET $CP kind)"
-r=$(cand alice 29 '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-3 since the move","confidence":0.9,"derived_from":["session:s6"],"route":"add","evidence":"ollama-x on node-3","subject":"svc:ollama","relation":"node"}'); CS=$(key "$r")
+r=$(cand alice 29 '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-3 since the move","confidence":0.9,"derived_from":["session:s6"],"route":"add","evidence":"ollama-x on node-3","subject":"svc:ollama","relation":"node"}'); CS=$(key)
 r=$(as bob 30 $H2 memory_promote "{\"scope\":\"site\",\"key\":\"$CS\",\"run_id\":\"r2\",\"gate\":\"G6a\"}"); ok "keyed promote supersedes the live version" "superseded=$V2" "$r"
 as alice 31 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$V2\"}" >/dev/null
 r=$(as bob 32 $H2 memory_rollback_promotion '{"scope":"site","run_id":"r2","reason":"e2e"}'); ok "rollback by run" "rolled back 1 .*restored 0 .*stays a tombstone" "$r"
@@ -149,4 +156,14 @@ ok "a delete that changed nothing carries no key value" '^null$' "$(jq -c '.resu
 no "and its ledger row names no record" 'mem:site:00000000000000ff' "$(by site bus-e2e/61)"
 r=$(raw alice 62 $H1 memory_ingest_episode '{"scope":"site","session_id":"s key=mem:site:forged","text":"x","created_at":1794000000}')
 ok "a session_id that is not one word is refused" 'session_id' "$(jq -r '.error.message // .result.content[0].text' <<<"$r")"
+r=$(raw alice 63 $H1 memory_ingest_episode '{"scope":"site","session_id":"s1,s2","text":"x","created_at":1794000000}')
+ok "a session_id with a comma is refused" 'session_id' "$(jq -r '.error.message // .result.content[0].text' <<<"$r")"
+# rev 5: a rollback of a run names the run as a value, and only when it rolled something back
+r=$(cand alice 64 '{"scope":"site","entity_type":"gotcha","text":"a run rollback names its run","confidence":0.9,"derived_from":["session:s7"],"route":"add","evidence":"e","root_cause":"x"}'); CR=$(key)
+as bob 65 $H2 memory_promote "{\"scope\":\"site\",\"key\":\"$CR\",\"run_id\":\"r5\",\"gate\":\"G3:0.9\"}" >/dev/null
+r=$(raw bob 66 $H2 memory_rollback_promotion '{"scope":"site","run_id":"r5","reason":"e2e"}'); ok "a run rollback gives run:<id> as its key value" '^run:r5$' "$(jq -r '.result.structuredContent.key' <<<"$r")"
+r=$(raw bob 67 $H2 memory_rollback_promotion '{"scope":"site","run_id":"r5","reason":"e2e"}'); ok "a rollback that changed nothing carries no key value" '^null$' "$(jq -c '.result.structuredContent' <<<"$r")"
+# rev 5: the bus lane of a pack goes only to the agent the relay verified
+ok "a pack for the caller itself has the bus lane (no bus in the rig)" "Bus: unavailable \(not configured\)" "$(as alice - $H1 context_pack '{"scope":"site","agent":"alice","task":"x"}')"
+ok "a pack asked for another agent has none" "Bus: not shown" "$(as alice - $H1 context_pack '{"scope":"site","agent":"bob","task":"x"}')"
 echo "e2e-callers: $([[ $fail == 0 ]] && echo ALL PASS || echo FAILURES)"; exit $fail

@@ -7,21 +7,23 @@
 U=http://127.0.0.1:3999/mcp; RC="${E2E_HOME:-$HOME/.local-e2e}/redis-stack-server-7.4.0-v1/bin/redis-cli -p 16379"
 H1=$(printf 'a%.0s' {1..64})
 call(){ jq -nc --arg n "$1" --argjson a "$2" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}'; }
-text(){ jq -r '.result.content[0].text // ("ERROR: " + .error.message)'; }
+text(){ tee "$LAST" | jq -r '.result.content[0].text // ("ERROR: " + .error.message)'; }
 # legacy <tool> <json args>: the shared token, with headers a direct client forged
 legacy(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-token' -H 'content-type: application/json' \
   -H 'x-verified-identity: mallory' -H "x-ledger-entry: bus-e2e/900/$H1" -H 'x-caller-squire: forged' -d "$(call "$1" "$2")" | text; }
 # relay <who> <ledger index, or -> <tool> <json args>
 relay(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'content-type: application/json' \
   -H "x-verified-identity: $1" -H "x-ledger-entry: bus-e2e/$2/$H1" -d "$(call "$3" "$4")" | text; }
-key(){ grep -oE 'key=mem:site:[0-9a-f:ep]+' <<<"$1" | head -1 | cut -d= -f2; }
+# key: the changed record's key from the last reply, read as a value (never out of the text)
+LAST=$(mktemp); trap 'rm -f "$LAST"' EXIT
+key(){ jq -r '.result.structuredContent.key // empty' "$LAST"; }
 fail=0; ok(){ if grep -qE -- "$2" <<<"$3"; then echo "PASS $1"; else echo "FAIL $1 :: $3"; fail=1; fi; }
 $RC FLUSHALL >/dev/null
 r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer nope' -d '{}'); ok "neither token -> 401" '^401$' "$r"
 r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer ' -d '{}'); ok "an empty token -> 401" '^401$' "$r"
 # --- the legacy door: served as before, forged headers ignored, write marked ---
 G='{"scope":"site","entity_type":"gotcha","text":"the old door wrote this","root_cause":"x","source":"a-direct-client"}'
-r=$(legacy memory_remember "$G"); K=$(key "$r"); ok "legacy write is served" "stored" "$r"
+r=$(legacy memory_remember "$G"); K=$(key); ok "legacy write is served" "stored" "$r"
 ok "source is what the client said" "^a-direct-client$" "$($RC HGET $K source)"
 ok "marked unverified" "^unverified$" "$($RC HGET $K updated_by)"
 ok "the forged identity is nowhere" "^0$" "$($RC HGETALL $K | grep -c -e mallory -e forged)"
@@ -29,10 +31,10 @@ ok "no author, no ledger entry" "^00$" "$($RC HEXISTS $K written_by)$($RC HEXIST
 ok "the forged ledger entry was not used" "^0$" "$($RC EXISTS memledger:bus-e2e/900)"
 ok "legacy writes make no audit entry" "^0$" "$($RC XLEN memaudit:site)"
 ok "legacy recall is served" "old door wrote this" "$(legacy memory_recall '{"scope":"site","query":"old door wrote"}')"
-r=$(legacy memory_ingest_episode '{"scope":"site","session_id":"s1","created_at":1700000000,"text":"PROMPT: x\nOUTCOME: y"}'); EK=$(key "$r")
+r=$(legacy memory_ingest_episode '{"scope":"site","session_id":"s1","created_at":1700000000,"text":"PROMPT: x\nOUTCOME: y"}'); EK=$(key)
 ok "a legacy episode is marked unverified" "^unverified$" "$($RC HGET $EK updated_by)"
 # --- the relay's door on the same server: verified ---
-r=$(relay alice 1 memory_remember '{"scope":"site","entity_type":"gotcha","text":"the relay wrote this","root_cause":"x"}'); V=$(key "$r"); ok "relay write" "stored" "$r"
+r=$(relay alice 1 memory_remember '{"scope":"site","entity_type":"gotcha","text":"the relay wrote this","root_cause":"x"}'); V=$(key); ok "relay write" "stored" "$r"
 ok "relay write: written_by" "^alice$" "$($RC HGET $V written_by)"; ok "relay write: ledger_id" "^bus-e2e/1$" "$($RC HGET $V ledger_id)"
 r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer e2e-relay-token' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'); ok "the relay's token without headers -> 403, even with the setting off" '^403$' "$r"
 # --- the two doors on one record ---
@@ -40,7 +42,28 @@ r=$(relay bob 2 memory_remember "$G"); ok "relay rewrite of a legacy record" "ke
 ok "its author stays the legacy door" "^unverified$" "$($RC HGET $K written_by)"; ok "updated_by is the verified caller" "^bob$" "$($RC HGET $K updated_by)"
 legacy memory_remember '{"scope":"site","entity_type":"gotcha","text":"the relay wrote this","root_cause":"x","source":"a-direct-client"}' >/dev/null
 ok "legacy rewrite of a verified record: author kept" "^alice$" "$($RC HGET $V written_by)"; ok "and marked unverified" "^unverified$" "$($RC HGET $V updated_by)"
-# --- a legacy delete removes, a relay delete keeps a tombstone (unchanged) ---
-r=$(legacy memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "legacy delete removes the record" "^0$" "$($RC EXISTS $K)"
+ok "its source stays the verified caller, not the client's word" "^alice$" "$($RC HGET $V source)"; ok "its ledger entry stays" "^bus-e2e/1$" "$($RC HGET $V ledger_id)"
+# --- deletes: the legacy door removes only what no verified caller wrote ---
+legacy memory_remember '{"scope":"site","entity_type":"gotcha","text":"only the old door ever wrote this","root_cause":"x"}' >/dev/null; L=$(key)
+legacy memory_delete "{\"scope\":\"site\",\"key\":\"$L\"}" >/dev/null; ok "legacy delete removes a legacy-only record" "^0$" "$($RC EXISTS $L)"
+r=$(legacy memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "legacy delete of a record a verified caller wrote: a tombstone" "^deleted .*kept as a tombstone: a verified caller wrote it" "$r"
+ok "the record is kept" "old door wrote this" "$($RC HGET $K text)"; ok "not live" "^0$" "$($RC HGET $K active)"; ok "deleted by nobody verified" "^unverified$" "$($RC HGET $K deleted_by)"
+ok "legacy recall hides it" "^0$" "$(legacy memory_recall '{"scope":"site","query":"old door wrote"}' | grep -c 'the old door wrote this')"
 r=$(relay bob 3 memory_delete "{\"scope\":\"site\",\"key\":\"$V\"}"); ok "relay delete keeps a tombstone" "^1$" "$($RC EXISTS $V)"
+# --- the index: the legacy door's claim stands, a verified caller writes only its own rows ---
+A='{"scope":"site","agent":"shared","path":"docs/notes/doors.md","title":"doors note","hash":"abcdef1","summary":"an indexed note"}'
+r=$(legacy artifact_index_put "$A"); ok "legacy index put under any name" "^artifact new key=art:site:shared:" "$r"; ok "its row is marked unverified" "^unverified$" "$($RC HGET "$(key)" updated_by)"
+ok "the relay refuses a row under another name" "agent must be the verified caller \(alice\)" "$(relay alice 4 artifact_index_put "$A")"
+# --- a pack's bus lane is for a verified agent only ---
+ok "the legacy door gets no bus lane" "Bus: not shown" "$(legacy context_pack '{"scope":"site","agent":"alice","task":"x"}')"
+ok "the relay's door gets it for the caller itself (no bus in the rig)" "Bus: unavailable \(not configured\)" "$(relay alice - context_pack '{"scope":"site","agent":"alice","task":"x"}')"
+# --- three counters, one per class of request: counts only ---
+n(){ $RC HGET memdoor:calls "$1"; }
+l0=$(n legacy); y0=$(n relay); x0=$(n refused)
+legacy memory_stats '{"scope":"site"}' >/dev/null; relay alice - memory_stats '{"scope":"site"}' >/dev/null
+curl -s -o /dev/null -X POST $U -H 'Authorization: Bearer nope' -d '{}'; curl -s -o /dev/null -X POST $U -H 'Authorization: Bearer e2e-relay-token' -d '{}'
+ok "one legacy call counts once" "^$((l0+1))$" "$(n legacy)"; ok "one relay call counts once" "^$((y0+1))$" "$(n relay)"; ok "a 401 and a 403 count as refused" "^$((x0+2))$" "$(n refused)"
+r=$(relay alice - memory_stats '{"scope":"site"}'); ok "memory_stats shows the three counts" "calls \(all scopes\): legacy=$((l0+1)) relay=$((y0+2)) refused=$((x0+2))" "$r"
+ok "and gives them as values" "^$((l0+1)) $((y0+2)) $((x0+2))$" "$(jq -r '.result.structuredContent.calls | "\(.legacy) \(.relay) \(.refused)"' "$LAST")"
+ok "the counters hold three numbers and nothing else" "^3$" "$($RC HLEN memdoor:calls)"
 echo "e2e-doors: $([[ $fail == 0 ]] && echo ALL PASS || echo FAILURES)"; exit $fail

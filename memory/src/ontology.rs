@@ -293,14 +293,16 @@ pub struct EpisodeArgs {
 pub const MAX_SESSION_ID: usize = 200;
 
 impl EpisodeArgs {
-    /// A session id is one word: at most [`MAX_SESSION_ID`] bytes, with no white
-    /// space, no control character and no `=`. The reply repeats it in a line of
-    /// `name=value` words, so an id that could hold a word of its own would let
-    /// the caller write one.
+    /// A session id is one word: at most [`MAX_SESSION_ID`] bytes of visible
+    /// ASCII (`!` to `~`), without `=`, `,` or `|`. The reply repeats it in a
+    /// line of `name=value` words and the store keeps it in a tag field, so an
+    /// id that could hold a word, a separator or a look-alike letter of its
+    /// own would let the caller write one.
     pub fn validate(&self) -> Result<(), String> {
         let id = &self.session_id;
-        if id.len() > MAX_SESSION_ID || id.chars().any(|c| c.is_whitespace() || c.is_control() || c == '=') {
-            return Err(format!("session_id must be at most {MAX_SESSION_ID} bytes with no white space, control character or '='"));
+        let plain = |b: u8| (0x21..=0x7e).contains(&b) && !matches!(b, b'=' | b',' | b'|');
+        if id.len() > MAX_SESSION_ID || !id.bytes().all(plain) {
+            return Err(format!("session_id must be at most {MAX_SESSION_ID} bytes of visible ASCII without '=', ',' or '|'"));
         }
         Ok(())
     }

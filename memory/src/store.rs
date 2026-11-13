@@ -291,6 +291,10 @@ pub struct WriteMeta {
     /// and then no provenance field is written and `source` stays the caller's
     /// own claim, exactly as before.
     pub caller: Option<Provenance>,
+    /// Set for a legacy-door write over a record a verified caller wrote: the
+    /// stored `source` is that caller's verified identity and is left as it
+    /// is, since the legacy door's own `source` is only a claim.
+    pub keep_source: bool,
 }
 
 /// The verified origin of one write. The relay supplies every value: the
@@ -388,6 +392,9 @@ fn build_record_args(
         p("text"), p(text),
     ];
     match &meta.caller {
+        // Unverified caller over a verified record: the write is marked as
+        // nobody's, and the verified `source` stays.
+        None if meta.keep_source => args.extend([p("updated_by"), p(UNVERIFIED)]),
         // Unverified caller: `source` is whatever the caller said (unchanged),
         // and the write is marked as nobody's.
         None => args.extend([p("source"), p(source), p("updated_by"), p(UNVERIFIED)]),
@@ -1589,6 +1596,17 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_write_over_a_verified_record_leaves_its_source() {
+        let meta = WriteMeta { keep_source: true, ..Default::default() };
+        let f = flat(&build_record_args("curated", "mem:site:x", "site", "gotcha", false, 1, "t", "claimed", &meta, &[0.0]));
+        assert_eq!(field(&f, "source"), None, "the verified source must not be overwritten by a claim");
+        assert_eq!(field(&f, "updated_by").as_deref(), Some(UNVERIFIED));
+        for name in ["claimed_source", "written_by", "first_written_by", "ledger_id", "request_hash"] {
+            assert_eq!(field(&f, name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn a_record_the_legacy_door_created_reads_as_unverified() {
         let rec = |w: &str, f: &str| Authors { written_by: w.into(), first_written_by: f.into() };
         // Created through the legacy door: no author stored, marked unverified.
@@ -1800,10 +1818,58 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_is_one_script_with_one_clock_reading() {
+        let call = LedgerEntry {
+            tool: "memory_remember".into(),
+            by: "alice".into(),
+            request_hash: "ab".repeat(32),
+            scope: "site".into(),
+            squire: "scribe".into(),
+            ..Default::default()
+        };
+        let a = claim_args("bus-1/42", &call, 1_700_000_123_456);
+        assert_eq!(a[0], CLAIM_SCRIPT);
+        // Two keys, then the eight values in the order the script reads them.
+        assert_eq!(a[1..4], ["2", "memledger:bus-1/42", "memledger-idx:site"]);
+        assert_eq!(a[4..], ["1700000123", "memory_remember", "alice", &"ab".repeat(32), "site", "scribe", "1700000123456", "bus-1/42"]);
+        // The script reads no argument past the eighth and indexes only a real scope.
+        assert!(!CLAIM_SCRIPT.contains("ARGV[9]"));
+        assert!(CLAIM_SCRIPT.contains("if ARGV[5] ~= '' then redis.call('ZADD', KEYS[2], ARGV[7], ARGV[8]) end"));
+        // No scope: the fifth value is empty, so the script skips the index.
+        assert_eq!(claim_args("bus-1/43", &LedgerEntry::default(), 1000)[8], "");
+    }
+
+    #[test]
     fn a_window_in_seconds_covers_its_last_second() {
         assert_eq!(score_window(10, 20), (10_000, 20_999));
         assert_eq!(score_window(0, i64::MAX), (0, i64::MAX));
     }
+}
+
+/// Whether the record at `key` was last written under a relay ledger entry,
+/// that is, by a verified caller. `false` when there is no such record.
+pub async fn has_ledger_entry(conn: &Connection, key: &str) -> Result<bool> {
+    let f = conn.execute("HGET", vec![p(key), p("ledger_id")]).await.map_err(|e| anyhow!("HGET(ledger_id): {e:?}"))?;
+    Ok(!field_str(&f, 0).is_empty())
+}
+
+/// The hash that counts requests by the door they came through. Outside the
+/// `mem:` prefix: never indexed, never served by recall.
+const DOOR_CALLS: &str = "memdoor:calls";
+
+/// Add one to the count of requests of `class`.
+pub async fn count_door_call(conn: &Connection, class: &str) -> Result<()> {
+    conn.execute("HINCRBY", vec![p(DOOR_CALLS), p(class), p("1")]).await.map_err(|e| anyhow!("HINCRBY(door calls): {e:?}"))?;
+    Ok(())
+}
+
+/// The count of requests of each of `classes`, in that order. A class never
+/// counted reads as 0.
+pub async fn door_calls(conn: &Connection, classes: &[&str]) -> Result<Vec<i64>> {
+    let mut args = vec![p(DOOR_CALLS)];
+    args.extend(classes.iter().map(|c| p(c)));
+    let f = conn.execute("HMGET", args).await.map_err(|e| anyhow!("HMGET(door calls): {e:?}"))?;
+    Ok((0..classes.len()).map(|i| field_str(&f, i).parse().unwrap_or(0)).collect())
 }
 
 /// The author fields of the record stored at `key`, or `None` when there is
@@ -1829,6 +1895,11 @@ pub fn authors_as_stored(written_by: &str, first_written_by: &str, updated_by: &
 /// The row that records a relay ledger entry's one use. Outside the `mem:`
 /// prefix: never indexed, never served by recall. It is never trimmed, unlike
 /// the audit stream, so it is the durable record of who used which entry.
+///
+/// A record itself holds only its last write: `ledger_id`, `request_hash` and
+/// `updated_by` change together, also when the same text is written again. To
+/// check a record against the relay's ledger, read the three together; the
+/// earlier writes are in their own ledger rows.
 pub fn ledger_row(ledger_id: &str) -> String {
     format!("memledger:{ledger_id}")
 }
@@ -1855,6 +1926,10 @@ pub struct LedgerEntry {
 /// The index of the ledger entries used in `scope`, by the time each was
 /// claimed. Outside the `mem:` prefix, like the rows it points at. The score
 /// is in milliseconds, so that entries claimed in one second keep their order.
+///
+/// Limits of this version. The index is never trimmed, like the rows. A call
+/// that names no scope the server knows is claimed but not indexed, so it is
+/// found by its ledger id and by no window.
 pub fn ledger_index(scope: &str) -> String {
     format!("memledger-idx:{scope}")
 }
@@ -1872,41 +1947,48 @@ fn score_window(since: i64, until: i64) -> (i64, i64) {
     (since.saturating_mul(1000), until.saturating_mul(1000).saturating_add(999))
 }
 
+/// The claim, as one script, so that it happens whole or not at all.
+/// `KEYS[1]` is the entry's row and `KEYS[2]` its scope's index. `ARGV` is, in
+/// order: the claim time in seconds, tool, caller, request hash, scope, squire,
+/// the claim time in milliseconds, the ledger id ([`claim_args`]).
+///
+/// `HSETNX` decides, so of two calls racing on one entry exactly one wins and
+/// the other gets 0. A call that named no real scope is found by nobody, so it
+/// is not indexed.
+const CLAIM_SCRIPT: &str = "\
+if redis.call('HSETNX', KEYS[1], 'claimed_at', ARGV[1]) == 0 then return 0 end
+redis.call('HSET', KEYS[1], 'state', 'intent', 'tool', ARGV[2], 'by', ARGV[3], 'request_hash', ARGV[4], 'scope', ARGV[5], 'squire', ARGV[6])
+if ARGV[5] ~= '' then redis.call('ZADD', KEYS[2], ARGV[7], ARGV[8]) end
+return 1";
+
+/// The arguments of `EVAL` for a claim made at `now_ms`: the script, the two
+/// keys and the eight values, in the order [`CLAIM_SCRIPT`] reads them. The
+/// row's time (seconds) and the index score (milliseconds) are one clock reading.
+fn claim_args(ledger_id: &str, call: &LedgerEntry, now_ms: i64) -> Vec<String> {
+    vec![
+        CLAIM_SCRIPT.to_string(),
+        "2".to_string(),
+        ledger_row(ledger_id),
+        ledger_index(&call.scope),
+        (now_ms / 1000).to_string(),
+        call.tool.clone(),
+        call.by.clone(),
+        call.request_hash.clone(),
+        call.scope.clone(),
+        call.squire.clone(),
+        now_ms.to_string(),
+        ledger_id.to_string(),
+    ]
+}
+
 /// Claim `ledger_id` for one call, before the call runs. `false` means the
-/// entry was claimed before, and the call must be refused. `HSETNX` decides, so
-/// of two calls racing on one entry exactly one wins. If the server stops
-/// between the two commands the row holds only `claimed_at`: the entry is
-/// spent and reads back with an empty state, which is the safe side.
-pub async fn claim_ledger_entry(conn: &Connection, ledger_id: &str, call: &LedgerEntry, now: i64) -> Result<bool> {
-    let row = ledger_row(ledger_id);
-    let claimed = conn
-        .execute("HSETNX", vec![p(&row), p("claimed_at"), p(&now.to_string())])
-        .await
-        .map_err(|e| anyhow!("HSETNX(ledger): {e:?}"))?;
-    if !matches!(claimed.first(), Some(RedisResult::Int64(1))) {
-        return Ok(false);
-    }
-    conn.execute(
-        "HSET",
-        vec![
-            p(&row),
-            p("state"), p("intent"),
-            p("tool"), p(&call.tool),
-            p("by"), p(&call.by),
-            p("request_hash"), p(&call.request_hash),
-            p("scope"), p(&call.scope),
-            p("squire"), p(&call.squire),
-        ],
-    )
-    .await
-    .map_err(|e| anyhow!("HSET(ledger): {e:?}"))?;
-    // A call that named no real scope is found by nobody, so it is not indexed.
-    if !call.scope.is_empty() {
-        conn.execute("ZADD", vec![p(&ledger_index(&call.scope)), p(&claim_score().to_string()), p(ledger_id)])
-            .await
-            .map_err(|e| anyhow!("ZADD(ledger index): {e:?}"))?;
-    }
-    Ok(true)
+/// entry was claimed before, and the call must be refused. The row and its
+/// index entry are written by one script ([`CLAIM_SCRIPT`]): a claim is never
+/// left half written.
+pub async fn claim_ledger_entry(conn: &Connection, ledger_id: &str, call: &LedgerEntry) -> Result<bool> {
+    let args: Vec<RedisParameter> = claim_args(ledger_id, call, claim_score()).iter().map(|a| p(a)).collect();
+    let claimed = conn.execute("EVAL", args).await.map_err(|e| anyhow!("EVAL(ledger claim): {e:?}"))?;
+    Ok(matches!(claimed.first(), Some(RedisResult::Int64(1))))
 }
 
 /// The ids of the ledger entries claimed in `scope` from `since` to `until`
@@ -2000,6 +2082,10 @@ fn tombstone_args(key: &str, who: &Provenance, now: i64) -> Vec<RedisParameter> 
 /// the brief no longer serve it) and records who deleted it and when. Nothing
 /// is removed. Returns `false`, and writes nothing, when it is already a
 /// tombstone. The caller MUST verify the key's scope first, as for [`delete`].
+///
+/// Limit of this version: the check and the write are two commands. Two
+/// deletes of one record at the same moment can both return `true`, and the
+/// record then names the later one. Nothing is lost: each has its ledger row.
 pub async fn tombstone(conn: &Connection, key: &str, who: &Provenance, now: i64) -> Result<bool> {
     let f = conn
         .execute("HMGET", vec![p(key), p("deleted_at")])

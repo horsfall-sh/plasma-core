@@ -17,6 +17,7 @@ use ontology::{
     PromoteArgs, RecallArgs, RememberArgs, ResolveArgs, RollbackArgs, SessionBriefArgs, StatsArgs,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use spin_sdk::http::{HeaderMap, HeaderName, HeaderValue, IntoResponse, Method, Request, StatusCode};
 use spin_sdk::http_service;
 
@@ -49,26 +50,33 @@ async fn handle(req: Request) -> impl IntoResponse {
     }
 
     // --- policy gateway, step 1: which credential the request carries ---
-    let legacy_token = spin_sdk::variables::get("bearer_token").await.unwrap_or_default();
-    let relay_token = match optional_setting("relay_token", spin_sdk::variables::get("relay_token").await) {
-        Ok(t) => t,
-        Err(e) => return resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", e),
+    let doors = match door_settings().await {
+        Ok(s) => s,
+        Err(e) => return settings_error(&e),
     };
-    let door = match door(auth.strip_prefix("Bearer ").unwrap_or(""), &relay_token, &legacy_token) {
+    let door = match door(auth.strip_prefix("Bearer ").unwrap_or(""), &doors.relay_token, &doors.legacy) {
         Ok(Some(d)) => d,
-        Ok(None) => return resp(StatusCode::UNAUTHORIZED, "text/plain", "unauthorized".into()),
-        Err(e) => return resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", e),
+        Ok(None) => {
+            count_call(CALLS_REFUSED).await;
+            return resp(StatusCode::UNAUTHORIZED, "text/plain", "unauthorized".into());
+        }
+        Err(e) => return settings_error(&e),
     };
 
     // --- policy gateway, step 2: the verified caller (the relay's door only) ---
-    let setting = match optional_setting("caller_headers", spin_sdk::variables::get("caller_headers").await) {
-        Ok(s) => s,
-        Err(e) => return resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", e),
-    };
-    let caller = match caller_from(door, &setting, &h_id, &h_entry, &h_squire) {
+    let caller = match caller_from(door, &doors.caller_headers, &h_id, &h_entry, &h_squire) {
         Ok(c) => c,
-        Err(e) => return resp(StatusCode::FORBIDDEN, "text/plain", e),
+        Err(refusal) => {
+            count_call(CALLS_REFUSED).await;
+            let body = json!({ "error": { "code": refusal.code, "message": refusal.message } });
+            return resp(StatusCode::FORBIDDEN, "application/json", body.to_string());
+        }
     };
+    count_call(match door {
+        Door::Relay => CALLS_RELAY,
+        Door::Legacy => CALLS_LEGACY,
+    })
+    .await;
 
     // --- read + parse JSON-RPC (streaming body must be collected) ---
     let body = match req.into_body().collect().await {
@@ -425,22 +433,145 @@ enum Door {
     Legacy,
 }
 
+/// What opens the legacy door.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LegacyKey {
+    /// Nothing does: neither setting is given, and the legacy door is shut.
+    None,
+    /// The shared token itself (`bearer_token`).
+    Plain(String),
+    /// The SHA-256 of the shared token (`bearer_token_sha256`). The server
+    /// then holds no value that opens its own legacy door.
+    Sha256([u8; 32]),
+}
+
+impl LegacyKey {
+    /// Read the two settings. At most one may be given, and the hash must be
+    /// 64 lower-case hex digits: anything else is a settings error.
+    fn from_settings(token: &str, token_sha256: &str) -> Result<LegacyKey, String> {
+        match (token.is_empty(), token_sha256.is_empty()) {
+            (true, true) => Ok(LegacyKey::None),
+            (false, true) => Ok(LegacyKey::Plain(token.to_string())),
+            (true, false) => hex32(token_sha256)
+                .map(LegacyKey::Sha256)
+                .ok_or_else(|| "bearer_token_sha256 must be 64 lower-case hex digits".to_string()),
+            (false, false) => Err("set bearer_token or bearer_token_sha256, not both".into()),
+        }
+    }
+
+    /// Whether `presented` opens the legacy door. An empty value opens nothing.
+    fn opened_by(&self, presented: &str) -> bool {
+        match self {
+            LegacyKey::None => false,
+            LegacyKey::Plain(token) => !presented.is_empty() && ct_eq(presented.as_bytes(), token.as_bytes()),
+            LegacyKey::Sha256(hash) => !presented.is_empty() && ct_eq(&Sha256::digest(presented.as_bytes()), hash),
+        }
+    }
+}
+
+/// 64 lower-case hex digits as 32 bytes, else `None`.
+fn hex32(v: &str) -> Option<[u8; 32]> {
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let v = v.as_bytes();
+    if v.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, pair) in v.chunks_exact(2).enumerate() {
+        out[i] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(out)
+}
+
 /// The door `presented` opens, or `None` when it opens neither. An empty token
 /// setting opens nothing: with `relay_token` empty no relay is accepted. The
-/// two tokens must differ, or a direct client could pass as the relay; that
-/// configuration is an error and refuses every request.
-fn door(presented: &str, relay_token: &str, legacy_token: &str) -> Result<Option<Door>, String> {
-    let opens = |token: &str| !token.is_empty() && ct_eq(presented.as_bytes(), token.as_bytes());
-    if !relay_token.is_empty() && ct_eq(relay_token.as_bytes(), legacy_token.as_bytes()) {
-        return Err("relay_token must differ from bearer_token".into());
+/// relay's token must not also open the legacy door, or a direct client could
+/// pass as the relay; that configuration is an error and refuses every request.
+fn door(presented: &str, relay_token: &str, legacy: &LegacyKey) -> Result<Option<Door>, String> {
+    if legacy.opened_by(relay_token) {
+        return Err("relay_token must differ from the legacy token".into());
     }
-    Ok(if opens(relay_token) {
+    Ok(if !relay_token.is_empty() && ct_eq(presented.as_bytes(), relay_token.as_bytes()) {
         Some(Door::Relay)
-    } else if opens(legacy_token) {
+    } else if legacy.opened_by(presented) {
         Some(Door::Legacy)
     } else {
         None
     })
+}
+
+/// The settings that decide which door a request comes through.
+struct DoorSettings {
+    relay_token: String,
+    legacy: LegacyKey,
+    caller_headers: String,
+}
+
+/// Read the door settings. Any of them unreadable, or the two legacy settings
+/// at odds, is an error: the request is then refused, never served on a guess.
+async fn door_settings() -> Result<DoorSettings, String> {
+    let read = |name: &'static str| async move { optional_setting(name, spin_sdk::variables::get(name).await) };
+    Ok(DoorSettings {
+        relay_token: read("relay_token").await?,
+        legacy: LegacyKey::from_settings(&read("bearer_token").await?, &read("bearer_token_sha256").await?)?,
+        caller_headers: read("caller_headers").await?,
+    })
+}
+
+/// The answer to a request the server's own settings stop it from serving.
+/// The client is told only that; the detail goes to the server's log, since it
+/// can name a setting and so is not for whoever happens to be asking.
+fn settings_error(detail: &str) -> (StatusCode, HeaderMap, String) {
+    eprintln!("memory settings error: {detail}");
+    resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", "server settings error".into())
+}
+
+/// The three classes a request to `/mcp` is counted under ([`count_call`]).
+const CALLS_LEGACY: &str = "legacy";
+const CALLS_RELAY: &str = "relay";
+const CALLS_REFUSED: &str = "refused";
+
+/// Count one request under its class: served through the legacy door, served
+/// through the relay's door, or refused at the door (401 or 403). Counts only,
+/// never who or what. A count that cannot be written is logged and the request
+/// goes on: the counters are evidence for an operator, not a gate.
+async fn count_call(class: &str) {
+    let counted = match redis_conn().await {
+        Ok(conn) => store::count_door_call(&conn, class).await.map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = counted {
+        eprintln!("memory door counter ({class}) not written: {e}");
+    }
+}
+
+/// Why a request was refused at the door with 403. `code` is stable and is
+/// what a client or a test compares; `message` is for a person.
+#[derive(Debug, PartialEq, Eq)]
+struct DoorRefusal {
+    code: &'static str,
+    message: String,
+}
+
+/// A header the relay's door needs is absent.
+const DOOR_HEADER_MISSING: &str = "header_missing";
+/// A header is not text, or not in its grammar.
+const DOOR_HEADER_MALFORMED: &str = "header_malformed";
+/// A header was sent more than once.
+const DOOR_HEADER_REPEATED: &str = "header_repeated";
+/// The identity header names one of the two names kept for unverified records.
+const DOOR_IDENTITY_RESERVED: &str = "identity_reserved";
+/// The legacy token on a server that serves the relay only.
+const DOOR_LEGACY_SHUT: &str = "legacy_door_shut";
+/// The `caller_headers` setting is neither `off` nor `required`.
+const DOOR_SETTING_INVALID: &str = "caller_headers_invalid";
+
+fn door_refusal(code: &'static str, message: impl Into<String>) -> DoorRefusal {
+    DoorRefusal { code, message: message.into() }
 }
 
 /// Why a call was refused. `code` is set on the refusals a relay acts on; it
@@ -539,27 +670,28 @@ fn caller_from(
     identity: &[Option<String>],
     ledger_entry: &[Option<String>],
     squire: &[Option<String>],
-) -> Result<Option<Caller>, String> {
+) -> Result<Option<Caller>, DoorRefusal> {
     let legacy_open = match setting {
         "" | "off" => true,
         "required" => false,
-        _ => return Err("caller_headers must be 'off' or 'required'".into()),
+        _ => return Err(door_refusal(DOOR_SETTING_INVALID, "caller_headers must be 'off' or 'required'")),
     };
     match door {
         Door::Relay => {}
         Door::Legacy if legacy_open => return Ok(None),
-        Door::Legacy => return Err("this server takes calls from the relay only".into()),
+        Door::Legacy => return Err(door_refusal(DOOR_LEGACY_SHUT, "this server takes calls from the relay only")),
     }
     let id = only_value(H_IDENTITY, identity)?;
     let entry = only_value(H_LEDGER_ENTRY, ledger_entry)?;
     if !is_id(id) {
-        return Err(format!("malformed header {H_IDENTITY}"));
+        return Err(door_refusal(DOOR_HEADER_MALFORMED, format!("malformed header {H_IDENTITY}")));
     }
     // The names stored for records with no verified author are nobody's identity.
     if id == store::UNATTRIBUTED || id == store::UNVERIFIED {
-        return Err(format!("header {H_IDENTITY} names a reserved identity"));
+        return Err(door_refusal(DOOR_IDENTITY_RESERVED, format!("header {H_IDENTITY} names a reserved identity")));
     }
-    let (ledger_id, request_hash) = split_ledger_entry(entry).ok_or_else(|| format!("malformed header {H_LEDGER_ENTRY}"))?;
+    let (ledger_id, request_hash) = split_ledger_entry(entry)
+        .ok_or_else(|| door_refusal(DOOR_HEADER_MALFORMED, format!("malformed header {H_LEDGER_ENTRY}")))?;
     // A call that named no squire carries no such header; an empty one is malformed.
     let squire = match squire {
         [] => "",
@@ -570,25 +702,30 @@ fn caller_from(
 
 /// The one value of header `name`. A header sent twice is refused: which of two
 /// values a proxy or this server would pick is not something to depend on.
-fn only_value<'a>(name: &str, values: &'a [Option<String>]) -> Result<&'a str, String> {
+fn only_value<'a>(name: &str, values: &'a [Option<String>]) -> Result<&'a str, DoorRefusal> {
     match values {
-        [] => Err(format!("missing header {name}")),
+        [] => Err(door_refusal(DOOR_HEADER_MISSING, format!("missing header {name}"))),
         [Some(v)] => Ok(v),
-        [None] => Err(format!("malformed header {name}")),
-        _ => Err(format!("repeated header {name}")),
+        [None] => Err(door_refusal(DOOR_HEADER_MALFORMED, format!("malformed header {name}"))),
+        _ => Err(door_refusal(DOOR_HEADER_REPEATED, format!("repeated header {name}"))),
     }
 }
 
-/// An identity or relay id: 1-63 bytes of `[a-z0-9._:-]`.
+/// An identity or relay id: `[a-z0-9][a-z0-9._-]{0,62}`. No `:` and no `/`:
+/// both separate the parts of a key or a ledger id that an id is written into.
 fn is_id(v: &str) -> bool {
-    !v.is_empty()
-        && v.len() <= 63
-        && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    v.len() <= 63
+        && v.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// Why a squire header was refused: sent more than once, or not a squire name.
-fn squire_refusal(values: &[Option<String>]) -> String {
-    format!("{} header {H_SQUIRE}", if values.len() > 1 { "repeated" } else { "malformed" })
+fn squire_refusal(values: &[Option<String>]) -> DoorRefusal {
+    if values.len() > 1 {
+        door_refusal(DOOR_HEADER_REPEATED, format!("repeated header {H_SQUIRE}"))
+    } else {
+        door_refusal(DOOR_HEADER_MALFORMED, format!("malformed header {H_SQUIRE}"))
+    }
 }
 
 /// A squire name: 1-24 bytes of `[a-z0-9-]`, not starting with `-`.
@@ -619,6 +756,21 @@ fn split_ledger_entry(v: &str) -> Option<(String, String)> {
 /// Whether `v` is the id of a ledger entry a write can have: `<relay id>/<index>`.
 fn is_ledger_id(v: &str) -> bool {
     v.split_once('/').is_some_and(|(relay, index)| is_id(relay) && is_index(index))
+}
+
+/// Record on `meta` where a write of new text comes from: the verified
+/// caller's stamp ([`provenance`]), or, through the legacy door, whether the
+/// record it lands on carries a verified `source` that must be kept.
+async fn set_origin(
+    meta: &mut store::WriteMeta,
+    conn: &spin_sdk::redis::Connection,
+    caller: Option<&Caller>,
+    own_key: &str,
+    priors: &[String],
+) -> Result<(), String> {
+    meta.caller = provenance(conn, caller, own_key, priors).await?;
+    meta.keep_source = caller.is_none() && store::has_ledger_entry(conn, own_key).await.map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// The provenance of a write of new text. `own_key` is the key the new record
@@ -654,16 +806,13 @@ async fn provenance(
 }
 
 /// The record a write tool changed: the key its reply carries as a value
-/// ([`tool_record`]), else `run:<run_id>` for a rollback of a whole run. Empty
-/// when the call changed no record (a delete of nothing, a second delete).
+/// ([`tool_record`]). Empty when the call changed no record (a delete of
+/// nothing, a second delete, a rollback that rolled nothing back).
 ///
-/// The reply's text is never read for this: it repeats arguments the caller
-/// chose, so a `key=` in it proves nothing.
-fn audit_key(args: &Value, reply: &Value) -> String {
-    if let Some(k) = record_key(reply) {
-        return k.to_string();
-    }
-    args.get("run_id").and_then(|r| r.as_str()).map(|r| format!("run:{r}")).unwrap_or_default()
+/// Neither the reply's text nor the call's arguments are read for this: both
+/// hold words the caller chose, so a `key=` or a `run_id` there proves nothing.
+fn audit_key(reply: &Value) -> String {
+    record_key(reply).unwrap_or_default().to_string()
 }
 
 /// The key a tool reply carries as a value, if it changed a record.
@@ -714,7 +863,7 @@ async fn tools_call(params: Value, caller: Option<&Caller>, door: Door) -> Resul
         squire: c.squire.clone(),
         ..Default::default()
     };
-    if !store::claim_ledger_entry(&conn, &c.ledger_id, &call, now_secs()).await.map_err(|e| e.to_string())? {
+    if !store::claim_ledger_entry(&conn, &c.ledger_id, &call).await.map_err(|e| e.to_string())? {
         return Err(Refusal {
             message: format!("ledger entry {} was already used; a ledger entry allows one call", c.ledger_id),
             code: Some(CODE_LEDGER_REUSED),
@@ -730,7 +879,7 @@ async fn tools_call(params: Value, caller: Option<&Caller>, door: Door) -> Resul
             .into());
         }
     };
-    let (key, ts) = (audit_key(&args, &reply), now_secs().to_string());
+    let (key, ts) = (audit_key(&reply), now_secs().to_string());
     store::close_ledger_entry(&conn, &c.ledger_id, "done", &key, now_secs())
         .await
         .map_err(|e| applied_unrecorded(format!("the write was applied, but its ledger entry could not be closed: {e}")))?;
@@ -779,7 +928,8 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 route: a.route.clone(),
                 rationale: a.rationale.clone().filter(|s| !s.trim().is_empty()),
                 root_cause: a.root_cause.clone().filter(|s| !s.trim().is_empty()),
-                caller: None, // set below, once the records this write replaces are known
+                caller: None, // set below (set_origin), once the records this write replaces are known
+                keep_source: false,
             };
             let scope = a.scope.as_str();
             let etype = a.entity_type.as_str();
@@ -806,7 +956,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 let priors = store::find_live_keyed(&conn, scope, ns, nr)
                     .await
                     .map_err(|e| e.to_string())?;
-                meta.caller = provenance(&conn, caller, &store::key_for(scope, etype, &a.text), &priors).await?;
+                set_origin(&mut meta, &conn, caller, &store::key_for(scope, etype, &a.text), &priors).await?;
                 // Step 3: Invariant carve-out — fail closed BEFORE any mutation.
                 // If any prior live record for the key is an **Invariant**, REFUSE
                 // the auto-stamp and quarantine the proposed fact instead.
@@ -855,7 +1005,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 ));
             }
 
-            meta.caller = provenance(&conn, caller, &store::key_for(scope, etype, &a.text), &[]).await?;
+            set_origin(&mut meta, &conn, caller, &store::key_for(scope, etype, &a.text), &[]).await?;
             let key = store::remember(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -993,6 +1143,18 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 // A second delete changed nothing, so its reply names no changed record.
                 return Ok(if done { tool_record(text, &a.key) } else { tool_text(text) });
             }
+            // The legacy door may not erase what a verified caller wrote: such a
+            // record becomes a tombstone too, deleted by nobody verified.
+            if store::has_ledger_entry(&conn, &a.key).await.map_err(|e| e.to_string())? {
+                let nobody = store::Provenance { updated_by: store::UNVERIFIED.to_string(), ..Default::default() };
+                let done = store::tombstone(&conn, &a.key, &nobody, now_secs()).await.map_err(|e| e.to_string())?;
+                let text = format!(
+                    "{} — scope={} key={} (kept as a tombstone: a verified caller wrote it; was: {snippet})",
+                    if done { "deleted" } else { "already deleted" },
+                    a.scope.as_str(), a.key
+                );
+                return Ok(if done { tool_record(text, &a.key) } else { tool_text(text) });
+            }
             store::delete(&conn, &a.key).await.map_err(|e| e.to_string())?;
             Ok(tool_record(
                 format!("deleted — scope={} type={} key={} text=\"{}\"", a.scope.as_str(), rec.entity_type, a.key, snippet),
@@ -1044,7 +1206,13 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             }
             lines.push(format!("  candidates: {}", res.join(" ")));
             lines.push(format!("  audit_events: {}", store::audit_len(&conn, scope).await));
-            Ok(tool_text(lines.join("\n")))
+            // Requests by the door they came through, for every scope together
+            // (`count_call`). The same three numbers travel as values.
+            let calls = store::door_calls(&conn, &[CALLS_LEGACY, CALLS_RELAY, CALLS_REFUSED]).await.map_err(|e| e.to_string())?;
+            lines.push(format!("  calls (all scopes): legacy={} relay={} refused={}", calls[0], calls[1], calls[2]));
+            let mut reply = tool_text(lines.join("\n"));
+            reply["structuredContent"] = json!({ "calls": { "legacy": calls[0], "relay": calls[1], "refused": calls[2] } });
+            Ok(reply)
         }
         "memory_episodes_since" => {
             let a: EpisodesSinceArgs =
@@ -1153,7 +1321,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let etype = a.entity_type.as_str();
             let exempt = a.entity_type.decay_exempt();
             let now = now_secs();
-            meta.caller = provenance(&conn, caller, &store::key_for(scope, etype, &a.text), &[]).await?;
+            set_origin(&mut meta, &conn, caller, &store::key_for(scope, etype, &a.text), &[]).await?;
             // ALWAYS the candidate lane (kind=candidate). Promotion is a separate,
             // gated, audited call (memory_promote, ADR 0020) — never implicit here.
             let key = store::remember_candidate(&conn, scope, etype, exempt, now, &a.text, "distiller", &meta, &vec)
@@ -1237,11 +1405,13 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 rep.rolled_back.len(), a.scope.as_str(), rep.rolled_back.join("|"),
                 rep.restored.len(), rep.restored.join("|"), if skipped.is_empty() { "none".into() } else { skipped }
             );
-            // A rollback of one record names it when it was rolled back; a
-            // rollback of a whole run has no one record (see `audit_key`).
-            Ok(match a.key.as_deref().filter(|k| rep.rolled_back.iter().any(|r| r == k)) {
-                Some(key) => tool_record(text, key),
-                None => tool_text(text),
+            // What changed: the one record, when it was rolled back; or the
+            // run, as `run:<run_id>`, when at least one of its records was. A
+            // rollback that changed nothing names nothing.
+            Ok(match (a.key.as_deref(), a.run_id.as_deref()) {
+                (Some(key), _) if rep.rolled_back.iter().any(|r| r == key) => tool_record(text, key),
+                (None, Some(run)) if !rep.rolled_back.is_empty() => tool_record(text, &format!("run:{run}")),
+                _ => tool_text(text),
             })
         }
         "memory_by_ledger" => {
@@ -1280,11 +1450,13 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
         "artifact_index_put" => {
             let mut a: knowledge::ArtifactPutArgs =
                 serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.agent = put_agent(&a.agent, caller)?;
             a.normalize();
             a.validate()?;
             let conn = redis_conn().await?;
             knowledge::ensure_art_index(&conn).await;
-            let r = knowledge::put(&conn, &a, now_secs()).await?;
+            let who = caller.map(Caller::stamp);
+            let r = knowledge::put(&conn, &a, who.as_ref(), now_secs()).await?;
             knowledge::log_use(&conn, &a.agent, "index_put", r, now_secs()).await;
             let (key, text) = (a.key(), format!("artifact {r} key={} path={}", a.key(), a.path));
             Ok(if r == "unchanged" { tool_text(text) } else { tool_record(text, &key) })
@@ -1329,8 +1501,19 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let q = knowledge::art_query(scope, None, Some(&a.agent), &[], None, false, &terms);
             let arts = knowledge::search(&conn, &q, terms.is_empty(), 6).await.unwrap_or_default();
             let art_lines: Vec<String> = arts.iter().map(knowledge::render_artifact).collect();
-            let bus = bus_pack(&a.agent).await;
-            let what = if bus.is_ok() { "pack" } else { "pack_bus_down" };
+            let bus = if serves_bus_lane(caller, &a.agent) {
+                match bus_pack(&a.agent).await {
+                    Ok(lines) => knowledge::BusLane::Lines(lines),
+                    Err(why) => knowledge::BusLane::Down(why),
+                }
+            } else {
+                knowledge::BusLane::Withheld
+            };
+            let what = match &bus {
+                knowledge::BusLane::Lines(_) => "pack",
+                knowledge::BusLane::Down(_) => "pack_bus_down",
+                knowledge::BusLane::Withheld => "pack_bus_withheld",
+            };
             knowledge::log_use(&conn, &a.agent, what, "", now_secs()).await;
             Ok(tool_text(knowledge::assemble_pack(&a.agent, &a.task, a.budget(), &mem, &note, &art_lines, bus)))
         }
@@ -1338,7 +1521,37 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
     }
 }
 
+/// The agent an `artifact_index_put` writes its row under. A verified caller
+/// indexes under its own name and no other: an empty `claimed` becomes the
+/// caller, any other name is refused. The row's key holds this name, so the
+/// ledger row of the call names a key the relay vouches for.
+///
+/// Without a verified caller (the legacy door) the claim stands as it always
+/// did, and the row is marked [`store::UNVERIFIED`]. Limit of this version:
+/// there is no indexer identity that may write for others, so a row for
+/// `shared` can only come through the legacy door.
+fn put_agent(claimed: &str, caller: Option<&Caller>) -> Result<String, String> {
+    match caller {
+        Some(c) if claimed.is_empty() || claimed == c.id => Ok(c.id.clone()),
+        Some(c) => Err(format!("agent must be the verified caller ({}): a caller indexes only under its own name", c.id)),
+        None => Ok(claimed.to_string()),
+    }
+}
+
+/// Whether `context_pack` may show `agent`'s open bus items: only to a caller
+/// the relay verified as that agent. The legacy door verifies nobody, so it
+/// never shows them.
+fn serves_bus_lane(caller: Option<&Caller>, agent: &str) -> bool {
+    caller.is_some_and(|c| c.id == agent)
+}
+
 /// The most ledger entries one `memory_by_ledger` window returns.
+///
+/// Limit of this version: a window has no cursor. When a reply says `more`,
+/// the next window starts at the last entry's `claimed_at`, which is in whole
+/// seconds, so it repeats that second's entries; more than this many entries
+/// claimed in one second cannot all be read through a window (each is still
+/// found by its ledger id).
 const LEDGER_WINDOW_LIMIT: usize = 200;
 
 /// What `memory_by_ledger` says about one ledger entry, or `None` when no call
@@ -1931,26 +2144,90 @@ mod tests {
 
     /// `caller_from` at the relay's door, for a request that carries each
     /// header at most once and no squire. The setting does not matter there.
-    fn caller(setting: &str, id: Option<&str>, entry: Option<&str>) -> Result<Option<Caller>, String> {
+    fn caller(setting: &str, id: Option<&str>, entry: Option<&str>) -> Result<Option<Caller>, DoorRefusal> {
         caller_from(Door::Relay, setting, &one(id), &one(entry), &[])
+    }
+
+    /// The legacy key for a token given as itself, and as its SHA-256 only.
+    fn legacy_keys(token: &str) -> [LegacyKey; 2] {
+        let hex: String = Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        [LegacyKey::from_settings(token, "").unwrap(), LegacyKey::from_settings("", &hex).unwrap()]
     }
 
     #[test]
     fn a_token_opens_one_door_or_none() {
-        assert_eq!(door("relay-t", "relay-t", "legacy-t"), Ok(Some(Door::Relay)));
-        assert_eq!(door("legacy-t", "relay-t", "legacy-t"), Ok(Some(Door::Legacy)));
-        for presented in ["", "nope", "relay-t ", "legacy-"] {
-            assert_eq!(door(presented, "relay-t", "legacy-t"), Ok(None), "{presented:?}");
+        // The legacy token behaves the same given as itself or as its hash.
+        for legacy in legacy_keys("legacy-t") {
+            assert_eq!(door("relay-t", "relay-t", &legacy), Ok(Some(Door::Relay)));
+            assert_eq!(door("legacy-t", "relay-t", &legacy), Ok(Some(Door::Legacy)));
+            for presented in ["", "nope", "relay-t ", "legacy-"] {
+                assert_eq!(door(presented, "relay-t", &legacy), Ok(None), "{presented:?}");
+            }
+            // An empty setting opens nothing, least of all for an empty token.
+            assert_eq!(door("", "", &legacy), Ok(None));
+            assert_eq!(door("legacy-t", "", &legacy), Ok(Some(Door::Legacy)));
         }
-        // An empty setting opens nothing, least of all for an empty token.
-        assert_eq!(door("", "", "legacy-t"), Ok(None));
-        assert_eq!(door("", "relay-t", ""), Ok(None));
-        assert_eq!(door("", "", ""), Ok(None));
-        assert_eq!(door("legacy-t", "", "legacy-t"), Ok(Some(Door::Legacy)));
-        assert_eq!(door("relay-t", "relay-t", ""), Ok(Some(Door::Relay)));
+        assert_eq!(door("", "relay-t", &LegacyKey::None), Ok(None));
+        assert_eq!(door("", "", &LegacyKey::None), Ok(None));
+        assert_eq!(door("legacy-t", "", &LegacyKey::None), Ok(None));
+        assert_eq!(door("relay-t", "relay-t", &LegacyKey::None), Ok(Some(Door::Relay)));
         // One token for both doors would let a direct client pass as the relay.
-        assert!(door("same", "same", "same").is_err());
-        assert!(door("nope", "same", "same").is_err());
+        for legacy in legacy_keys("same") {
+            assert!(door("same", "same", &legacy).is_err());
+            assert!(door("nope", "same", &legacy).is_err());
+        }
+    }
+
+    #[test]
+    fn the_legacy_key_is_the_token_or_its_hash_never_both() {
+        let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"; // SHA-256 of "test"
+        assert_eq!(LegacyKey::from_settings("", ""), Ok(LegacyKey::None));
+        assert_eq!(LegacyKey::from_settings("t", ""), Ok(LegacyKey::Plain("t".into())));
+        let hashed = LegacyKey::from_settings("", hash).unwrap();
+        assert!(hashed.opened_by("test"));
+        // The hash itself is not a token: holding the setting opens nothing.
+        assert!(!hashed.opened_by(hash));
+        assert!(!hashed.opened_by(""));
+        assert!(LegacyKey::from_settings("test", hash).is_err());
+        let (upper, short, long) = (hash.to_uppercase(), &hash[..63], format!("{hash}0"));
+        for bad in [upper.as_str(), short, long.as_str(), "sha256:9f86", " "] {
+            assert!(LegacyKey::from_settings("", bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_id_starts_with_a_letter_or_digit_and_has_no_separator() {
+        let longest = "a".repeat(63);
+        for v in ["a", "red-keep", "bus-1", "0a", "a.b_c-d", longest.as_str()] {
+            assert!(is_id(v), "{v}");
+        }
+        let too_long = "a".repeat(64);
+        for v in ["", "-a", ".a", "_a", "a:b", "a/b", "A", "a b", "a\u{e9}", too_long.as_str()] {
+            assert!(!is_id(v), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn a_caller_indexes_only_under_its_own_name() {
+        let alice = caller("off", Some("alice"), Some(&format!("bus-1/42/{HASH}"))).unwrap().unwrap();
+        assert_eq!(put_agent("alice", Some(&alice)), Ok("alice".to_string()));
+        // No name given: the verified one.
+        assert_eq!(put_agent("", Some(&alice)), Ok("alice".to_string()));
+        for other in ["bob", "shared", "Alice", "alice "] {
+            assert!(put_agent(other, Some(&alice)).unwrap_err().contains("alice"), "{other:?}");
+        }
+        // The legacy door verifies nobody, so the claim stands as before.
+        assert_eq!(put_agent("bob", None), Ok("bob".to_string()));
+        assert_eq!(put_agent("", None), Ok(String::new()));
+    }
+
+    #[test]
+    fn open_bus_items_go_only_to_the_verified_agent() {
+        let alice = caller("off", Some("alice"), Some(&format!("bus-1/-/{HASH}"))).unwrap().unwrap();
+        assert!(serves_bus_lane(Some(&alice), "alice"));
+        assert!(!serves_bus_lane(Some(&alice), "bob"));
+        assert!(!serves_bus_lane(Some(&alice), ""));
+        assert!(!serves_bus_lane(None, "alice"));
     }
 
     #[test]
@@ -1963,12 +2240,13 @@ mod tests {
             assert_eq!(legacy(setting, None, None), Ok(None));
         }
         // Required: the legacy door is shut, with or without headers.
-        assert!(legacy("required", Some("mallory"), Some(&entry)).unwrap_err().contains("relay only"));
-        assert!(legacy("required", None, None).unwrap_err().contains("relay only"));
+        assert_eq!(legacy("required", Some("mallory"), Some(&entry)).unwrap_err().code, DOOR_LEGACY_SHUT);
+        assert_eq!(legacy("required", None, None).unwrap_err().code, DOOR_LEGACY_SHUT);
         // A typo never opens a door, and the refusal does not repeat it.
         for door in [Door::Legacy, Door::Relay] {
             let refusal = caller_from(door, "on-SECRET", &one(Some("a")), &one(Some(&entry)), &[]).unwrap_err();
-            assert!(!refusal.contains("SECRET"), "{refusal}");
+            assert_eq!(refusal.code, DOOR_SETTING_INVALID);
+            assert!(!refusal.message.contains("SECRET"), "{}", refusal.message);
         }
     }
 
@@ -1977,8 +2255,8 @@ mod tests {
         let entry = format!("bus-1/42/{HASH}");
         for setting in ["", "off", "required"] {
             assert_eq!(caller(setting, Some("alice"), Some(&entry)).unwrap().unwrap().id, "alice");
-            assert!(caller(setting, None, Some(&entry)).is_err());
-            assert!(caller(setting, Some("alice"), None).is_err());
+            assert_eq!(caller(setting, None, Some(&entry)).unwrap_err().code, DOOR_HEADER_MISSING);
+            assert_eq!(caller(setting, Some("alice"), None).unwrap_err().code, DOOR_HEADER_MISSING);
         }
     }
 
@@ -1991,10 +2269,10 @@ mod tests {
         assert_eq!(with(&one(Some("scribe-2"))).unwrap().unwrap().stamp().squire, "scribe-2");
         let long = "a".repeat(25);
         for bad in ["", "-a", "Scribe", "a b", "a_b", long.as_str()] {
-            assert_eq!(with(&one(Some(bad))).unwrap_err(), format!("malformed header {H_SQUIRE}"), "{bad:?}");
+            assert_eq!(with(&one(Some(bad))).unwrap_err(), door_refusal(DOOR_HEADER_MALFORMED, format!("malformed header {H_SQUIRE}")), "{bad:?}");
         }
-        assert_eq!(with(&[Some("a".into()), Some("b".into())]).unwrap_err(), format!("repeated header {H_SQUIRE}"));
-        assert_eq!(with(&[None]).unwrap_err(), format!("malformed header {H_SQUIRE}"));
+        assert_eq!(with(&[Some("a".into()), Some("b".into())]).unwrap_err().code, DOOR_HEADER_REPEATED);
+        assert_eq!(with(&[None]).unwrap_err().code, DOOR_HEADER_MALFORMED);
     }
 
     #[test]
@@ -2045,15 +2323,18 @@ mod tests {
         assert_eq!((ok.id.as_str(), ok.ledger_id.as_str(), ok.request_hash.as_str()), ("red-keep", "bus-1/42", HASH));
         assert!(ok.has_ledger_entry());
         let bad = |id, entry| caller("required", id, entry).unwrap_err();
-        assert!(bad(None, Some(entry.as_str())).contains(H_IDENTITY));
-        assert!(bad(Some("a"), None).contains(H_LEDGER_ENTRY));
+        assert_eq!(bad(None, Some(entry.as_str())), door_refusal(DOOR_HEADER_MISSING, format!("missing header {H_IDENTITY}")));
+        assert_eq!(bad(Some("a"), None), door_refusal(DOOR_HEADER_MISSING, format!("missing header {H_LEDGER_ENTRY}")));
         let long_id = "a".repeat(64);
-        for id in ["", "Red Keep", "a\nb", "a/b", long_id.as_str()] {
-            assert_eq!(bad(Some(id), Some(entry.as_str())), format!("malformed header {H_IDENTITY}"), "{id:?}");
+        for id in ["", "Red Keep", "a\nb", "a/b", "a:b", "-a", long_id.as_str()] {
+            assert_eq!(bad(Some(id), Some(entry.as_str())), door_refusal(DOOR_HEADER_MALFORMED, format!("malformed header {H_IDENTITY}")), "{id:?}");
+        }
+        for entry in ["bus-1/42", "bus-1/42/short", "bus:1/42/x", ""] {
+            assert_eq!(bad(Some("a"), Some(entry)).code, DOOR_HEADER_MALFORMED, "{entry:?}");
         }
         // The names kept for records with no verified author are nobody's identity.
-        assert!(bad(Some(store::UNATTRIBUTED), Some(entry.as_str())).contains("reserved"));
-        assert!(bad(Some(store::UNVERIFIED), Some(entry.as_str())).contains("reserved"));
+        assert_eq!(bad(Some(store::UNATTRIBUTED), Some(entry.as_str())).code, DOOR_IDENTITY_RESERVED);
+        assert_eq!(bad(Some(store::UNVERIFIED), Some(entry.as_str())).code, DOOR_IDENTITY_RESERVED);
     }
 
     #[test]
@@ -2061,14 +2342,15 @@ mod tests {
         let text = |v: &str| Some(v.to_string());
         let entry = [text(&format!("bus-1/42/{HASH}"))];
         let refused = |ids: &[Option<String>]| caller_from(Door::Relay, "required", ids, &entry, &[]).unwrap_err();
-        assert_eq!(refused(&[text("alice"), text("mallory")]), format!("repeated header {H_IDENTITY}"));
-        assert_eq!(refused(&[text("alice"), text("alice")]), format!("repeated header {H_IDENTITY}"));
-        assert_eq!(refused(&[None]), format!("malformed header {H_IDENTITY}"));
-        assert_eq!(refused(&[text("alice"), None]), format!("repeated header {H_IDENTITY}"));
+        let repeated = door_refusal(DOOR_HEADER_REPEATED, format!("repeated header {H_IDENTITY}"));
+        assert_eq!(refused(&[text("alice"), text("mallory")]), repeated);
+        assert_eq!(refused(&[text("alice"), text("alice")]), repeated);
+        assert_eq!(refused(&[None]), door_refusal(DOOR_HEADER_MALFORMED, format!("malformed header {H_IDENTITY}")));
+        assert_eq!(refused(&[text("alice"), None]), repeated);
         let twice = [entry[0].clone(), entry[0].clone()];
         assert_eq!(
             caller_from(Door::Relay, "required", &[text("alice")], &twice, &[]).unwrap_err(),
-            format!("repeated header {H_LEDGER_ENTRY}")
+            door_refusal(DOOR_HEADER_REPEATED, format!("repeated header {H_LEDGER_ENTRY}"))
         );
         // The legacy door: still ignored, however many there are.
         assert_eq!(caller_from(Door::Legacy, "off", &[text("alice"), None], &twice, &[]), Ok(None));
@@ -2136,24 +2418,22 @@ mod tests {
     }
 
     #[test]
-    fn audit_key_reads_the_reply_value_and_never_its_text() {
+    fn audit_key_reads_the_reply_value_and_nothing_else() {
         let reply = tool_record("stored — scope=site type=gotcha key=mem:site:ab12 decay_exempt=false".into(), "mem:site:ab12");
-        assert_eq!(audit_key(&json!({}), &reply), "mem:site:ab12");
-        // The reply's value wins over a `key` argument: the argument is what was asked.
-        assert_eq!(audit_key(&json!({"key": "mem:site:ff"}), &reply), "mem:site:ab12");
+        assert_eq!(audit_key(&reply), "mem:site:ab12");
         // goldcloaks R1: an episode whose session id carries a `key=` word. The
         // text names the forged key first; the row gets the real one.
         let forged = tool_record(
             "episode stored — scope=site session=s key=mem:site:forged key=mem:site:ep:00aa".into(),
             "mem:site:ep:00aa",
         );
-        assert_eq!(audit_key(&json!({"session_id": "s key=mem:site:forged"}), &forged), "mem:site:ep:00aa");
-        // A reply with no value names no record, whatever its text or the arguments say.
-        let nothing = tool_text("no memory found for key=mem:site:ff in scope=site".into());
-        assert_eq!(audit_key(&json!({"key": "mem:site:ff"}), &nothing), "");
-        let rolled_back = tool_text("rolled back 2 promotion(s)".into());
-        assert_eq!(audit_key(&json!({"run_id": "r7"}), &rolled_back), "run:r7");
-        assert_eq!(audit_key(&json!({}), &rolled_back), "");
+        assert_eq!(audit_key(&forged), "mem:site:ep:00aa");
+        // A reply with no value names no record, whatever its text says.
+        assert_eq!(audit_key(&tool_text("no memory found for key=mem:site:ff in scope=site".into())), "");
+        // A rollback of a run that rolled nothing back names nothing; one that
+        // did names the run, as a value the tool set.
+        assert_eq!(audit_key(&tool_text("rolled back 0 promotion(s) in scope=site: ".into())), "");
+        assert_eq!(audit_key(&tool_record("rolled back 2 promotion(s)".into(), "run:r7")), "run:r7");
     }
 
     #[test]
@@ -2166,7 +2446,7 @@ mod tests {
         for good in ["", "s1", "3f2c9e1a-7b6d-4c0e-9a51-0d2e8b7c6f10", "session:red-keep/2026-11-13", &"a".repeat(200)] {
             assert!(episode(good).is_ok(), "{good:?}");
         }
-        for bad in ["s key=mem:site:forged", "a=b", "a b", "a\tb", "a\nb", "a\u{0}b", "a\u{a0}b", &"a".repeat(201)] {
+        for bad in ["s key=mem:site:forged", "a=b", "a b", "a\tb", "a\nb", "a\u{0}b", "a\u{a0}b", "a,b", "a|b", "caf\u{e9}", "\u{430}dmin", &"a".repeat(201)] {
             assert!(episode(bad).is_err(), "{bad:?}");
         }
     }
