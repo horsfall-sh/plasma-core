@@ -87,5 +87,7 @@ curl -s -o /dev/null -X POST $U -H 'Authorization: Bearer nope' -d '{}'; curl -s
 ok "one legacy call counts once" "^$((l0+1))$" "$(n legacy)"; ok "one relay call counts once" "^$((y0+1))$" "$(n relay)"; ok "a 401 and a 403 count as refused" "^$((x0+2))$" "$(n refused)"
 r=$(relay alice - memory_stats '{"scope":"site"}'); ok "memory_stats shows the three counts" "calls \(all scopes\): legacy=$((l0+1)) relay=$((y0+2)) refused=$((x0+2))" "$r"
 ok "and gives them as values" "^$((l0+1)) $((y0+2)) $((x0+2))$" "$(jq -r '.result.structuredContent.calls | "\(.legacy) \(.relay) \(.refused)"' "$LAST")"
-ok "the counters hold three numbers and nothing else" "^3$" "$($RC HLEN memdoor:calls)"
+ok "the counters hold three numbers and their three start times, nothing else (F-066)" "^legacy legacy_since refused refused_since relay relay_since$" "$($RC HKEYS memdoor:calls | sort | tr '\n' ' ' | sed 's/ $//')"
+ok "each start time is unix seconds" "^[0-9]+ [0-9]+ [0-9]+$" "$($RC HMGET memdoor:calls legacy_since relay_since refused_since | tr '\n' ' ' | sed 's/ $//')"
+ok "memory_stats shows when each count began" "calls counted since \(unix seconds\): legacy=[0-9]+ relay=[0-9]+ refused=[0-9]+" "$r"
 echo "e2e-doors: $([[ $fail == 0 ]] && echo ALL PASS || echo FAILURES)"; exit $fail
