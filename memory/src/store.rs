@@ -2072,6 +2072,24 @@ pub struct LedgerEntry {
 /// Limits of this version. The index is never trimmed, like the rows. A call
 /// that names no scope the server knows is claimed but not indexed, so it is
 /// found by its ledger id and by no window.
+///
+/// How fast the two grow (F-024). These sizes are worked out, not measured;
+/// shadow measures them with `MEMORY USAGE`.
+/// - Rows per day = writes through the relay's door per day. Only a write
+///   claims a ledger entry (a read carries none), and the legacy door claims
+///   none. The bus lets each caller make at most 60 writes a minute to a
+///   service, so one caller can add at most 86,400 rows a day.
+/// - Bytes per row, in Redis's memory: about 340 for a closed row (nine fields
+///   in one small hash: about 240 bytes of fields, the 64-digit request hash
+///   the largest, plus about 100 for the key and Redis's own bookkeeping);
+///   about 110 more for its entry in the scope's index (a sorted set of more
+///   than 128 members). About 450 bytes a write in all, so 1,000 writes a day
+///   is about 0.45 MB a day, or 165 MB a year, and one caller at the bus's
+///   limit is about 39 MB a day.
+/// - These keys sit in the same Redis as the memory records. Under an
+///   eviction policy that can evict any key, their growth could push out
+///   records; under `noeviction` it ends in refused writes. Sauron confirms
+///   which one the live Redis runs before live.
 pub fn ledger_index(scope: &str) -> String {
     format!("memledger-idx:{scope}")
 }
