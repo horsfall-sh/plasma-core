@@ -1182,11 +1182,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             // A verified caller's delete is a tombstone: nothing is removed.
             if let Some(who) = caller.map(Caller::stamp) {
                 let done = store::tombstone(&conn, &a.key, &who, now_secs()).await.map_err(|e| e.to_string())?;
-                let text = format!(
-                    "{} — scope={} key={} by={} (kept as a tombstone; was: {snippet})",
-                    if done { "deleted" } else { "already deleted" },
-                    a.scope.as_str(), a.key, who.updated_by
-                );
+                let text = tombstone_reply(done, a.scope.as_str(), &a.key, &format!("by={} ", who.updated_by), "kept as a tombstone", &snippet);
                 // A second delete changed nothing, so its reply names no changed record.
                 return Ok(if done { tool_record(text, &a.key) } else { tool_text(text) });
             }
@@ -1196,11 +1192,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             if store::has_ledger_entry(&conn, &a.key).await.map_err(|e| e.to_string())? {
                 let nobody = store::Provenance { updated_by: store::UNVERIFIED.to_string(), ..Default::default() };
                 let done = store::tombstone(&conn, &a.key, &nobody, now_secs()).await.map_err(|e| e.to_string())?;
-                let text = format!(
-                    "{} — scope={} key={} (kept as a tombstone: a verified caller wrote or deleted it; was: {snippet})",
-                    if done { "deleted" } else { "already deleted" },
-                    a.scope.as_str(), a.key
-                );
+                let text = tombstone_reply(done, a.scope.as_str(), &a.key, "", "kept as a tombstone: a verified caller wrote or deleted it", &snippet);
                 return Ok(if done { tool_record(text, &a.key) } else { tool_text(text) });
             }
             store::delete(&conn, &a.key).await.map_err(|e| e.to_string())?;
@@ -1572,6 +1564,18 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             Ok(tool_text(knowledge::assemble_pack(&a.agent, &a.task, a.budget(), &mem, &note, &art_lines, bus)))
         }
         _ => Err(format!("unknown tool: {name}")),
+    }
+}
+
+/// The answer to a `memory_delete` that made, or found, a tombstone. `who` is
+/// `"by=<id> "` or empty. F-065: only the delete that made the tombstone shows
+/// the start of the text it hid; a later one says "already deleted" and shows
+/// none, so a tombstone's text is never served again.
+fn tombstone_reply(done: bool, scope: &str, key: &str, who: &str, how: &str, snippet: &str) -> String {
+    if done {
+        format!("deleted — scope={scope} key={key} {who}({how}; was: {snippet})")
+    } else {
+        format!("already deleted — scope={scope} key={key} {who}({how})")
     }
 }
 
@@ -2334,6 +2338,14 @@ mod tests {
         for v in ["", "-a", ".a", "_a", "a:b", "a/b", "A", "a b", "a\u{e9}", too_long.as_str()] {
             assert!(!is_id(v), "{v:?}");
         }
+    }
+
+    #[test]
+    fn a_second_delete_shows_none_of_the_text() {
+        let first = tombstone_reply(true, "site", "mem:site:x", "by=alice ", "kept as a tombstone", "secret start");
+        assert_eq!(first, "deleted — scope=site key=mem:site:x by=alice (kept as a tombstone; was: secret start)");
+        let again = tombstone_reply(false, "site", "mem:site:x", "", "kept as a tombstone", "secret start");
+        assert_eq!(again, "already deleted — scope=site key=mem:site:x (kept as a tombstone)");
     }
 
     #[test]

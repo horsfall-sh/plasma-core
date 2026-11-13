@@ -48,7 +48,7 @@ r=$(as bob 6 $H2 memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "delet
 ok "record still exists" "^1$" "$($RC EXISTS $K)"; ok "text kept" "aof" "$($RC HGET $K text)"
 ok "not live" "^0$" "$($RC HGET $K active)"; ok "deleted_by" "^bob$" "$($RC HGET $K deleted_by)"; ok "deleted_ledger_id" "^bus-e2e/6$" "$($RC HGET $K deleted_ledger_id)"
 r=$(as alice - $H1 memory_recall '{"scope":"site","query":"redis readiness aof"}'); no "recall hides a tombstone" "loading aof" "$r"
-r=$(as alice 8 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "second delete is a no-op" "^already deleted" "$r"; ok "first deleter kept" "^bob$" "$($RC HGET $K deleted_by)"
+r=$(as alice 8 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "second delete is a no-op" "^already deleted" "$r"; no "second delete shows none of the text (F-065)" "was:" "$r"; ok "first deleter kept" "^bob$" "$($RC HGET $K deleted_by)"
 r=$(as alice 9 $H1 memory_delete '{"scope":"site","key":"mem:project-b:0000000000000000"}'); ok "cross-scope delete refused" "not in scope" "$r"
 # writing a deleted fact again brings it back clean
 as alice 10 $H1 memory_remember "$G" >/dev/null
