@@ -1807,6 +1807,20 @@ mod tests {
         }
     }
 
+    /// F-150: the two checks a legacy delete makes, on the fields a verified
+    /// delete leaves behind. Together they mean it writes nothing.
+    #[test]
+    fn a_legacy_delete_leaves_a_verified_tombstones_delete_mark_alone() {
+        let stone = flat(&tombstone_args("mem:site:x", &who(), 500));
+        let left = |name: &str| field(&stone, name).unwrap_or_default();
+        // The record is not erased: its delete has a ledger entry, also when its
+        // write had none (a record the legacy door wrote).
+        assert!(has_verified_mark("", &left("deleted_ledger_id")));
+        // And `tombstone` returns before its write, so `deleted_by` and
+        // `deleted_ledger_id` stay the verified caller's.
+        assert!(is_hidden_tombstone(&left("deleted_at"), &left("active")));
+    }
+
     #[test]
     fn stable_hash_matches_default_hasher_today() {
         // Equality with the hasher every existing key was minted with ⇒ the
