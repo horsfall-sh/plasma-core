@@ -598,7 +598,12 @@ const CODE_LEDGER_REUSED: &str = "ledger_reused";
 const CODE_EFFECT_APPLIED: &str = "effect_applied";
 
 /// The tools that change stored state. Each gets one audit entry per call.
+/// `knowledge_route` and `context_pack` are here because each call adds to the
+/// use counter of the agent (`kr:counts`, `kr:log`); the relay's signed tool
+/// table classes them as writes for that reason (F-165).
 const WRITE_TOOLS: &[&str] = &[
+    "knowledge_route",
+    "context_pack",
     "memory_remember",
     "memory_ingest_episode",
     "memory_delete",
@@ -844,9 +849,21 @@ fn record_key(reply: &Value) -> Option<&str> {
 fn call_scope(name: &str, args: &Value) -> &'static str {
     match args.get("scope") {
         Some(s) => serde_json::from_value::<ontology::Scope>(s.clone()).map(|s| s.as_str()).unwrap_or(""),
-        None if name == "artifact_index_put" => knowledge::default_scope().as_str(),
+        None if DEFAULT_SCOPE_TOOLS.contains(&name) => knowledge::default_scope().as_str(),
         None => "",
     }
+}
+
+/// The tools whose arguments fall back to `knowledge::default_scope` when no
+/// scope is given, so the audit entry names the scope the tool actually used.
+const DEFAULT_SCOPE_TOOLS: &[&str] = &["artifact_index_put", "knowledge_route", "context_pack"];
+
+/// The agent a use of `knowledge_route` or `context_pack` is counted under: a
+/// verified caller is counted as itself, whatever agent the arguments name
+/// (F-165), so the count cannot be moved onto another agent. Without a verified
+/// caller (the legacy door) the claimed name stands, as it always did.
+fn counted_as(claimed: &str, caller: Option<&Caller>) -> String {
+    caller.map_or_else(|| claimed.to_string(), |c| c.id.clone())
 }
 
 /// Run one tool. A write by a verified caller is bracketed by its ledger row:
@@ -1502,7 +1519,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let a: knowledge::RouteArgs =
                 serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
             a.validate()?;
-            let agent = a.agent.clone().unwrap_or_else(|| "unknown".into());
+            let agent = counted_as(a.agent.as_deref().unwrap_or("unknown"), caller);
             let terms = sanitize_terms(&a.query);
             let (rules, txt) = knowledge::render_route(a.scope.as_str(), a.agent.as_deref().unwrap_or("<you>"), &a.query, &terms);
             // Logging never blocks routing: with Redis down the route still returns.
@@ -1536,7 +1553,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 knowledge::BusLane::Down(_) => "pack_bus_down",
                 knowledge::BusLane::Withheld => "pack_bus_withheld",
             };
-            knowledge::log_use(&conn, &a.agent, what, "", now_secs()).await;
+            knowledge::log_use(&conn, &counted_as(&a.agent, caller), what, "", now_secs()).await;
             Ok(tool_text(knowledge::assemble_pack(&a.agent, &a.task, a.budget(), &mem, &note, &art_lines, bus)))
         }
         _ => Err(format!("unknown tool: {name}")),
@@ -2382,6 +2399,9 @@ mod tests {
         // The one write tool whose scope has a default.
         assert_eq!(call_scope("artifact_index_put", &json!({})), "site");
         assert_eq!(call_scope("artifact_index_put", &json!({"scope": "team"})), "team");
+        // F-165: the two knowledge tools are writes now, and default like the index.
+        assert_eq!(call_scope("knowledge_route", &json!({"query": "q"})), "site");
+        assert_eq!(call_scope("context_pack", &json!({"agent": "a", "task": "t", "scope": "team"})), "team");
     }
 
     #[test]
@@ -2559,10 +2579,38 @@ mod tests {
         assert_eq!(
             reads,
             [
-                "artifact_search", "context_pack", "knowledge_route", "memory_by_ledger", "memory_candidates",
-                "memory_episodes_since", "memory_nn", "memory_recall", "memory_session_brief", "memory_stats",
+                "artifact_search", "memory_by_ledger", "memory_candidates", "memory_episodes_since", "memory_nn",
+                "memory_recall", "memory_session_brief", "memory_stats",
             ]
         );
+        // F-165, the other direction: the tools the relay's signed table
+        // classes above `read` (write, destroy or admin), copied from that
+        // table. A tool added to either side without the other fails here.
+        let mut writes: Vec<&str> = WRITE_TOOLS.to_vec();
+        writes.sort_unstable();
+        assert_eq!(
+            writes,
+            [
+                "artifact_index_put", "context_pack", "knowledge_route", "memory_delete", "memory_distill_candidate",
+                "memory_ingest_episode", "memory_promote", "memory_remember", "memory_resolve_candidate",
+                "memory_rollback_promotion",
+            ]
+        );
+    }
+
+    /// F-165: a verified caller's use is counted under its own name, never the
+    /// agent its arguments claim; the legacy door keeps the claim.
+    #[test]
+    fn a_use_is_counted_under_the_verified_caller() {
+        let c = Caller {
+            id: "red-keep".into(),
+            ledger_id: "l1".into(),
+            request_hash: "h".into(),
+            squire: String::new(),
+        };
+        assert_eq!(counted_as("ravens", Some(&c)), "red-keep");
+        assert_eq!(counted_as("", Some(&c)), "red-keep");
+        assert_eq!(counted_as("ravens", None), "ravens");
     }
 
     #[test]
