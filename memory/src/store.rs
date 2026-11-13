@@ -2127,7 +2127,10 @@ pub fn door_since_field(class: &str) -> String {
 /// count 1 also writes when it began, once (HSETNX): that is one more command
 /// for the first request of each class, and none after. A count that began
 /// before this field existed has no start time and never gets one, since its
-/// first request is gone; it reads as "not recorded".
+/// first request is gone; it reads as "not recorded". So does a count whose
+/// HSETNX failed after its HINCRBY made it 1: the count stands, and it never
+/// gets a start time, which is honest. A store that is wiped starts its counts
+/// again with new start times, so a wipe shows and is not a silent reset.
 pub async fn count_door_call(conn: &Connection, class: &str, now: i64) -> Result<()> {
     let n = conn.execute("HINCRBY", vec![p(DOOR_CALLS), p(class), p("1")]).await.map_err(|e| anyhow!("HINCRBY(door calls): {e:?}"))?;
     if matches!(n.first(), Some(RedisResult::Int64(1))) {
