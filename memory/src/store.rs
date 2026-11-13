@@ -1612,6 +1612,10 @@ mod tests {
             let legacy = stamp(None, by_field);
             assert_eq!(field(&legacy, by_field).as_deref(), Some(UNVERIFIED));
             assert_eq!(field(&legacy, "updated_by").as_deref(), Some(UNVERIFIED));
+            // F-062: the stamp does not set these two, so the HSET leaves the
+            // last verified write's entry in place.
+            assert_eq!(field(&legacy, "ledger_id"), None);
+            assert_eq!(field(&legacy, "request_hash"), None);
         }
     }
 
@@ -2038,10 +2042,19 @@ pub fn authors_as_stored(written_by: &str, first_written_by: &str, updated_by: &
 /// prefix: never indexed, never served by recall. It is never trimmed, unlike
 /// the audit stream, so it is the durable record of who used which entry.
 ///
-/// A record itself holds only its last write: `ledger_id`, `request_hash` and
-/// `updated_by` change together, also when the same text is written again. To
-/// check a record against the relay's ledger, read the three together; the
-/// earlier writes are in their own ledger rows.
+/// A record itself holds only its last verified write: a write through the
+/// relay's door sets `ledger_id`, `request_hash` and `updated_by` together,
+/// also when the same text is written again. A change through the legacy door
+/// (a write over a verified record, a promote, a resolve, a rollback) sets
+/// `updated_by` to `unverified` and leaves the other two as they were (F-023).
+///
+/// The reading rule (F-062): with `updated_by` a verified id, `ledger_id` and
+/// `request_hash` name the call that made the record as it is. With
+/// `updated_by` = `unverified` and a `ledger_id`, they name only the last
+/// verified write; somebody unknown has changed the record since, and its text
+/// or state may not be what that entry wrote. With `updated_by` = `unverified`
+/// and no `ledger_id`, no verified caller ever wrote it. Earlier verified writes
+/// are in their own ledger rows.
 pub fn ledger_row(ledger_id: &str) -> String {
     format!("memledger:{ledger_id}")
 }
