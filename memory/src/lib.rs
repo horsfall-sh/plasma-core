@@ -2261,33 +2261,62 @@ mod tests {
         assert!(bus_is_configured("http://bridge.example.svc:8080"));
     }
 
-    /// The default of every setting that `allowed_outbound_hosts` names, in one manifest.
-    fn outbound_defaults(manifest: &str) -> Vec<(String, String)> {
-        let list = manifest
-            .split_once("allowed_outbound_hosts = [")
-            .and_then(|(_, rest)| rest.split_once(']'))
-            .map(|(list, _)| list)
-            .expect("the manifest has an outbound list");
-        let names: Vec<&str> = list
-            .lines()
-            .map(|line| line.split('#').next().unwrap_or(""))
-            .flat_map(|line| line.split("{{").skip(1))
-            .filter_map(|rest| rest.split_once("}}"))
-            .map(|(name, _)| name.trim())
+    /// Every entry of `allowed_outbound_hosts` in one manifest, as the runtime sees it
+    /// with no setting given: `(the entry as written, its value)`. A `{{ name }}` entry
+    /// takes the default of `name`; any other entry is its own value.
+    ///
+    /// This is not a TOML reader (there is none among this crate's dependencies). It
+    /// reads the one shape our manifests use, and fails the test on any other: exactly
+    /// one list per manifest, one double-quoted entry per item, `#` starts a comment
+    /// (the list is read after comments are cut, so a `]` in a comment does not end it),
+    /// and a setting's default is written `name = { default = "..." ...`. A `#` or `,`
+    /// inside a quoted entry is not supported, and no manifest has one (F-014 b).
+    fn outbound_entries(manifest: &str) -> Vec<(String, String)> {
+        const LIST: &str = "allowed_outbound_hosts = [";
+        assert_eq!(manifest.matches(LIST).count(), 1, "one outbound list per manifest");
+        let (_, rest) = manifest.split_once(LIST).unwrap();
+        let rest: String = rest.lines().map(|line| line.split('#').next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+        let (list, _) = rest.split_once(']').expect("the outbound list is closed");
+        let entries: Vec<String> = list
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| {
+                item.strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .unwrap_or_else(|| panic!("not one double-quoted entry: {item:?}"))
+                    .to_string()
+            })
             .collect();
-        assert!(names.len() >= 3, "embedder, Redis and the bridge: {names:?}");
-        names
-            .iter()
-            .map(|name| {
-                let default = manifest
-                    .lines()
-                    .find_map(|line| line.strip_prefix(&format!("{name} = {{ default = \"")))
-                    .and_then(|rest| rest.split_once('"'))
-                    .map(|(value, _)| value)
-                    .unwrap_or_else(|| panic!("{name} has no default"));
-                (name.to_string(), default.to_string())
+        assert!(entries.len() >= 3, "embedder, Redis and the bridge: {entries:?}");
+        entries
+            .into_iter()
+            .map(|entry| {
+                let value = match entry.strip_prefix("{{").and_then(|s| s.strip_suffix("}}")) {
+                    None => entry.clone(),
+                    Some(name) => {
+                        let name = name.trim();
+                        manifest
+                            .lines()
+                            .find_map(|line| line.strip_prefix(&format!("{name} = {{ default = \"")))
+                            .and_then(|rest| rest.split_once('"'))
+                            .map(|(value, _)| value.to_string())
+                            .unwrap_or_else(|| panic!("{name} has no default"))
+                    }
+                };
+                (entry, value)
             })
             .collect()
+    }
+
+    /// The reader above, on the shapes it must not get wrong.
+    #[test]
+    fn the_outbound_list_reader_takes_every_entry_and_skips_comments() {
+        let manifest = "a = { default = \"http://a\" }\n\
+                        allowed_outbound_hosts = [\n  \"{{ a }}\",\n  # a ] in a comment\n  \"\",\n  \"redis://r\",\n]\n";
+        let got = outbound_entries(manifest);
+        let want = [("{{ a }}", "http://a"), ("", ""), ("redis://r", "redis://r")];
+        assert_eq!(got, want.map(|(e, v)| (e.to_string(), v.to_string())));
     }
 
     /// One empty entry makes the runtime refuse the whole list, and then the server reaches
@@ -2295,10 +2324,10 @@ mod tests {
     #[test]
     fn every_outbound_host_is_a_url_when_no_setting_is_given() {
         for manifest in [include_str!("../spin.toml"), include_str!("../e2e/spin.e2e.toml")] {
-            for (name, default) in outbound_defaults(manifest) {
-                assert!(default.contains("://"), "{name} defaults to {default:?}");
-                if name == "bus_url" {
-                    assert_eq!(default, BUS_NOT_CONFIGURED);
+            for (entry, value) in outbound_entries(manifest) {
+                assert!(value.contains("://"), "{entry} is {value:?} with no setting given");
+                if entry == "{{ bus_url }}" {
+                    assert_eq!(value, BUS_NOT_CONFIGURED);
                 }
             }
         }
