@@ -1534,6 +1534,10 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let terms = sanitize_terms(&a.query);
             let (rules, txt) = knowledge::render_route(a.scope.as_str(), a.agent.as_deref().unwrap_or("<you>"), &a.query, &terms);
             // Logging never blocks routing: with Redis down the route still returns.
+            // That holds at the legacy door only. At the relay's door this call is a
+            // write (F-165), so its ledger entry is claimed in Redis before this arm
+            // runs, and with Redis down a verified route call fails there: an outage,
+            // not a new fault.
             if let Ok(conn) = redis_conn().await {
                 knowledge::log_use(&conn, &agent, "route", &rules.join(","), now_secs()).await;
             }

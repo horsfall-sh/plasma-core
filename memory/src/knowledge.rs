@@ -758,6 +758,9 @@ pub async fn search(conn: &Connection, q: &str, sort_recent: bool, limit: usize)
 
 /// Counters for ravens' weekly compliance report: HINCRBY kr:counts:<agent> <what>,
 /// plus an XADD to kr:log (agent, what, rules, ts; never the question text).
+/// `<agent>` is whoever made the call (the verified id at the relay's door), not
+/// whose brief it was: `pack_bus_withheld` under alice means alice asked for
+/// another agent's pack and its bus lane was withheld.
 pub async fn log_use(conn: &Connection, agent: &str, what: &str, rules: &str, now: i64) {
     let _ = conn.execute("HINCRBY", vec![p(&format!("kr:counts:{agent}")), p(what), p("1")]).await;
     let _ = conn
