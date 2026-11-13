@@ -295,6 +295,9 @@ pub struct WriteMeta {
     /// stored `source` is that caller's verified identity and is left as it
     /// is, since the legacy door's own `source` is only a claim.
     pub keep_source: bool,
+    /// Set for every legacy-door write: the fields [`legacy_write`] decided on.
+    /// The write then happens only if they are unchanged ([`write_hashes`]).
+    pub legacy_seen: Option<LegacySeen>,
 }
 
 /// The verified origin of one write. The relay supplies every value: the
@@ -457,9 +460,7 @@ pub async fn remember(
 ) -> Result<String> {
     let key = key_for(scope, entity_type, text);
     let args = build_record_args("curated", &key, scope, entity_type, decay_exempt, created_at, text, source, meta, vec);
-    conn.execute("HSET", args)
-        .await
-        .map_err(|e| anyhow!("HSET: {e:?}"))?;
+    write_hashes(conn, meta.legacy_seen.as_ref(), vec![args]).await?;
     Ok(key)
 }
 
@@ -490,9 +491,7 @@ pub async fn remember_candidate(
         return Err(anyhow!("duplicate: identical curated record already exists key={key}"));
     }
     let args = build_record_args("candidate", &key, scope, entity_type, decay_exempt, created_at, text, source, meta, vec);
-    conn.execute("HSET", args)
-        .await
-        .map_err(|e| anyhow!("HSET(candidate): {e:?}"))?;
+    write_hashes(conn, meta.legacy_seen.as_ref(), vec![args]).await?;
     Ok(key)
 }
 
@@ -552,6 +551,15 @@ pub async fn stamp_and_write(
     let now = created_at.to_string();
     let new_args = build_record_args("curated", &newkey, scope, entity_type, decay_exempt, created_at, text, source, meta, vec);
 
+    if let Some(seen) = &meta.legacy_seen {
+        // A legacy-door write: the stamps and the new record go in one script,
+        // which first checks that the record is as the door saw it (F-148). The
+        // new record goes first: it is the one the script checks.
+        let mut writes = vec![new_args];
+        writes.extend(priors.iter().filter(|k| *k != &newkey).map(|k| stamp_args(k, &newkey, &now)));
+        write_hashes(conn, Some(seen), writes).await?;
+        return Ok(newkey);
+    }
     conn.execute("MULTI", vec![])
         .await
         .map_err(|e| anyhow!("MULTI: {e:?}"))?;
@@ -559,19 +567,9 @@ pub async fn stamp_and_write(
         if pkey == &newkey {
             continue; // never supersede self (idempotent re-write)
         }
-        conn.execute(
-            "HSET",
-            vec![
-                p(pkey),
-                p("active"), p("0"),
-                p("valid_to"), p(&now),
-                p("superseded_by"), p(&newkey),
-                p("updated_at"), p(&now),
-                p("superseded"), p("true"),
-            ],
-        )
-        .await
-        .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
+        conn.execute("HSET", stamp_args(pkey, &newkey, &now))
+            .await
+            .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
     }
     conn.execute("HSET", new_args)
         .await
@@ -582,10 +580,30 @@ pub async fn stamp_and_write(
     Ok(newkey)
 }
 
+/// The `HSET` arguments that mark `pkey` as superseded by `newkey` at `now`.
+fn stamp_args(pkey: &str, newkey: &str, now: &str) -> Vec<RedisParameter> {
+    vec![
+        p(pkey),
+        p("active"), p("0"),
+        p("valid_to"), p(now),
+        p("superseded_by"), p(newkey),
+        p("updated_at"), p(now),
+        p("superseded"), p("true"),
+    ]
+}
+
+/// Who writes an episode: a verified caller, or the legacy door with the fields
+/// it saw on the episode's key ([`legacy_write`]).
+pub enum EpisodeWriter<'a> {
+    Verified(&'a Provenance),
+    Legacy(&'a LegacySeen),
+}
+
 /// Episodic ingest (session history). `kind=episodic` keeps it out of the
 /// default curated recall. Content-addressed by (scope, session, text) → idempotent.
-/// `who` is the verified caller, when there is one: the episode then records
-/// it, and an episode that was deleted is brought back clean.
+/// A verified `writer` is recorded on the episode, and an episode that was
+/// deleted is brought back clean. A legacy one writes only if the episode is
+/// as the door saw it (F-148).
 pub async fn ingest_episode(
     conn: &Connection,
     scope: &str,
@@ -593,12 +611,14 @@ pub async fn ingest_episode(
     created_at: i64,
     text: &str,
     vec: &[f32],
-    who: Option<&Provenance>,
+    writer: EpisodeWriter<'_>,
 ) -> Result<String> {
+    let (who, seen) = match writer {
+        EpisodeWriter::Verified(who) => (Some(who), None),
+        EpisodeWriter::Legacy(seen) => (None, Some(seen)),
+    };
     let key = episode_key_for(scope, session_id, text);
-    conn.execute("HSET", episode_args(&key, scope, session_id, created_at, text, vec, who))
-        .await
-        .map_err(|e| anyhow!("HSET(episode): {e:?}"))?;
+    write_hashes(conn, seen, vec![episode_args(&key, scope, session_id, created_at, text, vec, who)]).await?;
     if who.is_some() {
         // An episode has no `active` field. Drop the one a tombstone left.
         conn.execute("HDEL", vec![p(&key), p("active")])
@@ -1779,6 +1799,26 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_write_checks_what_the_door_saw_and_writes_in_one_script() {
+        // F-148: the check and the write are one EVAL, so nothing lands between them.
+        let seen = LegacySeen { ledger_id: "bus-1/42".into(), deleted_ledger_id: String::new(), deleted_at: "0".into() };
+        let stamp = stamp_args("mem:site:old", "mem:site:new", "500");
+        let record = vec![p("mem:site:new"), p("text"), p("hello"), p("active"), p("1")];
+        let got = flat(&guarded_hset_args(&seen, vec![record, stamp]));
+        let want = [
+            GUARDED_HSET_SCRIPT, "2", "mem:site:new", "mem:site:old",
+            // The three fields as the door saw them; an absent one is empty.
+            "bus-1/42", "", "0",
+            "4", "text", "hello", "active", "1",
+            "10", "active", "0", "valid_to", "500", "superseded_by", "mem:site:new",
+            "updated_at", "500", "superseded", "true",
+        ];
+        assert_eq!(got, want);
+        // The script reads the same three fields, in the same order, as `legacy_write`.
+        assert!(GUARDED_HSET_SCRIPT.contains("'ledger_id', 'deleted_ledger_id', 'deleted_at'"));
+    }
+
+    #[test]
     fn a_verified_mark_is_a_ledger_entry_on_the_write_or_on_the_delete() {
         assert!(!has_verified_mark("", ""));
         assert!(has_verified_mark("bus-1/42", ""));
@@ -1987,16 +2027,90 @@ pub fn legacy_write_over(ledger_id: &str, deleted_ledger_id: &str, deleted_at: &
     if ledger_id.is_empty() { LegacyWrite::Plain } else { LegacyWrite::KeepSource }
 }
 
-/// [`legacy_write_over`] for the record stored at `key`, in one read.
-///
-/// Limit of this version: this read and the write that follows are two commands. A
-/// verified delete that lands between them is written over.
-pub async fn legacy_write(conn: &Connection, key: &str) -> Result<LegacyWrite> {
+/// The three fields of a stored record that [`legacy_write`] decides on, as it
+/// read them. An absent field reads as empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LegacySeen {
+    pub ledger_id: String,
+    pub deleted_ledger_id: String,
+    pub deleted_at: String,
+}
+
+/// [`legacy_write_over`] for the record stored at `key`, in one read, and the
+/// fields it was decided on. The write that follows is a second command, so it
+/// carries those fields and happens only if they are unchanged ([`write_hashes`]):
+/// a verified write or delete that lands between the two is never written over (F-148).
+pub async fn legacy_write(conn: &Connection, key: &str) -> Result<(LegacyWrite, LegacySeen)> {
     let f = conn
         .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_ledger_id"), p("deleted_at")])
         .await
         .map_err(|e| anyhow!("HMGET(legacy_write): {e:?}"))?;
-    Ok(legacy_write_over(&field_str(&f, 0), &field_str(&f, 1), &field_str(&f, 2)))
+    let seen = LegacySeen { ledger_id: field_str(&f, 0), deleted_ledger_id: field_str(&f, 1), deleted_at: field_str(&f, 2) };
+    Ok((legacy_write_over(&seen.ledger_id, &seen.deleted_ledger_id, &seen.deleted_at), seen))
+}
+
+/// Why a legacy-door write was not made: the record changed after the door
+/// looked at it. Nothing was written, and the same write may be sent again.
+pub const LEGACY_RECORD_CHANGED: &str =
+    "this record changed while it was being written: nothing was written; send the write again";
+
+/// Writes one or more hashes, `HSET` each. `writes` holds the `HSET` arguments
+/// of each, key first; the first one is the record the legacy door looked at.
+///
+/// With no `seen`, each is a plain `HSET`, as before. With `seen` (a legacy-door
+/// write), all of them are one script ([`GUARDED_HSET_SCRIPT`]) that first reads
+/// the three fields of the first record again and writes nothing if any of them
+/// is not what `seen` holds. Then the answer is [`LEGACY_RECORD_CHANGED`].
+async fn write_hashes(conn: &Connection, seen: Option<&LegacySeen>, writes: Vec<Vec<RedisParameter>>) -> Result<()> {
+    let Some(seen) = seen else {
+        for args in writes {
+            conn.execute("HSET", args).await.map_err(|e| anyhow!("HSET: {e:?}"))?;
+        }
+        return Ok(());
+    };
+    let done = conn
+        .execute("EVAL", guarded_hset_args(seen, writes))
+        .await
+        .map_err(|e| anyhow!("EVAL(guarded write): {e:?}"))?;
+    if matches!(done.first(), Some(RedisResult::Int64(1))) {
+        Ok(())
+    } else {
+        Err(anyhow!(LEGACY_RECORD_CHANGED))
+    }
+}
+
+/// The check and the writes of [`write_hashes`], as one script, so no other
+/// command runs between them. `KEYS` are the hashes, the checked one first.
+/// `ARGV` is the three seen values, then, for each key in turn, how many
+/// field/value arguments follow and those arguments ([`guarded_hset_args`]).
+/// An absent field is `false` in Lua, so `or ''` reads it as empty, as Rust does.
+const GUARDED_HSET_SCRIPT: &str = "\
+local f = redis.call('HMGET', KEYS[1], 'ledger_id', 'deleted_ledger_id', 'deleted_at')
+for i = 1, 3 do if (f[i] or '') ~= ARGV[i] then return 0 end end
+local a = 4
+for k = 1, #KEYS do
+  local n = tonumber(ARGV[a])
+  redis.call('HSET', KEYS[k], unpack(ARGV, a + 1, a + n))
+  a = a + n + 1
+end
+return 1";
+
+/// The arguments of `EVAL` for [`GUARDED_HSET_SCRIPT`]: each `HSET` argument
+/// list is split into its key (into `KEYS`) and its fields and values (into
+/// `ARGV`, after their count). Pure, so the layout is unit-tested.
+fn guarded_hset_args(seen: &LegacySeen, writes: Vec<Vec<RedisParameter>>) -> Vec<RedisParameter> {
+    let mut keys = Vec::new();
+    let mut argv = vec![p(&seen.ledger_id), p(&seen.deleted_ledger_id), p(&seen.deleted_at)];
+    for mut args in writes {
+        let rest = args.split_off(1);
+        keys.extend(args);
+        argv.push(p(&rest.len().to_string()));
+        argv.extend(rest);
+    }
+    let mut out = vec![p(GUARDED_HSET_SCRIPT), p(&keys.len().to_string())];
+    out.extend(keys);
+    out.extend(argv);
+    out
 }
 
 /// The hash that counts requests by the door they came through. Outside the

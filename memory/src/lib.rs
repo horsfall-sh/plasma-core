@@ -802,16 +802,26 @@ async fn set_origin(
     priors: &[String],
 ) -> Result<(), String> {
     meta.caller = provenance(conn, caller, own_key, priors).await?;
-    meta.keep_source = caller.is_none() && legacy_keeps_source(conn, own_key).await?;
+    if caller.is_none() {
+        let (keep, seen) = legacy_keeps_source(conn, own_key).await?;
+        meta.keep_source = keep;
+        meta.legacy_seen = Some(seen);
+    }
     Ok(())
 }
 
 /// For a legacy-door write that lands on `own_key`: whether the stored `source`
-/// must be kept. An error when the write is refused ([`LEGACY_OVER_TOMBSTONE`]).
-async fn legacy_keeps_source(conn: &spin_sdk::redis::Connection, own_key: &str) -> Result<bool, String> {
-    match store::legacy_write(conn, own_key).await.map_err(|e| e.to_string())? {
-        store::LegacyWrite::Plain => Ok(false),
-        store::LegacyWrite::KeepSource => Ok(true),
+/// must be kept, and the fields that was decided on, which the write carries so
+/// that it is made only if they are unchanged (F-148). An error when the write is
+/// refused ([`LEGACY_OVER_TOMBSTONE`]).
+async fn legacy_keeps_source(
+    conn: &spin_sdk::redis::Connection,
+    own_key: &str,
+) -> Result<(bool, store::LegacySeen), String> {
+    let (rule, seen) = store::legacy_write(conn, own_key).await.map_err(|e| e.to_string())?;
+    match rule {
+        store::LegacyWrite::Plain => Ok((false, seen)),
+        store::LegacyWrite::KeepSource => Ok((true, seen)),
         store::LegacyWrite::Refused => Err(LEGACY_OVER_TOMBSTONE.to_string()),
     }
 }
@@ -985,6 +995,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 root_cause: a.root_cause.clone().filter(|s| !s.trim().is_empty()),
                 caller: None, // set below (set_origin), once the records this write replaces are known
                 keep_source: false,
+                legacy_seen: None, // set below (set_origin), for a legacy-door write
             };
             let scope = a.scope.as_str();
             let etype = a.entity_type.as_str();
@@ -1158,11 +1169,18 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             store::ensure_index(&conn, vec.len()).await;
             let own_key = store::episode_key_for(a.scope.as_str(), &a.session_id, &a.text);
             let who = provenance(&conn, caller, &own_key, &[]).await?;
-            if caller.is_none() {
-                // The same rule as for a record: no legacy write over a verified tombstone.
-                legacy_keeps_source(&conn, &own_key).await?;
-            }
-            let key = store::ingest_episode(&conn, a.scope.as_str(), &a.session_id, a.created_at, &a.text, &vec, who.as_ref())
+            // The same rule as for a record: no legacy write over a verified tombstone,
+            // and the write is made only if the episode is as the door saw it.
+            // (`who` is empty exactly when there is no verified caller.)
+            let seen;
+            let writer = match &who {
+                Some(w) => store::EpisodeWriter::Verified(w),
+                None => {
+                    seen = legacy_keeps_source(&conn, &own_key).await?.1;
+                    store::EpisodeWriter::Legacy(&seen)
+                }
+            };
+            let key = store::ingest_episode(&conn, a.scope.as_str(), &a.session_id, a.created_at, &a.text, &vec, writer)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(tool_record(format!("episode stored — scope={} session={} key={}", a.scope.as_str(), a.session_id, key), &key))
