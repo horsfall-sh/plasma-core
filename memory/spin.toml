@@ -12,7 +12,13 @@ description = "Pure-Wasm agent memory MCP service on Spin/SpinKube"
 # ONLY these hosts — the embedder, Redis and the bus bridge. Anything else is
 # unreachable regardless of NetworkPolicy.
 [variables]
+# The legacy door: the token every direct client shares. Relay headers on it are
+# ignored, and what it writes is marked unverified.
 bearer_token = { required = true }
+# The relay's door: the relay's own token, never given to a client. Its
+# headers name the verified caller. EMPTY = no relay is accepted. It must differ
+# from bearer_token, or every request is refused.
+relay_token = { default = "", secret = true }
 ollama_url = { default = "http://ollama.claude-memory.svc.cluster.local:11434" }
 redis_address = { default = "redis://redis.claude-memory.svc.cluster.local:6379" }
 embed_model = { default = "embeddinggemma" }
@@ -21,8 +27,8 @@ embed_dim = { default = "768" }
 query_prefix = { default = "task: search result | query: " }
 # Document-side prompt (EMBEDDING-EVAL.md §3). OFF by default: flipping it requires a full re-embed.
 doc_prefix = { default = "" }
-# Verified callers: "off" ignores the relay headers and changes nothing.
-# "required" refuses any request without them: only where the relay alone holds the token.
+# Verified callers: "off" keeps the legacy door open beside the relay's.
+# "required" shuts the legacy door: only the relay's token is served.
 caller_headers = { default = "off" }
 # W-1: the agent-bus bridge, for context_pack's bus lane. EMPTY = not configured:
 # the pack then says "bus: unavailable (not configured)" and is otherwise complete.
@@ -35,14 +41,17 @@ component = "claude-memory"
 
 [component.claude-memory]
 source = "target/wasm32-wasip2/release/claude_memory.wasm"
+# The embedder and Redis follow their settings, so an instance pointed at another
+# store can reach that store and no other. The defaults are the live hosts.
 allowed_outbound_hosts = [
-  "http://ollama.claude-memory.svc.cluster.local:11434",
-  "redis://redis.claude-memory.svc.cluster.local:6379",
+  "{{ ollama_url }}",
+  "{{ redis_address }}",
   # W-1: read-only GET /v1/pack on the agent-bus bridge (context_pack). Nothing else.
   "http://bus-bridge.agent-bus.svc.cluster.local:8080",
 ]
 [component.claude-memory.variables]
 bearer_token = "{{ bearer_token }}"
+relay_token = "{{ relay_token }}"
 ollama_url = "{{ ollama_url }}"
 redis_address = "{{ redis_address }}"
 embed_model = "{{ embed_model }}"

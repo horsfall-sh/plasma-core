@@ -1,12 +1,13 @@
 #!/bin/bash
 # Local e2e for verified callers. Start the rig with the setting on:
 #   SPIN_VARIABLE_CALLER_HEADERS=required e2e/up.sh && e2e/e2e-callers.sh
-# Throwaway Redis on :16379; never prod. The headers are H_IDENTITY and
-# H_LEDGER_ENTRY in src/lib.rs.
+# Throwaway Redis on :16379; never prod. The headers are H_IDENTITY,
+# H_LEDGER_ENTRY and H_SQUIRE in src/lib.rs. Every call here comes through the
+# relay's door (e2e-relay-token); e2e-doors.sh covers the two doors side by side.
 U=http://127.0.0.1:3999/mcp; RC="${E2E_HOME:-$HOME/.local-e2e}/redis-stack-server-7.4.0-v1/bin/redis-cli -p 16379"
 H1=$(printf 'a%.0s' {1..64}); H2=$(printf 'b%.0s' {1..64})
 # as <who> <ledger index, or - for a read> <request hash> <tool> <json args>
-as(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-token' -H 'content-type: application/json' \
+as(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'content-type: application/json' \
   -H "x-verified-identity: $1" -H "x-ledger-entry: bus-e2e/$2/$3" \
   -d "$(jq -nc --arg n "$4" --argjson a "$5" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}')" \
   | jq -r '.result.content[0].text // ("ERROR: " + .error.message)'; }
@@ -15,9 +16,10 @@ fail=0; ok(){ if grep -qE -- "$2" <<<"$3"; then echo "PASS $1"; else echo "FAIL 
 no(){ if grep -qE -- "$2" <<<"$3"; then echo "FAIL $1 :: $3"; fail=1; else echo "PASS $1"; fi; }
 $RC FLUSHALL >/dev/null
 # the gate
-r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer e2e-token' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'); ok "no caller headers -> 403" '^403$' "$r"
+r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer e2e-relay-token' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'); ok "no caller headers -> 403" '^403$' "$r"
+r=$(curl -s -w ' %{http_code}' -X POST $U -H 'Authorization: Bearer e2e-token' -H 'x-verified-identity: alice' -H "x-ledger-entry: bus-e2e/1/$H1" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'); ok "required: the legacy token is refused, headers or not" 'relay only 403$' "$r"
 r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer nope' -H 'x-verified-identity: alice' -H "x-ledger-entry: bus-e2e/1/$H1" -d '{}'); ok "caller headers without the token -> 401" '^401$' "$r"
-r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer e2e-token' -H 'x-verified-identity: alice' -H 'x-ledger-entry: bus-e2e/1/short' -d '{}'); ok "malformed ledger entry -> 403" '^403$' "$r"
+r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: alice' -H 'x-ledger-entry: bus-e2e/1/short' -d '{}'); ok "malformed ledger entry -> 403" '^403$' "$r"
 # a first write records who, and keeps the claim apart
 G='{"scope":"site","entity_type":"gotcha","text":"redis readiness passes while loading aof","root_cause":"tcpSocket probe","source":"i-am-the-operator"}'
 r=$(as alice 1 $H1 memory_remember "$G"); K=$(key "$r"); ok "write as alice" "stored" "$r"
@@ -65,9 +67,41 @@ r=$(by site bus-e2e/9); ok "by-ledger: a refused tool call is state=error" '"sta
 r=$(by team bus-e2e/1); ok "by-ledger: another scope sees no entry" "^no call" "$r"
 r=$(by site bus-e2e/999); ok "by-ledger: an unused entry" "^no call" "$r"
 r=$(by site bus-e2e/-); ok "by-ledger: a read has no entry" "ledger_id must be" "$r"
+# --- the refusals a relay acts on carry a code ---
+raw(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: mallory' -H "x-ledger-entry: bus-e2e/$1/$H2" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_remember","arguments":{"scope":"site","entity_type":"gotcha","text":"never stored","root_cause":"x"}}}' | jq -c .error.data; }
+ok "a used ledger entry: data.code" '^\{"code":"ledger_reused"\}$' "$(raw 1)"
+ok "a write without a ledger entry: data.code" '^\{"code":"class_mismatch"\}$' "$(raw -)"
+ok "another refusal carries no code" '^null$' "$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: alice' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}' | jq -c .error.data)"
+# --- by-ledger for a time window ---
+win(){ as alice - $H1 memory_by_ledger "$1"; }
+r=$(win '{"scope":"site","since":0}'); ok "window: every claimed entry of the scope, oldest first" '^9 bus-e2e/1 bus-e2e/10$' "$(jq -r '[(.entries|length), .entries[0].ledger_id, .entries[-1].ledger_id] | join(" ")' <<<"$r")"
+ok "window: not truncated" '"more":false' "$r"; ok "window: an entry has its claim time" '^true$' "$(jq '.entries[0].claimed_at > 1700000000' <<<"$r")"
+ok "window: a refused tool call is listed as an error" '^error$' "$(jq -r '.entries[] | select(.ledger_id=="bus-e2e/9") | .state' <<<"$r")"
+ok "window: another scope sees nothing" '"entries":\[\]' "$(win '{"scope":"team","since":0}')"
+ok "window: a past window is empty" '"entries":\[\]' "$(win '{"scope":"site","since":0,"until":1700000000}')"
+ok "window: an entry and a window together are refused" "give either" "$(win '{"scope":"site","ledger_id":"bus-e2e/1","since":0}')"
+ok "window: neither is refused" "give either" "$(win '{"scope":"site"}')"
+# --- the squire is a note: on the record and on the ledger row ---
+sq(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'content-type: application/json' -H 'x-verified-identity: alice' -H "x-ledger-entry: bus-e2e/$1/$H1" -H "x-caller-squire: $2" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_remember","arguments":{"scope":"site","entity_type":"gotcha","text":"a squire wrote this for alice","root_cause":"x"}}}'; }
+r=$(sq 40 scribe-2 | jq -r '.result.content[0].text'); SK=$(key "$r"); ok "write through a squire" "stored" "$r"
+ok "squire on the record" "^scribe-2$" "$($RC HGET $SK squire)"; ok "the author is the identity, not the squire" "^alice$" "$($RC HGET $SK written_by)"
+ok "squire on the ledger row" '"squire":"scribe-2"' "$(by site bus-e2e/40)"
+ok "a malformed squire is refused" "^malformed header x-caller-squire" "$(sq 41 'Not A Squire')"
+ok "and its ledger entry stays unused" "^no call" "$(by site bus-e2e/41)"
+as alice 42 $H1 memory_remember '{"scope":"site","entity_type":"gotcha","text":"a squire wrote this for alice","root_cause":"x"}' >/dev/null; ok "a later write without a squire clears the note" "^$" "$($RC HGET $SK squire)"
+as alice 43 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$SK\"}" >/dev/null
+# --- indexing a note is a write: one ledger entry, one call ---
+A='{"path":"docs/notes/e2e.md","title":"e2e note","hash":"abcdef1","summary":"an indexed note"}'
+r=$(as alice 44 $H1 artifact_index_put "$A"); ok "index a note" "^artifact " "$r"
+r=$(by site bus-e2e/44); ok "its ledger row is under the default scope" '"tool":"artifact_index_put"' "$r"; ok "and is done" '"state":"done"' "$r"
+ok "indexing again on the same entry is refused" "already used" "$(as alice 44 $H1 artifact_index_put "$A")"
+ok "indexing without a ledger entry is refused" "needs a ledger entry" "$(as alice - $H1 artifact_index_put "$A")"
 # --- header hygiene ---
-r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-token' -H 'x-verified-identity: alice' -H 'x-verified-identity: mallory' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "a repeated identity header is refused" "^repeated header" "$r"
-r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-token' -H 'x-verified-identity: unattributed' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the reserved identity is refused" "reserved" "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: alice' -H 'x-verified-identity: mallory' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "a repeated identity header is refused" "^repeated header" "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: unattributed' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the reserved identity is refused" "reserved" "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: unverified' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the legacy door's name is refused as an identity" "reserved" "$r"
 # --- episodes carry the caller; lists hide tombstones ---
 E='{"scope":"site","session_id":"s1","created_at":1700000000,"text":"PROMPT: x\nOUTCOME: y"}'
 since(){ as alice - $H1 memory_episodes_since '{"scope":"site","since":0,"include_text":true}'; }
@@ -100,6 +134,6 @@ r=$(as bob 32 $H2 memory_rollback_promotion '{"scope":"site","run_id":"r2","reas
 ok "the deleted prior is not live again" "^0$" "$($RC HGET $V2 active)"; ok "rolled_back_by" "^bob$" "$($RC HGET $CS rolled_back_by)"
 ok "by-ledger: a rollback of a run names the run" '"key":"run:r2"' "$(by site bus-e2e/32)"
 r=$(by site bus-e2e/27); ok "by-ledger: the record is now deleted" '"record":"deleted"' "$r"
-ok "audit entries = 21 writes + 3 of the store's own (2 promotes, 1 rollback)" "^24$" "$($RC XLEN memaudit:site)"
+ok "audit entries = 25 writes + 3 of the store's own (2 promotes, 1 rollback)" "^28$" "$($RC XLEN memaudit:site)"
 ok "the internal promote entry names the caller" "action promote .* by bob" "$($RC XRANGE memaudit:site - + | tr '\n' ' ')"
 echo "e2e-callers: $([[ $fail == 0 ]] && echo ALL PASS || echo FAILURES)"; exit $fail
