@@ -2061,6 +2061,15 @@ pub const LEGACY_RECORD_CHANGED: &str =
 /// write), all of them are one script ([`GUARDED_HSET_SCRIPT`]) that first reads
 /// the three fields of the first record again and writes nothing if any of them
 /// is not what `seen` holds. Then the answer is [`LEGACY_RECORD_CHANGED`].
+///
+/// What the guard does not cover:
+/// - Two legacy writes racing on one key both pass: neither sets `ledger_id`,
+///   so neither changes what the other saw. That is as before and as meant; the
+///   guard is against a verified write or delete landing in between.
+/// - Redis does not roll a script back when a command in it fails. If a later
+///   `HSET` fails (say, a key of the wrong type), the earlier ones stay written:
+///   a keyed write's new record can stand without its prior's stamp. No key of
+///   ours has another type, so this is noted, not handled.
 async fn write_hashes(conn: &Connection, seen: Option<&LegacySeen>, writes: Vec<Vec<RedisParameter>>) -> Result<()> {
     let Some(seen) = seen else {
         for args in writes {
@@ -2103,6 +2112,8 @@ fn guarded_hset_args(seen: &LegacySeen, writes: Vec<Vec<RedisParameter>>) -> Vec
     let mut argv = vec![p(&seen.ledger_id), p(&seen.deleted_ledger_id), p(&seen.deleted_at)];
     for mut args in writes {
         let rest = args.split_off(1);
+        // An HSET with no fields is an error; no writer makes one.
+        debug_assert!(!rest.is_empty() && rest.len() % 2 == 0, "an HSET needs field/value pairs");
         keys.extend(args);
         argv.push(p(&rest.len().to_string()));
         argv.extend(rest);
