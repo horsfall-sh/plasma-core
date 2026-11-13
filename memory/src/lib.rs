@@ -2278,7 +2278,9 @@ mod tests {
     /// one list per manifest, one double-quoted entry per item, `#` starts a comment
     /// (the list is read after comments are cut, so a `]` in a comment does not end it),
     /// and a setting's default is written `name = { default = "..." ...`. A `#` or `,`
-    /// inside a quoted entry is not supported, and no manifest has one (F-014 b).
+    /// inside a quoted entry is not supported, and no manifest has one (F-014 b). An
+    /// entry is a whole template or plain text: one that mixes them, such as
+    /// `redis://{{ x }}`, fails the test, since its default would go unchecked.
     fn outbound_entries(manifest: &str) -> Vec<(String, String)> {
         const LIST: &str = "allowed_outbound_hosts = [";
         assert_eq!(manifest.matches(LIST).count(), 1, "one outbound list per manifest");
@@ -2301,6 +2303,7 @@ mod tests {
             .into_iter()
             .map(|entry| {
                 let value = match entry.strip_prefix("{{").and_then(|s| s.strip_suffix("}}")) {
+                    None if entry.contains("{{") => panic!("an entry mixes text and a template: {entry:?}"),
                     None => entry.clone(),
                     Some(name) => {
                         let name = name.trim();
@@ -2325,6 +2328,9 @@ mod tests {
         let got = outbound_entries(manifest);
         let want = [("{{ a }}", "http://a"), ("", ""), ("redis://r", "redis://r")];
         assert_eq!(got, want.map(|(e, v)| (e.to_string(), v.to_string())));
+        // An entry that mixes text and a template is refused, not taken as plain text.
+        let mixed = "a = { default = \"r\" }\nallowed_outbound_hosts = [\"redis://{{ a }}\", \"http://b\", \"http://c\"]\n";
+        assert!(std::panic::catch_unwind(|| outbound_entries(mixed)).is_err());
     }
 
     /// One empty entry makes the runtime refuse the whole list, and then the server reaches
