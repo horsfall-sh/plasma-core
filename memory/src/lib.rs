@@ -562,13 +562,20 @@ const CALLS_REFUSED: &str = "refused";
 /// makes, so a stalled Redis stalls a refusal no worse than it stalls a served
 /// call. Only callers the network policy lets in can reach this door at all.
 ///
-/// A count that is not written is not logged: one line per request would let
-/// a burst of refusals fill the log while Redis is down. A served request then
-/// fails on its own Redis call and says so; a refused one is lost from the
-/// count, and nothing else.
+/// A served request's count that is not written is logged, one line, with this
+/// exact text (the stage pages quote it): `memory door counter (<class>) not
+/// written: <why>`. While such a line exists in a window, that class's count for
+/// the window is a lower bound, and it is the only way to tell a quiet door
+/// from a door whose count was lost. A refused request's lost count is NOT
+/// logged: a burst of refusals while Redis is down would fill the log, and the
+/// refused count is read only as "is it rising".
 async fn count_call(class: &str) {
-    if let Ok(conn) = redis_conn().await {
-        let _ = store::count_door_call(&conn, class, now_secs()).await;
+    let counted = match redis_conn().await {
+        Ok(conn) => store::count_door_call(&conn, class, now_secs()).await.map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    if let (Err(e), false) = (counted, class == CALLS_REFUSED) {
+        eprintln!("memory door counter ({class}) not written: {e}");
     }
 }
 
