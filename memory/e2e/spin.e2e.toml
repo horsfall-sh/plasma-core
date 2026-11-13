@@ -13,7 +13,7 @@ embed_dim = { default = "768" }
 query_prefix = { default = "task: search result | query: " }
 doc_prefix = { default = "" }
 caller_headers = { default = "off" }
-bus_url = { default = "" }
+bus_url = { default = "http://not-configured.invalid" }
 bus_token = { default = "" }
 [[trigger.http]]
 route = "/..."

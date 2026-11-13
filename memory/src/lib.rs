@@ -1638,12 +1638,25 @@ async fn pack_recall(conn: &spin_sdk::redis::Connection, scope: &str, task: &str
     (scored.iter().map(|(_, r)| format!("- {}", brief_line(r))).collect(), note)
 }
 
+/// The default of the `bus_url` setting: no bridge. It is a URL, not "", because
+/// the manifest also lists the setting as an allowed outbound host, and one empty
+/// entry there makes the runtime refuse every outbound call. `.invalid` never
+/// resolves, so allowing it allows nothing.
+const BUS_NOT_CONFIGURED: &str = "http://not-configured.invalid";
+
+/// Whether `bus_url` names a bridge. An empty value counts as none too: a runtime
+/// that tolerates the empty host entry must not send the pack request to "".
+fn bus_is_configured(bus_url: &str) -> bool {
+    let url = bus_url.trim().trim_end_matches('/');
+    !url.is_empty() && url != BUS_NOT_CONFIGURED
+}
+
 /// context_pack's bus lane: GET {bus_url}/v1/pack?agent=… with the memory
-/// server's bus token. Empty bus_url (the default) = "not configured". Any
-/// failure is a reason string, never an error (the pack degrades).
+/// server's bus token. The default bus_url ([`BUS_NOT_CONFIGURED`]) = "not
+/// configured". Any failure is a reason string, never an error (the pack degrades).
 async fn bus_pack(agent: &str) -> Result<Vec<String>, String> {
     let url = spin_sdk::variables::get("bus_url").await.unwrap_or_default();
-    if url.is_empty() {
+    if !bus_is_configured(&url) {
         return Err("not configured".into());
     }
     let token = spin_sdk::variables::get("bus_token").await.unwrap_or_default();
@@ -2156,6 +2169,58 @@ fn render_recall_line(rec: &store::Record, score: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_bus_url_and_an_empty_one_name_no_bridge() {
+        assert!(!bus_is_configured(BUS_NOT_CONFIGURED));
+        assert!(!bus_is_configured("http://not-configured.invalid/"));
+        assert!(!bus_is_configured(""));
+        assert!(!bus_is_configured("  "));
+        assert!(bus_is_configured("http://bridge.example.svc:8080"));
+    }
+
+    /// The default of every setting that `allowed_outbound_hosts` names, in one manifest.
+    fn outbound_defaults(manifest: &str) -> Vec<(String, String)> {
+        let list = manifest
+            .split_once("allowed_outbound_hosts = [")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(list, _)| list)
+            .expect("the manifest has an outbound list");
+        let names: Vec<&str> = list
+            .lines()
+            .map(|line| line.split('#').next().unwrap_or(""))
+            .flat_map(|line| line.split("{{").skip(1))
+            .filter_map(|rest| rest.split_once("}}"))
+            .map(|(name, _)| name.trim())
+            .collect();
+        assert!(names.len() >= 3, "embedder, Redis and the bridge: {names:?}");
+        names
+            .iter()
+            .map(|name| {
+                let default = manifest
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&format!("{name} = {{ default = \"")))
+                    .and_then(|rest| rest.split_once('"'))
+                    .map(|(value, _)| value)
+                    .unwrap_or_else(|| panic!("{name} has no default"));
+                (name.to_string(), default.to_string())
+            })
+            .collect()
+    }
+
+    /// One empty entry makes the runtime refuse the whole list, and then the server reaches
+    /// nothing. So with every setting unset, each entry must be a URL.
+    #[test]
+    fn every_outbound_host_is_a_url_when_no_setting_is_given() {
+        for manifest in [include_str!("../spin.toml"), include_str!("../e2e/spin.e2e.toml")] {
+            for (name, default) in outbound_defaults(manifest) {
+                assert!(default.contains("://"), "{name} defaults to {default:?}");
+                if name == "bus_url" {
+                    assert_eq!(default, BUS_NOT_CONFIGURED);
+                }
+            }
+        }
+    }
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

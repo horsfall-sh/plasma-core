@@ -34,9 +34,13 @@ doc_prefix = { default = "" }
 # Verified callers: "off" keeps the legacy door open beside the relay's.
 # "required" shuts the legacy door: only the relay's token is served.
 caller_headers = { default = "off" }
-# W-1: the agent-bus bridge, for context_pack's bus lane. EMPTY = not configured:
-# the pack then says "bus: unavailable (not configured)" and is otherwise complete.
-bus_url = { default = "" }
+# W-1: the agent-bus bridge, for context_pack's bus lane. The default names no
+# bridge: the pack then says "bus: unavailable (not configured)" and is otherwise
+# complete. To have no bridge, leave this setting UNSET. NEVER set it to "": it is
+# also an entry of allowed_outbound_hosts below, an empty entry is not a host, and
+# the runtime then refuses the whole list, so the server reaches neither Redis nor
+# the embedder (seen in shadow on rev 5, whose default was "").
+bus_url = { default = "http://not-configured.invalid" }
 bus_token = { default = "", secret = true }
 
 [[trigger.http]]
@@ -51,8 +55,9 @@ allowed_outbound_hosts = [
   "{{ ollama_url }}",
   "{{ redis_address }}",
   # W-1: read-only GET /v1/pack on the bridge that `bus_url` names (context_pack).
-  # Empty (the default) allows no third host, so an instance reaches a bridge only
-  # when its own settings name one.
+  # The default is a name that can never resolve (.invalid is reserved for that), so
+  # an instance reaches a bridge only when its own settings name one. Every entry
+  # here must be a host under every setting, the defaults included.
   "{{ bus_url }}",
 ]
 [component.claude-memory.variables]
