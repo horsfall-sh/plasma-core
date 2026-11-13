@@ -32,6 +32,9 @@ up SPIN_VARIABLE_BEARER_TOKEN= SPIN_VARIABLE_BEARER_TOKEN_SHA256=${SHA^^}
 ok "a hash that is not lower-case hex: 500" '^server settings error 500$' "$(body e2e-token)"
 up SPIN_VARIABLE_RELAY_TOKEN=e2e-token
 ok "the two doors with one token: 500" '^server settings error 500$' "$(body e2e-token)"
+up SPIN_VARIABLE_CALLER_HEADERS=on-SECRET
+ok "a caller_headers typo: 500 at the legacy door, no detail (F-068)" '^server settings error 500$' "$(body e2e-token)"
+ok "a caller_headers typo: 500 at the relay's door too" ' 500$' "$(relay e2e-relay-token)"
 
 # --- an empty setting shuts its door and no other ---
 up SPIN_VARIABLE_RELAY_TOKEN=

@@ -64,7 +64,7 @@ async fn handle(req: Request) -> impl IntoResponse {
     };
 
     // --- policy gateway, step 2: the verified caller (the relay's door only) ---
-    let caller = match caller_from(door, &doors.caller_headers, &h_id, &h_entry, &h_squire) {
+    let caller = match caller_from(door, doors.legacy_open, &h_id, &h_entry, &h_squire) {
         Ok(c) => c,
         Err(refusal) => {
             count_call(CALLS_REFUSED).await;
@@ -508,7 +508,8 @@ fn door(presented: &str, relay_token: &str, legacy: &LegacyKey) -> Result<Option
 struct DoorSettings {
     relay_token: String,
     legacy: LegacyKey,
-    caller_headers: String,
+    /// From `caller_headers` ([`legacy_door_open`]).
+    legacy_open: bool,
 }
 
 /// Read the door settings. Any of them unreadable, or the two legacy settings
@@ -518,8 +519,21 @@ async fn door_settings() -> Result<DoorSettings, String> {
     Ok(DoorSettings {
         relay_token: read("relay_token").await?,
         legacy: LegacyKey::from_settings(&read("bearer_token").await?, &read("bearer_token_sha256").await?)?,
-        caller_headers: read("caller_headers").await?,
+        legacy_open: legacy_door_open(&read("caller_headers").await?)?,
     })
+}
+
+/// Whether the `caller_headers` setting leaves the legacy door open: `""` or
+/// `"off"` (the default) does, `"required"` shuts it. Any other value is a
+/// settings error (F-068): the request is answered 500 like every other one,
+/// not counted as a refusal, and the value is not repeated to the caller. A
+/// typo must not silently open the legacy door.
+fn legacy_door_open(setting: &str) -> Result<bool, String> {
+    match setting {
+        "" | "off" => Ok(true),
+        "required" => Ok(false),
+        _ => Err("caller_headers must be 'off' or 'required'".into()),
+    }
 }
 
 /// The answer to a request the server's own settings stop it from serving.
@@ -584,8 +598,6 @@ const DOOR_HEADER_REPEATED: &str = "header_repeated";
 const DOOR_IDENTITY_RESERVED: &str = "identity_reserved";
 /// The legacy token on a server that serves the relay only.
 const DOOR_LEGACY_SHUT: &str = "legacy_door_shut";
-/// The `caller_headers` setting is neither `off` nor `required`.
-const DOOR_SETTING_INVALID: &str = "caller_headers_invalid";
 
 fn door_refusal(code: &'static str, message: impl Into<String>) -> DoorRefusal {
     DoorRefusal { code, message: message.into() }
@@ -673,31 +685,23 @@ fn optional_setting(name: &str, read: Result<String, spin_sdk::variables::Error>
     }
 }
 
-/// Decide who the caller is from the door the request came through, the
-/// `caller_headers` setting and the relay headers. Each header is given as
+/// Decide who the caller is from the door the request came through, whether
+/// the legacy door is open ([`legacy_door_open`]) and the relay headers. Each header is given as
 /// every value the request carried, `None` for a value that is not text.
 ///
 /// - Through the relay's door every request must carry the identity and the
 ///   ledger entry exactly once and well formed, or it is refused. The squire
 ///   is optional.
 /// - Through the legacy door the headers are ignored: any holder of the shared
-///   token could set them. `caller_headers` then decides whether that door is
-///   open at all: `""` or `"off"` (the default) serves the request with no
-///   verified caller, `"required"` refuses it.
-/// - Any other `caller_headers` value is refused at both doors: a typo must
-///   not silently open the legacy door.
+///   token could set them. With the door open the request is served with no
+///   verified caller; shut, it is refused.
 fn caller_from(
     door: Door,
-    setting: &str,
+    legacy_open: bool,
     identity: &[Option<String>],
     ledger_entry: &[Option<String>],
     squire: &[Option<String>],
 ) -> Result<Option<Caller>, DoorRefusal> {
-    let legacy_open = match setting {
-        "" | "off" => true,
-        "required" => false,
-        _ => return Err(door_refusal(DOOR_SETTING_INVALID, "caller_headers must be 'off' or 'required'")),
-    };
     match door {
         Door::Relay => {}
         Door::Legacy if legacy_open => return Ok(None),
@@ -2291,7 +2295,12 @@ mod tests {
     /// `caller_from` at the relay's door, for a request that carries each
     /// header at most once and no squire. The setting does not matter there.
     fn caller(setting: &str, id: Option<&str>, entry: Option<&str>) -> Result<Option<Caller>, DoorRefusal> {
-        caller_from(Door::Relay, setting, &one(id), &one(entry), &[])
+        caller_from(Door::Relay, open(setting), &one(id), &one(entry), &[])
+    }
+
+    /// `legacy_door_open` for a setting the test knows is valid.
+    fn open(setting: &str) -> bool {
+        legacy_door_open(setting).unwrap()
     }
 
     /// The legacy key for a token given as itself, and as its SHA-256 only.
@@ -2420,7 +2429,7 @@ mod tests {
     #[test]
     fn the_legacy_door_never_gives_a_verified_caller() {
         let entry = format!("bus-1/42/{HASH}");
-        let legacy = |setting, id, entry: Option<&str>| caller_from(Door::Legacy, setting, &one(id), &one(entry), &one(Some("scribe")));
+        let legacy = |setting, id, entry: Option<&str>| caller_from(Door::Legacy, open(setting), &one(id), &one(entry), &one(Some("scribe")));
         // Off (and unset): forged headers change nothing.
         for setting in ["", "off"] {
             assert_eq!(legacy(setting, Some("mallory"), Some(&entry)), Ok(None));
@@ -2429,11 +2438,11 @@ mod tests {
         // Required: the legacy door is shut, with or without headers.
         assert_eq!(legacy("required", Some("mallory"), Some(&entry)).unwrap_err().code, DOOR_LEGACY_SHUT);
         assert_eq!(legacy("required", None, None).unwrap_err().code, DOOR_LEGACY_SHUT);
-        // A typo never opens a door, and the refusal does not repeat it.
-        for door in [Door::Legacy, Door::Relay] {
-            let refusal = caller_from(door, "on-SECRET", &one(Some("a")), &one(Some(&entry)), &[]).unwrap_err();
-            assert_eq!(refusal.code, DOOR_SETTING_INVALID);
-            assert!(!refusal.message.contains("SECRET"), "{}", refusal.message);
+        // F-068: a typo is a settings error (500), never an open door, and
+        // the error does not repeat the value.
+        for bad in ["on-SECRET", "OFF", "required ", "on"] {
+            let why = legacy_door_open(bad).unwrap_err();
+            assert!(!why.contains("SECRET"), "{why}");
         }
     }
 
@@ -2450,7 +2459,7 @@ mod tests {
     #[test]
     fn a_squire_is_an_optional_note() {
         let entry = one(Some(&format!("bus-1/42/{HASH}")));
-        let with = |squire: &[Option<String>]| caller_from(Door::Relay, "off", &one(Some("alice")), &entry, squire);
+        let with = |squire: &[Option<String>]| caller_from(Door::Relay, true, &one(Some("alice")), &entry, squire);
         assert_eq!(with(&[]).unwrap().unwrap().squire, "");
         assert_eq!(with(&one(Some("scribe-2"))).unwrap().unwrap().squire, "scribe-2");
         assert_eq!(with(&one(Some("scribe-2"))).unwrap().unwrap().stamp().squire, "scribe-2");
@@ -2531,7 +2540,7 @@ mod tests {
     fn a_repeated_or_unreadable_header_is_refused() {
         let text = |v: &str| Some(v.to_string());
         let entry = [text(&format!("bus-1/42/{HASH}"))];
-        let refused = |ids: &[Option<String>]| caller_from(Door::Relay, "required", ids, &entry, &[]).unwrap_err();
+        let refused = |ids: &[Option<String>]| caller_from(Door::Relay, false, ids, &entry, &[]).unwrap_err();
         let repeated = door_refusal(DOOR_HEADER_REPEATED, format!("repeated header {H_IDENTITY}"));
         assert_eq!(refused(&[text("alice"), text("mallory")]), repeated);
         assert_eq!(refused(&[text("alice"), text("alice")]), repeated);
@@ -2539,11 +2548,11 @@ mod tests {
         assert_eq!(refused(&[text("alice"), None]), repeated);
         let twice = [entry[0].clone(), entry[0].clone()];
         assert_eq!(
-            caller_from(Door::Relay, "required", &[text("alice")], &twice, &[]).unwrap_err(),
+            caller_from(Door::Relay, false, &[text("alice")], &twice, &[]).unwrap_err(),
             door_refusal(DOOR_HEADER_REPEATED, format!("repeated header {H_LEDGER_ENTRY}"))
         );
         // The legacy door: still ignored, however many there are.
-        assert_eq!(caller_from(Door::Legacy, "off", &[text("alice"), None], &twice, &[]), Ok(None));
+        assert_eq!(caller_from(Door::Legacy, true, &[text("alice"), None], &twice, &[]), Ok(None));
     }
 
     #[test]
