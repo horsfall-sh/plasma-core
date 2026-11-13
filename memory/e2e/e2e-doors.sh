@@ -50,6 +50,16 @@ r=$(legacy memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "legacy dele
 ok "the record is kept" "old door wrote this" "$($RC HGET $K text)"; ok "not live" "^0$" "$($RC HGET $K active)"; ok "deleted by nobody verified" "^unverified$" "$($RC HGET $K deleted_by)"
 ok "legacy recall hides it" "^0$" "$(legacy memory_recall '{"scope":"site","query":"old door wrote"}' | grep -c 'the old door wrote this')"
 r=$(relay bob 3 memory_delete "{\"scope\":\"site\",\"key\":\"$V\"}"); ok "relay delete keeps a tombstone" "^1$" "$($RC EXISTS $V)"
+# --- a verified delete stays deleted: the legacy door cannot bring the record back ---
+W='{"scope":"site","entity_type":"gotcha","text":"the relay wrote this","root_cause":"x"}'
+r=$(legacy memory_remember "$W"); ok "legacy write of a text a verified caller deleted: refused" "^ERROR: .*only a verified caller can store it again" "$r"
+ok "the tombstone is as it was" "^0 bob$" "$($RC HGET $V active) $($RC HGET $V deleted_by)"
+ok "legacy recall still hides it" "^0$" "$(legacy memory_recall '{"scope":"site","query":"relay wrote this"}' | grep -c 'the relay wrote this')"
+r=$(relay bob 11 memory_delete "{\"scope\":\"site\",\"key\":\"$V\"}"); ok "a second delete of a hidden tombstone changes nothing" "^already deleted" "$r"
+# The state a legacy write could leave before this rule (active again, delete marks still on): a delete acts on it.
+$RC HSET $V active 1 >/dev/null
+r=$(relay bob 12 memory_delete "{\"scope\":\"site\",\"key\":\"$V\"}"); ok "a deleted record that is active again can be deleted" "^deleted " "$r"; ok "and is hidden again" "^0$" "$($RC HGET $V active)"
+r=$(relay alice 13 memory_remember "$W"); ok "a verified caller can store it again" "^stored .*key=$V" "$r"; ok "clean: active, no delete mark" "^1 0$" "$($RC HGET $V active) $($RC HGET $V deleted_at)"
 # --- the index: the legacy door's claim stands, a verified caller writes only its own rows ---
 A='{"scope":"site","agent":"shared","path":"docs/notes/doors.md","title":"doors note","hash":"abcdef1","summary":"an indexed note"}'
 r=$(legacy artifact_index_put "$A"); ok "legacy index put under any name" "^artifact new key=art:site:shared:" "$r"; ok "its row is marked unverified" "^unverified$" "$($RC HGET "$(key)" updated_by)"

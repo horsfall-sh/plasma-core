@@ -1708,6 +1708,30 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_door_cannot_write_over_a_verified_tombstone() {
+        // Nobody verified wrote it: as before, deleted or not.
+        assert_eq!(legacy_write_over("", ""), LegacyWrite::Plain);
+        assert_eq!(legacy_write_over("", "0"), LegacyWrite::Plain);
+        assert_eq!(legacy_write_over("", "500"), LegacyWrite::Plain);
+        // A verified record that is live: served, source kept.
+        assert_eq!(legacy_write_over("bus-1/42", ""), LegacyWrite::KeepSource);
+        assert_eq!(legacy_write_over("bus-1/42", "0"), LegacyWrite::KeepSource);
+        // A verified record that is deleted: refused.
+        assert_eq!(legacy_write_over("bus-1/42", "500"), LegacyWrite::Refused);
+    }
+
+    #[test]
+    fn a_deleted_record_that_is_still_active_can_be_deleted_again() {
+        assert!(is_hidden_tombstone("500", "0"));
+        // An episode's tombstone, and a record with no `active` field.
+        assert!(is_hidden_tombstone("500", ""));
+        // The state a legacy write could leave before this rule: served, so not hidden.
+        assert!(!is_hidden_tombstone("500", "1"));
+        assert!(!is_hidden_tombstone("0", "1"));
+        assert!(!is_hidden_tombstone("", "0"));
+    }
+
+    #[test]
     fn a_tombstone_hides_the_record_and_removes_nothing() {
         let f = flat(&tombstone_args("mem:site:x", &who(), 500));
         assert_eq!(f[0], "mem:site:x");
@@ -1851,6 +1875,36 @@ mod tests {
 pub async fn has_ledger_entry(conn: &Connection, key: &str) -> Result<bool> {
     let f = conn.execute("HGET", vec![p(key), p("ledger_id")]).await.map_err(|e| anyhow!("HGET(ledger_id): {e:?}"))?;
     Ok(!field_str(&f, 0).is_empty())
+}
+
+/// What the legacy door may do with a write that lands on an existing key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyWrite {
+    /// No verified caller wrote the record, or there is none: the write is as before.
+    Plain,
+    /// A verified caller wrote it: the write is served and the stored `source` stays.
+    KeepSource,
+    /// A verified caller wrote it and it is deleted: the write is refused. The legacy
+    /// door cannot bring back what was deleted; only a verified caller can.
+    Refused,
+}
+
+/// [`LegacyWrite`] from two fields of the stored record. Pure.
+pub fn legacy_write_over(ledger_id: &str, deleted_at: &str) -> LegacyWrite {
+    match (ledger_id.is_empty(), is_deleted(deleted_at)) {
+        (true, _) => LegacyWrite::Plain,
+        (false, false) => LegacyWrite::KeepSource,
+        (false, true) => LegacyWrite::Refused,
+    }
+}
+
+/// [`legacy_write_over`] for the record stored at `key`, in one read.
+pub async fn legacy_write(conn: &Connection, key: &str) -> Result<LegacyWrite> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_at")])
+        .await
+        .map_err(|e| anyhow!("HMGET(legacy_write): {e:?}"))?;
+    Ok(legacy_write_over(&field_str(&f, 0), &field_str(&f, 1)))
 }
 
 /// The hash that counts requests by the door they came through. Outside the
@@ -2078,20 +2132,28 @@ fn tombstone_args(key: &str, who: &Provenance, now: i64) -> Vec<RedisParameter> 
     ]
 }
 
+/// Whether a record with these two fields is a tombstone that hides it: deleted,
+/// and not active. A record marked deleted that is still active is served by the
+/// lanes that look at `active` alone, so it is not one, and a delete must act on it.
+pub fn is_hidden_tombstone(deleted_at: &str, active: &str) -> bool {
+    is_deleted(deleted_at) && active != "1"
+}
+
 /// Delete by tombstone: the record stops being live (`active=0`, so recall and
 /// the brief no longer serve it) and records who deleted it and when. Nothing
 /// is removed. Returns `false`, and writes nothing, when it is already a
-/// tombstone. The caller MUST verify the key's scope first, as for [`delete`].
+/// tombstone that hides the record ([`is_hidden_tombstone`]). The caller MUST
+/// verify the key's scope first, as for [`delete`].
 ///
 /// Limit of this version: the check and the write are two commands. Two
 /// deletes of one record at the same moment can both return `true`, and the
 /// record then names the later one. Nothing is lost: each has its ledger row.
 pub async fn tombstone(conn: &Connection, key: &str, who: &Provenance, now: i64) -> Result<bool> {
     let f = conn
-        .execute("HMGET", vec![p(key), p("deleted_at")])
+        .execute("HMGET", vec![p(key), p("deleted_at"), p("active")])
         .await
         .map_err(|e| anyhow!("HMGET(tombstone): {e:?}"))?;
-    if is_deleted(&field_str(&f, 0)) {
+    if is_hidden_tombstone(&field_str(&f, 0), &field_str(&f, 1)) {
         return Ok(false);
     }
     conn.execute("HSET", tombstone_args(key, who, now))

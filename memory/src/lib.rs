@@ -758,9 +758,16 @@ fn is_ledger_id(v: &str) -> bool {
     v.split_once('/').is_some_and(|(relay, index)| is_id(relay) && is_index(index))
 }
 
+/// Why the legacy door refuses a write over a record a verified caller wrote and
+/// someone deleted. Without this the write would make the record active again
+/// with its delete marks still on it: served, and no longer deletable.
+const LEGACY_OVER_TOMBSTONE: &str =
+    "this text was written by a verified caller and is deleted: only a verified caller can store it again";
+
 /// Record on `meta` where a write of new text comes from: the verified
 /// caller's stamp ([`provenance`]), or, through the legacy door, whether the
-/// record it lands on carries a verified `source` that must be kept.
+/// record it lands on carries a verified `source` that must be kept. A legacy
+/// write that lands on a verified tombstone is refused, and nothing is written.
 async fn set_origin(
     meta: &mut store::WriteMeta,
     conn: &spin_sdk::redis::Connection,
@@ -769,8 +776,18 @@ async fn set_origin(
     priors: &[String],
 ) -> Result<(), String> {
     meta.caller = provenance(conn, caller, own_key, priors).await?;
-    meta.keep_source = caller.is_none() && store::has_ledger_entry(conn, own_key).await.map_err(|e| e.to_string())?;
+    meta.keep_source = caller.is_none() && legacy_keeps_source(conn, own_key).await?;
     Ok(())
+}
+
+/// For a legacy-door write that lands on `own_key`: whether the stored `source`
+/// must be kept. An error when the write is refused ([`LEGACY_OVER_TOMBSTONE`]).
+async fn legacy_keeps_source(conn: &spin_sdk::redis::Connection, own_key: &str) -> Result<bool, String> {
+    match store::legacy_write(conn, own_key).await.map_err(|e| e.to_string())? {
+        store::LegacyWrite::Plain => Ok(false),
+        store::LegacyWrite::KeepSource => Ok(true),
+        store::LegacyWrite::Refused => Err(LEGACY_OVER_TOMBSTONE.to_string()),
+    }
 }
 
 /// The provenance of a write of new text. `own_key` is the key the new record
@@ -1103,6 +1120,10 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             store::ensure_index(&conn, vec.len()).await;
             let own_key = store::episode_key_for(a.scope.as_str(), &a.session_id, &a.text);
             let who = provenance(&conn, caller, &own_key, &[]).await?;
+            if caller.is_none() {
+                // The same rule as for a record: no legacy write over a verified tombstone.
+                legacy_keeps_source(&conn, &own_key).await?;
+            }
             let key = store::ingest_episode(&conn, a.scope.as_str(), &a.session_id, a.created_at, &a.text, &vec, who.as_ref())
                 .await
                 .map_err(|e| e.to_string())?;
