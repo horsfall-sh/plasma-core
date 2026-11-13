@@ -11,7 +11,7 @@ mod store;
 use embedder::{Embedder, OllamaEmbedder};
 use http_body_util::BodyExt;
 use ontology::{
-    CandidatesArgs, DeleteArgs, DistillCandidateArgs, EpisodeArgs, EpisodesSinceArgs, NnArgs,
+    ByLedgerArgs, CandidatesArgs, DeleteArgs, DistillCandidateArgs, EpisodeArgs, EpisodesSinceArgs, NnArgs,
     PromoteArgs, RecallArgs, RememberArgs, ResolveArgs, RollbackArgs, SessionBriefArgs, StatsArgs,
 };
 use serde_json::{Value, json};
@@ -31,7 +31,11 @@ async fn handle(req: Request) -> impl IntoResponse {
         .and_then(|h| h.to_str().ok())
         .map(|s| s.to_string())
         .unwrap_or_default();
-    let header = |name: &str| req.headers().get(name).and_then(|h| h.to_str().ok()).map(str::to_string);
+    // Every value of a header, `None` for one that is not text: a repeated or
+    // unreadable relay header is refused below, never picked from.
+    let header = |name: &str| -> Vec<Option<String>> {
+        req.headers().get_all(name).iter().map(|h| h.to_str().ok().map(str::to_string)).collect()
+    };
     let (h_id, h_entry) = (header(H_IDENTITY), header(H_LEDGER_ENTRY));
 
     // Route: MCP lives at /mcp (the trigger is a catch-all).
@@ -50,8 +54,11 @@ async fn handle(req: Request) -> impl IntoResponse {
     }
 
     // --- policy gateway, step 2: the verified caller (off unless configured) ---
-    let setting = spin_sdk::variables::get("caller_headers").await.unwrap_or_default();
-    let caller = match caller_from(&setting, h_id.as_deref(), h_entry.as_deref()) {
+    let setting = match caller_setting(spin_sdk::variables::get("caller_headers").await) {
+        Ok(s) => s,
+        Err(e) => return resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", e),
+    };
+    let caller = match caller_from(&setting, &h_id, &h_entry) {
         Ok(c) => c,
         Err(e) => return resp(StatusCode::FORBIDDEN, "text/plain", e),
     };
@@ -297,6 +304,18 @@ fn tools_list() -> Value {
                     "reason": {"type":"string"}
                 }
             }
+        },
+        {
+            "name": "memory_by_ledger",
+            "description": "What became of the one write call that used a relay ledger entry: its state (intent = started, end not recorded; done; error), tool, caller, request hash, the record it acted on and that record's status now (live/candidate/superseded/deleted/absent). Read-only, no embedding. Only for a server that verifies its callers.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["scope", "ledger_id"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "ledger_id": {"type":"string","description":"<relay id>/<index>"}
+                }
+            }
         }
     ]})
 }
@@ -336,30 +355,71 @@ impl Caller {
     fn has_ledger_entry(&self) -> bool {
         !self.ledger_id.ends_with(&format!("/{NO_ENTRY}"))
     }
+
+    /// The stamp for an action that writes no new text (delete, promote,
+    /// resolve, rollback): the caller did it, under this ledger entry.
+    fn stamp(&self) -> store::Provenance {
+        store::Provenance {
+            written_by: self.id.clone(),
+            first_written_by: self.id.clone(),
+            updated_by: self.id.clone(),
+            ledger_id: self.ledger_id.clone(),
+            request_hash: self.request_hash.clone(),
+        }
+    }
+}
+
+/// The `caller_headers` setting as the server read it. A manifest from before
+/// the setting existed does not define it, and that means off. Any other
+/// failure to read it is an error: an unreadable setting must stop the request,
+/// never turn the check off.
+fn caller_setting(read: Result<String, spin_sdk::variables::Error>) -> Result<String, String> {
+    match read {
+        Ok(v) => Ok(v),
+        Err(spin_sdk::variables::Error::Undefined(_)) => Ok(String::new()),
+        Err(_) => Err("the caller_headers setting could not be read".into()),
+    }
 }
 
 /// Decide who the caller is from the `caller_headers` setting and the two
-/// relay headers.
+/// relay headers. Each header is given as every value the request carried,
+/// `None` for a value that is not text.
 ///
 /// - `""` or `"off"` (the default): the headers are ignored and nothing about
 ///   the server changes. Any holder of the bearer token could set them, so they
 ///   mean nothing unless the relay is the only holder.
-/// - `"required"`: every request must carry both, well formed, or it is
-///   refused. Use it only where the relay is the sole holder of the token.
+/// - `"required"`: every request must carry each header exactly once, well
+///   formed, or it is refused. Use it only where the relay is the sole holder
+///   of the token.
 /// - anything else is refused: a typo must not silently turn the check off.
-fn caller_from(setting: &str, identity: Option<&str>, ledger_entry: Option<&str>) -> Result<Option<Caller>, String> {
+fn caller_from(setting: &str, identity: &[Option<String>], ledger_entry: &[Option<String>]) -> Result<Option<Caller>, String> {
     match setting {
         "" | "off" => return Ok(None),
         "required" => {}
-        other => return Err(format!("caller_headers must be 'off' or 'required', not '{other}'")),
+        _ => return Err("caller_headers must be 'off' or 'required'".into()),
     }
-    let id = identity.ok_or_else(|| format!("missing header {H_IDENTITY}"))?;
-    let entry = ledger_entry.ok_or_else(|| format!("missing header {H_LEDGER_ENTRY}"))?;
+    let id = only_value(H_IDENTITY, identity)?;
+    let entry = only_value(H_LEDGER_ENTRY, ledger_entry)?;
     if !is_id(id) {
         return Err(format!("malformed header {H_IDENTITY}"));
     }
+    // The name stored for a record that predates provenance is nobody's identity.
+    if id == store::UNATTRIBUTED {
+        return Err(format!("header {H_IDENTITY} names a reserved identity"));
+    }
     let (ledger_id, request_hash) = split_ledger_entry(entry).ok_or_else(|| format!("malformed header {H_LEDGER_ENTRY}"))?;
     Ok(Some(Caller { id: id.to_string(), ledger_id, request_hash }))
+}
+
+/// The one value of header `name`. A header sent twice is refused: which of two
+/// values a proxy or this server would pick is not something to depend on.
+fn only_value<'a>(name: &str, values: &'a [Option<String>]) -> Result<&'a str, String> {
+    match values {
+        [] => Err(format!("missing header {name}")),
+        [Some(v)] => Ok(v),
+        [None] => Err(format!("malformed header {name}")),
+        _ => Err(format!("repeated header {name}")),
+    }
 }
 
 /// An identity or relay id: 1-63 bytes of `[a-z0-9._:-]`.
@@ -369,71 +429,125 @@ fn is_id(v: &str) -> bool {
         && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
+/// A ledger index: a decimal number of at most 20 digits with no leading zero.
+fn is_index(v: &str) -> bool {
+    v == "0" || (!v.is_empty() && v.len() <= 20 && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Split `<relay id>/<index>/<request hash>` into the ledger id
-/// (`<relay id>/<index>`) and the hash. The index is a decimal number with no
-/// leading zero, or `-`. The hash is 64 lower-case hex digits. Anything else is
-/// `None`: a value is refused, never repaired.
+/// (`<relay id>/<index>`) and the hash. The index is a number ([`is_index`]) or
+/// `-`. The hash is 64 lower-case hex digits. Anything else is `None`: a value
+/// is refused, never repaired.
 fn split_ledger_entry(v: &str) -> Option<(String, String)> {
     let mut parts = v.split('/');
     let (relay, index, hash) = (parts.next()?, parts.next()?, parts.next()?);
-    let index_ok = index == NO_ENTRY
-        || index == "0"
-        || (index.len() <= 20 && !index.starts_with('0') && !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()));
+    let index_ok = index == NO_ENTRY || is_index(index);
     let hash_ok = hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     (parts.next().is_none() && is_id(relay) && index_ok && hash_ok).then(|| (format!("{relay}/{index}"), hash.to_string()))
 }
 
-/// The provenance of a write that replaces `replaced` (the new record's own
-/// key first, then any earlier versions). `None` without a verified caller.
+/// Whether `v` is the id of a ledger entry a write can have: `<relay id>/<index>`.
+fn is_ledger_id(v: &str) -> bool {
+    v.split_once('/').is_some_and(|(relay, index)| is_id(relay) && is_index(index))
+}
+
+/// The provenance of a write of new text. `own_key` is the key the new record
+/// will have; `priors` are the live versions a keyed update replaces. `None`
+/// without a verified caller.
+///
+/// The authors are read here and written later by the caller of this function,
+/// with no lock between. Two first writes of one text racing each other can
+/// both read "no record", and the later write then names itself as the author.
+/// Both are verified callers and both calls are in the ledger, so the stamp is
+/// never a forged one; it can only name the second of two honest writers.
 async fn provenance(
     conn: &spin_sdk::redis::Connection,
     caller: Option<&Caller>,
-    replaced: &[String],
+    own_key: &str,
+    priors: &[String],
 ) -> Result<Option<store::Provenance>, String> {
     let Some(c) = caller else { return Ok(None) };
-    let prior = store::prior_author(conn, replaced).await.map_err(|e| e.to_string())?;
+    let own = store::stored_authors(conn, own_key).await.map_err(|e| e.to_string())?;
+    let mut prior = None;
+    for key in priors.iter().filter(|k| k.as_str() != own_key) {
+        prior = store::stored_authors(conn, key).await.map_err(|e| e.to_string())?;
+        if prior.is_some() {
+            break;
+        }
+    }
+    let authors = store::authors(own.as_ref(), prior.as_ref(), &c.id);
     Ok(Some(store::Provenance {
-        written_by: store::first_author(prior.as_deref(), &c.id),
-        updated_by: c.id.clone(),
-        ledger_id: c.ledger_id.clone(),
-        request_hash: c.request_hash.clone(),
+        written_by: authors.written_by,
+        first_written_by: authors.first_written_by,
+        ..c.stamp()
     }))
 }
 
 /// The record a write tool acted on: its `key` argument, else the first
-/// `key=` in its reply. Empty when there is none (a rollback by run).
+/// `key=` in its reply, else `run:<run_id>` for a rollback of a whole run.
+/// Empty when there is none of these.
 fn audit_key(args: &Value, reply: &Value) -> String {
     if let Some(k) = args.get("key").and_then(|k| k.as_str()) {
         return k.to_string();
     }
     let text = reply["content"][0]["text"].as_str().unwrap_or("");
-    text.split("key=")
-        .nth(1)
-        .map(|rest| rest.chars().take_while(|c| !c.is_whitespace() && *c != ']').collect())
-        .unwrap_or_default()
+    if let Some(rest) = text.split("key=").nth(1) {
+        return rest.chars().take_while(|c| !c.is_whitespace() && *c != ']').collect();
+    }
+    args.get("run_id").and_then(|r| r.as_str()).map(|r| format!("run:{r}")).unwrap_or_default()
 }
 
+/// Run one tool. A write by a verified caller is bracketed by its ledger row:
+/// the entry is claimed before the tool runs (so one entry allows one call,
+/// and a replayed call is refused before it changes anything), and the row is
+/// closed with the outcome after. The audit entry follows a successful write.
 async fn tools_call(params: Value, caller: Option<&Caller>) -> Result<Value, String> {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
-    let is_write = WRITE_TOOLS.contains(&name);
-    if is_write && caller.is_some_and(|c| !c.has_ledger_entry()) {
+    let Some(c) = caller.filter(|_| WRITE_TOOLS.contains(&name)) else {
+        return run_tool(name, args, caller).await;
+    };
+    if !c.has_ledger_entry() {
         return Err(format!("{name} changes stored state, so the call needs a ledger entry"));
     }
-    let reply = run_tool(name, args.clone(), caller).await?;
-    // One audit entry for every write by a verified caller.
-    if let Some(c) = caller.filter(|_| is_write) {
-        let scope = args.get("scope").and_then(|s| s.as_str()).unwrap_or("");
-        let (key, ts) = (audit_key(&args, &reply), now_secs().to_string());
-        let conn = redis_conn().await?;
-        store::audit(
-            &conn,
-            scope,
-            &[("action", name), ("by", &c.id), ("ledger_id", &c.ledger_id), ("request_hash", &c.request_hash), ("key", &key), ("ts", &ts)],
-        )
-        .await
-        .map_err(|e| format!("the write was applied, but its audit entry failed: {e}"))?;
+    // The row keeps the scope only when it is a real one; `memory_by_ledger`
+    // answers by scope, so a call that named none is found by nobody.
+    let scope = args
+        .get("scope")
+        .and_then(|s| serde_json::from_value::<ontology::Scope>(s.clone()).ok())
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    let conn = redis_conn().await?;
+    let call = store::LedgerEntry {
+        tool: name.to_string(),
+        by: c.id.clone(),
+        request_hash: c.request_hash.clone(),
+        scope: scope.to_string(),
+        ..Default::default()
+    };
+    if !store::claim_ledger_entry(&conn, &c.ledger_id, &call, now_secs()).await.map_err(|e| e.to_string())? {
+        return Err(format!("ledger entry {} was already used; a ledger entry allows one call", c.ledger_id));
     }
+    let reply = match run_tool(name, args.clone(), caller).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            return Err(match store::close_ledger_entry(&conn, &c.ledger_id, "error", "", now_secs()).await {
+                Ok(()) => e,
+                Err(close) => format!("{e} (and its ledger entry could not be closed: {close})"),
+            });
+        }
+    };
+    let (key, ts) = (audit_key(&args, &reply), now_secs().to_string());
+    store::close_ledger_entry(&conn, &c.ledger_id, "done", &key, now_secs())
+        .await
+        .map_err(|e| format!("the write was applied, but its ledger entry could not be closed: {e}"))?;
+    store::audit(
+        &conn,
+        scope,
+        &[("action", name), ("by", &c.id), ("ledger_id", &c.ledger_id), ("request_hash", &c.request_hash), ("key", &key), ("ts", &ts)],
+    )
+    .await
+    .map_err(|e| format!("the write was applied, but its audit entry failed: {e}"))?;
     Ok(reply)
 }
 
@@ -495,8 +609,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 let priors = store::find_live_keyed(&conn, scope, ns, nr)
                     .await
                     .map_err(|e| e.to_string())?;
-                let replaced = [vec![store::key_for(scope, etype, &a.text)], priors.clone()].concat();
-                meta.caller = provenance(&conn, caller, &replaced).await?;
+                meta.caller = provenance(&conn, caller, &store::key_for(scope, etype, &a.text), &priors).await?;
                 // Step 3: Invariant carve-out — fail closed BEFORE any mutation.
                 // If any prior live record for the key is an **Invariant**, REFUSE
                 // the auto-stamp and quarantine the proposed fact instead.
@@ -539,7 +652,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 )));
             }
 
-            meta.caller = provenance(&conn, caller, &[store::key_for(scope, etype, &a.text)]).await?;
+            meta.caller = provenance(&conn, caller, &store::key_for(scope, etype, &a.text), &[]).await?;
             let key = store::remember(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -636,7 +749,9 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let vec = embedder_from_vars().await?.embed(&doc_text(&a.text).await).await.map_err(|e| e.to_string())?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, vec.len()).await;
-            let key = store::ingest_episode(&conn, a.scope.as_str(), &a.session_id, a.created_at, &a.text, &vec)
+            let own_key = store::episode_key_for(a.scope.as_str(), &a.session_id, &a.text);
+            let who = provenance(&conn, caller, &own_key, &[]).await?;
+            let key = store::ingest_episode(&conn, a.scope.as_str(), &a.session_id, a.created_at, &a.text, &vec, who.as_ref())
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(tool_text(format!("episode stored — scope={} session={} key={}", a.scope.as_str(), a.session_id, key)))
@@ -666,7 +781,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             }
             let snippet: String = rec.text.chars().take(80).collect();
             // A verified caller's delete is a tombstone: nothing is removed.
-            if let Some(who) = provenance(&conn, caller, &[]).await? {
+            if let Some(who) = caller.map(Caller::stamp) {
                 let done = store::tombstone(&conn, &a.key, &who, now_secs()).await.map_err(|e| e.to_string())?;
                 return Ok(tool_text(format!(
                     "{} — scope={} key={} by={} (kept as a tombstone; was: {snippet})",
@@ -834,7 +949,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let etype = a.entity_type.as_str();
             let exempt = a.entity_type.decay_exempt();
             let now = now_secs();
-            meta.caller = provenance(&conn, caller, &[store::key_for(scope, etype, &a.text)]).await?;
+            meta.caller = provenance(&conn, caller, &store::key_for(scope, etype, &a.text), &[]).await?;
             // ALWAYS the candidate lane (kind=candidate). Promotion is a separate,
             // gated, audited call (memory_promote, ADR 0020) — never implicit here.
             let key = store::remember_candidate(&conn, scope, etype, exempt, now, &a.text, "distiller", &meta, &vec)
@@ -878,7 +993,8 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let conn = redis_conn().await?; // no-embed: the candidate's vector is reused
             store::ensure_index(&conn, index_dim().await).await;
             let merge = a.merge_derived_from.clone().unwrap_or_default();
-            let out = store::promote(&conn, a.scope.as_str(), &a.key, &a.run_id, &a.gate, &merge, now_secs())
+            let who = caller.map(Caller::stamp);
+            let out = store::promote(&conn, a.scope.as_str(), &a.key, &a.run_id, &a.gate, &merge, now_secs(), who.as_ref())
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(tool_text(format!(
@@ -892,7 +1008,8 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             a.validate()?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, index_dim().await).await;
-            store::resolve_candidate(&conn, a.scope.as_str(), &a.key, &a.run_id, &a.resolution, &a.reason, a.duplicate_of.as_deref(), now_secs())
+            let who = caller.map(Caller::stamp);
+            store::resolve_candidate(&conn, a.scope.as_str(), &a.key, &a.run_id, &a.resolution, &a.reason, a.duplicate_of.as_deref(), now_secs(), who.as_ref())
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(tool_text(format!("resolved — scope={} key={} resolution={}", a.scope.as_str(), a.key, a.resolution)))
@@ -903,7 +1020,8 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             a.validate()?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, index_dim().await).await;
-            let rep = store::rollback(&conn, a.scope.as_str(), a.key.as_deref(), a.run_id.as_deref(), &a.reason, now_secs())
+            let who = caller.map(Caller::stamp);
+            let rep = store::rollback(&conn, a.scope.as_str(), a.key.as_deref(), a.run_id.as_deref(), &a.reason, now_secs(), who.as_ref())
                 .await
                 .map_err(|e| e.to_string())?;
             let skipped = rep.skipped.iter().map(|(k, w)| format!("{k} ({w})")).collect::<Vec<_>>().join("; ");
@@ -912,6 +1030,36 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 rep.rolled_back.len(), a.scope.as_str(), rep.rolled_back.join("|"),
                 rep.restored.len(), rep.restored.join("|"), if skipped.is_empty() { "none".into() } else { skipped }
             )))
+        }
+        "memory_by_ledger" => {
+            let a: ByLedgerArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            if !is_ledger_id(&a.ledger_id) {
+                return Err("ledger_id must be '<relay id>/<index>'".into());
+            }
+            let scope = a.scope.as_str();
+            let conn = redis_conn().await?; // no-embed
+            // An entry used in another scope is reported exactly as an unused
+            // one, so this tool tells a caller nothing about other scopes.
+            let entry = store::ledger_entry(&conn, &a.ledger_id).await.map_err(|e| e.to_string())?;
+            let Some(e) = entry.filter(|e| e.scope == scope) else {
+                return Ok(tool_text(format!("no call in scope={scope} used ledger entry {}", a.ledger_id)));
+            };
+            // The status of the record the call acted on, when it names one of
+            // this scope (a rollback of a whole run names the run instead).
+            let record = if e.key.starts_with(&format!("mem:{scope}:")) {
+                store::record_status(&conn, &e.key).await.map_err(|e| e.to_string())?
+            } else {
+                ""
+            };
+            Ok(tool_text(
+                json!({
+                    "ledger_id": a.ledger_id, "scope": scope, "state": e.state, "tool": e.tool, "by": e.by,
+                    "request_hash": e.request_hash, "key": e.key, "record": record
+                })
+                .to_string(),
+            ))
         }
         _ => Err(format!("unknown tool: {name}")),
     }
@@ -1414,31 +1562,85 @@ mod tests {
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+    /// `caller_from` for a request that carries each header at most once.
+    fn caller(setting: &str, id: Option<&str>, entry: Option<&str>) -> Result<Option<Caller>, String> {
+        let one = |v: Option<&str>| v.map(|v| Some(v.to_string())).into_iter().collect::<Vec<_>>();
+        caller_from(setting, &one(id), &one(entry))
+    }
+
     #[test]
     fn caller_headers_are_ignored_unless_required() {
         let entry = format!("bus-1/42/{HASH}");
         // Off (and unset): forged headers change nothing.
         for setting in ["", "off"] {
-            assert_eq!(caller_from(setting, Some("mallory"), Some(&entry)), Ok(None));
-            assert_eq!(caller_from(setting, None, None), Ok(None));
+            assert_eq!(caller(setting, Some("mallory"), Some(&entry)), Ok(None));
+            assert_eq!(caller(setting, None, None), Ok(None));
         }
-        // A typo never turns the check off.
-        assert!(caller_from("on", Some("a"), Some(&entry)).is_err());
+        // A typo never turns the check off, and the refusal does not repeat it.
+        let refusal = caller("on-SECRET", Some("a"), Some(&entry)).unwrap_err();
+        assert!(!refusal.contains("SECRET"), "{refusal}");
+    }
+
+    #[test]
+    fn only_an_undefined_setting_means_off() {
+        use spin_sdk::variables::Error;
+        assert_eq!(caller_setting(Ok("required".into())), Ok("required".into()));
+        // A manifest from before the setting existed.
+        assert_eq!(caller_setting(Err(Error::Undefined("caller_headers".into()))), Ok(String::new()));
+        // A setting that could not be read never turns the check off.
+        for e in [Error::Provider("down".into()), Error::InvalidName("x".into()), Error::Other("x".into())] {
+            assert!(caller_setting(Err(e)).is_err());
+        }
     }
 
     #[test]
     fn a_required_caller_needs_both_headers_well_formed() {
         let entry = format!("bus-1/42/{HASH}");
-        let ok = caller_from("required", Some("red-keep"), Some(&entry)).unwrap().unwrap();
+        let ok = caller("required", Some("red-keep"), Some(&entry)).unwrap().unwrap();
         assert_eq!((ok.id.as_str(), ok.ledger_id.as_str(), ok.request_hash.as_str()), ("red-keep", "bus-1/42", HASH));
         assert!(ok.has_ledger_entry());
-        let bad = |id, entry| caller_from("required", id, entry).unwrap_err();
+        let bad = |id, entry| caller("required", id, entry).unwrap_err();
         assert!(bad(None, Some(entry.as_str())).contains(H_IDENTITY));
         assert!(bad(Some("a"), None).contains(H_LEDGER_ENTRY));
         let long_id = "a".repeat(64);
         for id in ["", "Red Keep", "a\nb", "a/b", long_id.as_str()] {
             assert_eq!(bad(Some(id), Some(entry.as_str())), format!("malformed header {H_IDENTITY}"), "{id:?}");
         }
+        // The name kept for records of unknown author is nobody's identity.
+        assert!(bad(Some(store::UNATTRIBUTED), Some(entry.as_str())).contains("reserved"));
+    }
+
+    #[test]
+    fn a_repeated_or_unreadable_header_is_refused() {
+        let text = |v: &str| Some(v.to_string());
+        let entry = [text(&format!("bus-1/42/{HASH}"))];
+        let refused = |ids: &[Option<String>]| caller_from("required", ids, &entry).unwrap_err();
+        assert_eq!(refused(&[text("alice"), text("mallory")]), format!("repeated header {H_IDENTITY}"));
+        assert_eq!(refused(&[text("alice"), text("alice")]), format!("repeated header {H_IDENTITY}"));
+        assert_eq!(refused(&[None]), format!("malformed header {H_IDENTITY}"));
+        assert_eq!(refused(&[text("alice"), None]), format!("repeated header {H_IDENTITY}"));
+        let twice = [entry[0].clone(), entry[0].clone()];
+        assert_eq!(caller_from("required", &[text("alice")], &twice).unwrap_err(), format!("repeated header {H_LEDGER_ENTRY}"));
+        // Off: still ignored, however many there are.
+        assert_eq!(caller_from("off", &[text("alice"), None], &twice), Ok(None));
+    }
+
+    #[test]
+    fn a_ledger_id_is_a_relay_id_and_an_index() {
+        for v in ["bus-1/0", "bus-1/42", "a/18446744073709551615"] {
+            assert!(is_ledger_id(v), "{v}");
+        }
+        for v in ["", "bus-1", "bus-1/-", "bus-1/042", "bus-1/4/2", "Bus/4", "/4", "bus-1/", "bus-1/4 "] {
+            assert!(!is_ledger_id(v), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn a_stamp_names_the_caller_and_the_ledger_entry() {
+        let c = caller("required", Some("alice"), Some(&format!("bus-1/42/{HASH}"))).unwrap().unwrap();
+        let s = c.stamp();
+        assert_eq!((s.written_by.as_str(), s.first_written_by.as_str(), s.updated_by.as_str()), ("alice", "alice", "alice"));
+        assert_eq!((s.ledger_id.as_str(), s.request_hash.as_str()), ("bus-1/42", HASH));
     }
 
     #[test]
@@ -1447,7 +1649,7 @@ mod tests {
         assert_eq!(split(format!("bus-1/0/{HASH}")), Some(("bus-1/0".into(), HASH.into())));
         assert_eq!(split(format!("bus-1/18446744073709551615/{HASH}")).map(|p| p.0), Some("bus-1/18446744073709551615".into()));
         // A read has no entry of its own.
-        let read = caller_from("required", Some("a"), Some(&format!("bus-1/-/{HASH}"))).unwrap().unwrap();
+        let read = caller("required", Some("a"), Some(&format!("bus-1/-/{HASH}"))).unwrap().unwrap();
         assert_eq!(read.ledger_id, "bus-1/-");
         assert!(!read.has_ledger_entry());
         let upper = HASH.to_uppercase();
@@ -1479,6 +1681,9 @@ mod tests {
         for t in WRITE_TOOLS {
             assert!(listed.contains(&format!("\"name\":\"{t}\"")), "{t} is not in tools/list");
         }
+        // The lookup is a read: it needs no ledger entry and uses none.
+        assert!(listed.contains("\"name\":\"memory_by_ledger\""));
+        assert!(!WRITE_TOOLS.contains(&"memory_by_ledger"));
     }
 
     #[test]
@@ -1486,7 +1691,9 @@ mod tests {
         let reply = tool_text("stored — scope=site type=gotcha key=mem:site:ab12 decay_exempt=false".into());
         assert_eq!(audit_key(&json!({"key": "mem:site:ff"}), &reply), "mem:site:ff");
         assert_eq!(audit_key(&json!({}), &reply), "mem:site:ab12");
-        assert_eq!(audit_key(&json!({}), &tool_text("rolled back 2 promotion(s)".into())), "");
+        let rolled_back = tool_text("rolled back 2 promotion(s)".into());
+        assert_eq!(audit_key(&json!({"run_id": "r7"}), &rolled_back), "run:r7");
+        assert_eq!(audit_key(&json!({}), &rolled_back), "");
     }
 
     #[test]

@@ -314,6 +314,22 @@ impl StatsArgs {
     }
 }
 
+/// Arguments for `memory_by_ledger`: what became of the write call that used
+/// one relay ledger entry. Read-only and no-embed. The shape of `ledger_id` is
+/// checked by the handler, which owns that grammar.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ByLedgerArgs {
+    pub scope: Scope,
+    pub ledger_id: String,
+}
+
+impl ByLedgerArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        reject_disabled_scope(self.scope)
+    }
+}
+
 /// Arguments for `memory_episodes_since` — the deterministic, time-sorted
 /// "episodes since the watermark" read (finding d). **No-embed.** `scope=project-b`
 /// is rejected outright and the query itself appends `-@scope:{project-b}` (ADR 0018

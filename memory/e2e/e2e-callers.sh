@@ -27,14 +27,16 @@ ok "written_by" "^alice$" "$($RC HGET $K written_by)"; ok "ledger_id" "^bus-e2e/
 # the same fact written again by someone else keeps its first author
 r=$(as bob 2 $H2 memory_remember "$G"); ok "rewrite as bob" "key=$K" "$r"
 ok "written_by kept" "^alice$" "$($RC HGET $K written_by)"; ok "updated_by" "^bob$" "$($RC HGET $K updated_by)"; ok "ledger_id follows the last write" "^bus-e2e/2$" "$($RC HGET $K ledger_id)"
-# a keyed update keeps the first author on the new version
+# a keyed update: the new version is its writer's, the fact's first author carries over
 r=$(as alice 3 $H1 memory_remember '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-b","subject":"svc:ollama","relation":"node"}'); V1=$(key "$r")
 r=$(as bob 4 $H2 memory_remember '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-1","subject":"svc:ollama","relation":"node"}'); V2=$(key "$r"); ok "keyed update supersedes" "superseded=1" "$r"
-ok "new version: written_by is the first author" "^alice$" "$($RC HGET $V2 written_by)"; ok "new version: updated_by" "^bob$" "$($RC HGET $V2 updated_by)"
+ok "new version: written_by is its writer" "^bob$" "$($RC HGET $V2 written_by)"; ok "new version: first_written_by is the first author" "^alice$" "$($RC HGET $V2 first_written_by)"
+ok "first version: first_written_by" "^alice$" "$($RC HGET $V1 first_written_by)"
 ok "old version untouched" "^alice$" "$($RC HGET $V1 updated_by)"
 # a record from before provenance has an unknown author, not the updater
 $RC HDEL $K written_by updated_by ledger_id request_hash claimed_source >/dev/null
-as bob 5 $H2 memory_remember "$G" >/dev/null; ok "old record -> unattributed" "^unattributed$" "$($RC HGET $K written_by)"
+$RC HDEL $K first_written_by >/dev/null
+as bob 5 $H2 memory_remember "$G" >/dev/null; ok "old record -> unattributed" "^unattributed$" "$($RC HGET $K written_by)"; ok "old record: first author unattributed" "^unattributed$" "$($RC HGET $K first_written_by)"
 # delete is a tombstone
 r=$(as bob 6 $H2 memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "delete" "^deleted .*by=bob" "$r"
 ok "record still exists" "^1$" "$($RC EXISTS $K)"; ok "text kept" "aof" "$($RC HGET $K text)"
@@ -44,7 +46,7 @@ r=$(as alice 8 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "sec
 r=$(as alice 9 $H1 memory_delete '{"scope":"site","key":"mem:project-b:0000000000000000"}'); ok "cross-scope delete refused" "not in scope" "$r"
 # writing a deleted fact again brings it back clean
 as alice 10 $H1 memory_remember "$G" >/dev/null
-ok "live again" "^1$" "$($RC HGET $K active)"; ok "tombstone cleared" "^0$" "$($RC HGET $K deleted_at)"
+ok "live again" "^1$" "$($RC HGET $K active)"; ok "tombstone cleared" "^0$" "$($RC HGET $K deleted_at)"; ok "deleted_ledger_id cleared" "^$" "$($RC HGET $K deleted_ledger_id)"
 r=$(as alice - $H1 memory_recall '{"scope":"site","query":"redis readiness aof"}'); ok "recall serves it again" "loading aof" "$r"
 # a write without a ledger entry is refused, and nothing is written
 r=$(as alice - $H1 memory_remember '{"scope":"site","entity_type":"invariant","text":"a write with no ledger entry"}'); ok "write without a ledger entry refused" "needs a ledger entry" "$r"
@@ -52,4 +54,52 @@ r=$(as alice - $H1 memory_remember '{"scope":"site","entity_type":"invariant","t
 ok "audit entries = 8 writes" "^8$" "$($RC XLEN memaudit:site)"
 last=$($RC XREVRANGE memaudit:site + - COUNT 1 | tr '\n' ' ')
 ok "audit names tool, caller, ledger entry and key" "action memory_remember by alice ledger_id bus-e2e/10 request_hash $H1 key $K" "$last"
+# --- one ledger entry allows one call ---
+r=$(as mallory 1 $H2 memory_remember '{"scope":"site","entity_type":"gotcha","text":"a replayed ledger entry writes this","root_cause":"x"}'); ok "a used ledger entry is refused" "already used" "$r"
+ok "the refused call wrote no audit entry" "^8$" "$($RC XLEN memaudit:site)"
+r=$(as alice - $H1 memory_recall '{"scope":"site","query":"replayed ledger entry"}'); no "the refused call wrote no record" "replayed ledger entry writes" "$r"
+by(){ as alice - $H1 memory_by_ledger "{\"scope\":\"$1\",\"ledger_id\":\"$2\"}"; }
+r=$(by site bus-e2e/1); ok "by-ledger: state" '"state":"done"' "$r"; ok "by-ledger: tool" '"tool":"memory_remember"' "$r"; ok "by-ledger: caller" '"by":"alice"' "$r"
+ok "by-ledger: key" "\"key\":\"$K\"" "$r"; ok "by-ledger: record status" '"record":"live"' "$r"; ok "by-ledger: request hash" "\"request_hash\":\"$H1\"" "$r"
+r=$(by site bus-e2e/9); ok "by-ledger: a refused tool call is state=error" '"state":"error"' "$r"
+r=$(by team bus-e2e/1); ok "by-ledger: another scope sees no entry" "^no call" "$r"
+r=$(by site bus-e2e/999); ok "by-ledger: an unused entry" "^no call" "$r"
+r=$(by site bus-e2e/-); ok "by-ledger: a read has no entry" "ledger_id must be" "$r"
+# --- header hygiene ---
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-token' -H 'x-verified-identity: alice' -H 'x-verified-identity: mallory' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "a repeated identity header is refused" "^repeated header" "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-token' -H 'x-verified-identity: unattributed' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the reserved identity is refused" "reserved" "$r"
+# --- episodes carry the caller; lists hide tombstones ---
+E='{"scope":"site","session_id":"s1","created_at":1700000000,"text":"PROMPT: x\nOUTCOME: y"}'
+since(){ as alice - $H1 memory_episodes_since '{"scope":"site","since":0,"include_text":true}'; }
+r=$(as alice 20 $H1 memory_ingest_episode "$E"); EK=$(grep -oE 'key=mem:site:ep:[0-9a-f]+' <<<"$r" | cut -d= -f2); ok "episode stored" "episode stored" "$r"
+ok "episode: written_by" "^alice$" "$($RC HGET $EK written_by)"; ok "episode: ledger_id" "^bus-e2e/20$" "$($RC HGET $EK ledger_id)"
+ok "episodes_since lists it" '"session_id":"s1"' "$(since)"
+r=$(as bob 21 $H2 memory_delete "{\"scope\":\"site\",\"key\":\"$EK\"}"); ok "episode deleted" "^deleted " "$r"
+no "episodes_since hides a tombstone" '"session_id":"s1"' "$(since)"
+as bob 22 $H2 memory_ingest_episode "$E" >/dev/null; ok "a re-ingested episode is listed again" '"session_id":"s1"' "$(since)"
+ok "episode: author kept" "^alice$" "$($RC HGET $EK written_by)"; ok "episode: updated_by" "^bob$" "$($RC HGET $EK updated_by)"
+ok "episode: tombstone cleared" "^0$" "$($RC HGET $EK deleted_at)"; ok "episode: no active field left" "^0$" "$($RC HEXISTS $EK active)"
+cand(){ as "$1" "$2" $H1 memory_distill_candidate "$3"; }
+r=$(cand alice 23 '{"scope":"site","entity_type":"gotcha","text":"never stage bench files on the kubelet nodefs","confidence":0.9,"derived_from":["session:s2"],"route":"add","evidence":"evicted","root_cause":"nodefs below threshold"}'); CG=$(key "$r"); ok "candidate queued" "candidate queued" "$r"
+ok "candidates lists it" "bench files" "$(as alice - $H1 memory_candidates '{"scope":"site"}')"
+ok "nn finds it" "$CG" "$(as alice - $H1 memory_nn '{"scope":"site","text":"never stage bench files on the kubelet nodefs","lane":"candidate"}')"
+as alice 24 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$CG\"}" >/dev/null
+no "candidates hides a tombstone" "bench files" "$(as alice - $H1 memory_candidates '{"scope":"site"}')"
+no "nn hides a tombstone" "$CG" "$(as alice - $H1 memory_nn '{"scope":"site","text":"never stage bench files on the kubelet nodefs","lane":"candidate"}')"
+# --- promote records who; a rollback never revives a tombstone ---
+r=$(cand alice 25 '{"scope":"site","entity_type":"gotcha","text":"a drained node keeps its local-path volumes","confidence":0.9,"derived_from":["session:s5"],"route":"add","evidence":"pvc pending","root_cause":"node affinity"}'); CP=$(key "$r")
+r=$(as bob 26 $H2 memory_promote "{\"scope\":\"site\",\"key\":\"$CP\",\"run_id\":\"r1\",\"gate\":\"G3:0.9\"}"); ok "promote" "^promoted" "$r"
+ok "promoted_by" "^bob$" "$($RC HGET $CP promoted_by)"; ok "promoted_ledger_id" "^bus-e2e/26$" "$($RC HGET $CP promoted_ledger_id)"; ok "promote keeps the author" "^alice$" "$($RC HGET $CP written_by)"
+as alice 27 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$CP\"}" >/dev/null
+r=$(as bob 28 $H2 memory_rollback_promotion "{\"scope\":\"site\",\"key\":\"$CP\",\"reason\":\"e2e\"}"); ok "rollback skips a deleted promotion" "rolled back 0 .*deleted since promotion" "$r"
+ok "it is still a tombstone" "^alice$" "$($RC HGET $CP deleted_by)"; ok "and was not demoted" "^curated$" "$($RC HGET $CP kind)"
+r=$(cand alice 29 '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-3 since the move","confidence":0.9,"derived_from":["session:s6"],"route":"add","evidence":"ollama-x on node-3","subject":"svc:ollama","relation":"node"}'); CS=$(key "$r")
+r=$(as bob 30 $H2 memory_promote "{\"scope\":\"site\",\"key\":\"$CS\",\"run_id\":\"r2\",\"gate\":\"G6a\"}"); ok "keyed promote supersedes the live version" "superseded=$V2" "$r"
+as alice 31 $H1 memory_delete "{\"scope\":\"site\",\"key\":\"$V2\"}" >/dev/null
+r=$(as bob 32 $H2 memory_rollback_promotion '{"scope":"site","run_id":"r2","reason":"e2e"}'); ok "rollback by run" "rolled back 1 .*restored 0 .*stays a tombstone" "$r"
+ok "the deleted prior is not live again" "^0$" "$($RC HGET $V2 active)"; ok "rolled_back_by" "^bob$" "$($RC HGET $CS rolled_back_by)"
+ok "by-ledger: a rollback of a run names the run" '"key":"run:r2"' "$(by site bus-e2e/32)"
+r=$(by site bus-e2e/27); ok "by-ledger: the record is now deleted" '"record":"deleted"' "$r"
+ok "audit entries = 21 writes + 3 of the store's own (2 promotes, 1 rollback)" "^24$" "$($RC XLEN memaudit:site)"
+ok "the internal promote entry names the caller" "action promote .* by bob" "$($RC XRANGE memaudit:site - + | tr '\n' ' ')"
 echo "e2e-callers: $([[ $fail == 0 ]] && echo ALL PASS || echo FAILURES)"; exit $fail
