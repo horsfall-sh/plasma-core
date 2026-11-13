@@ -308,10 +308,17 @@ pub struct Provenance {
     pub ledger_id: String,
     /// Hash of the signed request the relay verified.
     pub request_hash: String,
+    /// The squire the caller ran this write through, or `""`. A note only.
+    pub squire: String,
 }
 
 /// `written_by` for a record that predates provenance.
 pub const UNATTRIBUTED: &str = "unattributed";
+
+/// `updated_by` for a write that came through the legacy door, where nobody
+/// verified the caller. A record such a write created reads as written by
+/// this name too.
+pub const UNVERIFIED: &str = "unverified";
 
 /// The two author fields of a stored record, as stored: `""` where the record
 /// predates the field.
@@ -381,8 +388,9 @@ fn build_record_args(
         p("text"), p(text),
     ];
     match &meta.caller {
-        // Unverified caller: `source` is whatever the caller said (unchanged).
-        None => args.extend([p("source"), p(source)]),
+        // Unverified caller: `source` is whatever the caller said (unchanged),
+        // and the write is marked as nobody's.
+        None => args.extend([p("source"), p(source), p("updated_by"), p(UNVERIFIED)]),
         // Verified caller: `source` is the verified identity, and what the
         // caller said is kept beside it as a claim. The four `deleted_*` fields
         // are reset so that writing a deleted fact again brings it back clean.
@@ -394,6 +402,7 @@ fn build_record_args(
             p("updated_by"), p(&who.updated_by),
             p("ledger_id"), p(&who.ledger_id),
             p("request_hash"), p(&who.request_hash),
+            p("squire"), p(&who.squire),
             p("deleted_by"), p(""),
             p("deleted_at"), p("0"),
             p("deleted_ledger_id"), p(""),
@@ -619,11 +628,14 @@ fn episode_args(
             p("updated_by"), p(&who.updated_by),
             p("ledger_id"), p(&who.ledger_id),
             p("request_hash"), p(&who.request_hash),
+            p("squire"), p(&who.squire),
             p("deleted_by"), p(""),
             p("deleted_at"), p("0"),
             p("deleted_ledger_id"), p(""),
             p("deleted_request_hash"), p(""),
         ]);
+    } else {
+        args.extend([p("updated_by"), p(UNVERIFIED)]);
     }
     args.extend([p("vector"), pb(vec_to_blob(vec))]);
     args
@@ -1561,17 +1573,33 @@ mod tests {
             updated_by: "bob".into(),
             ledger_id: "led-7".into(),
             request_hash: "ab".repeat(32),
+            squire: "scribe".into(),
         }
     }
 
     #[test]
-    fn an_unverified_write_has_no_provenance_fields() {
+    fn an_unverified_write_is_marked_and_has_no_other_provenance_field() {
         let meta = WriteMeta::default();
         let f = flat(&build_record_args("curated", "mem:site:x", "site", "gotcha", false, 1, "t", "claimed", &meta, &[0.0]));
         assert_eq!(field(&f, "source").as_deref(), Some("claimed"));
-        for name in ["claimed_source", "written_by", "first_written_by", "updated_by", "ledger_id", "request_hash", "deleted_by", "deleted_at"] {
+        assert_eq!(field(&f, "updated_by").as_deref(), Some(UNVERIFIED));
+        for name in ["claimed_source", "written_by", "first_written_by", "ledger_id", "request_hash", "squire", "deleted_by", "deleted_at"] {
             assert_eq!(field(&f, name), None, "{name} must not be written without a verified caller");
         }
+    }
+
+    #[test]
+    fn a_record_the_legacy_door_created_reads_as_unverified() {
+        let rec = |w: &str, f: &str| Authors { written_by: w.into(), first_written_by: f.into() };
+        // Created through the legacy door: no author stored, marked unverified.
+        assert_eq!(authors_as_stored("", "", UNVERIFIED), rec(UNVERIFIED, ""));
+        // A verified record the legacy door wrote again keeps its author.
+        assert_eq!(authors_as_stored("alice", "alice", UNVERIFIED), rec("alice", "alice"));
+        // A record from before provenance has no mark and no author.
+        assert_eq!(authors_as_stored("", "", ""), rec("", ""));
+        // So a verified update of a legacy record names the legacy door as the first author.
+        assert_eq!(authors(None, Some(&authors_as_stored("", "", UNVERIFIED)), "bob"), rec("bob", UNVERIFIED));
+        assert_eq!(authors(Some(&authors_as_stored("", "", UNVERIFIED)), None, "bob"), rec(UNVERIFIED, UNVERIFIED));
     }
 
     #[test]
@@ -1606,15 +1634,17 @@ mod tests {
     }
 
     #[test]
-    fn an_episode_records_its_verified_caller_and_nothing_without_one() {
+    fn an_episode_records_its_verified_caller_or_the_unverified_mark() {
         let plain = flat(&episode_args("k", "site", "s", 1, "t", &[0.0], None));
-        for name in ["written_by", "updated_by", "ledger_id", "request_hash", "deleted_at"] {
+        assert_eq!(field(&plain, "updated_by").as_deref(), Some(UNVERIFIED));
+        for name in ["written_by", "ledger_id", "request_hash", "squire", "deleted_at"] {
             assert_eq!(field(&plain, name), None, "{name} must not be written without a verified caller");
         }
         let f = flat(&episode_args("k", "site", "s", 1, "t", &[0.0], Some(&who())));
         assert_eq!(field(&f, "written_by").as_deref(), Some("alice"));
         assert_eq!(field(&f, "updated_by").as_deref(), Some("bob"));
         assert_eq!(field(&f, "ledger_id").as_deref(), Some("led-7"));
+        assert_eq!(field(&f, "squire").as_deref(), Some("scribe"));
         assert_eq!(field(&f, "kind").as_deref(), Some("episodic"));
     }
 
@@ -1768,16 +1798,30 @@ mod tests {
         assert_eq!(count_from_search(&[RedisResult::Status("3".into())]), 3);
         assert_eq!(count_from_search(&[]), 0);
     }
+
+    #[test]
+    fn a_window_in_seconds_covers_its_last_second() {
+        assert_eq!(score_window(10, 20), (10_000, 20_999));
+        assert_eq!(score_window(0, i64::MAX), (0, i64::MAX));
+    }
 }
 
 /// The author fields of the record stored at `key`, or `None` when there is
 /// no such record.
 pub async fn stored_authors(conn: &Connection, key: &str) -> Result<Option<Authors>> {
     let f = conn
-        .execute("HMGET", vec![p(key), p("created_at"), p("written_by"), p("first_written_by")])
+        .execute("HMGET", vec![p(key), p("created_at"), p("written_by"), p("first_written_by"), p("updated_by")])
         .await
         .map_err(|e| anyhow!("HMGET(stored_authors): {e:?}"))?;
-    Ok((!field_str(&f, 0).is_empty()).then(|| Authors { written_by: field_str(&f, 1), first_written_by: field_str(&f, 2) }))
+    Ok((!field_str(&f, 0).is_empty()).then(|| authors_as_stored(&field_str(&f, 1), &field_str(&f, 2), &field_str(&f, 3))))
+}
+
+/// The authors of a record from its three stored fields. A record with no
+/// author that an unverified write last touched was written through the
+/// legacy door, so its author is [`UNVERIFIED`], not unknown.
+pub fn authors_as_stored(written_by: &str, first_written_by: &str, updated_by: &str) -> Authors {
+    let written_by = if written_by.is_empty() && updated_by == UNVERIFIED { UNVERIFIED } else { written_by };
+    Authors { written_by: written_by.to_string(), first_written_by: first_written_by.to_string() }
 }
 
 // --- one ledger entry, one write ---
@@ -1802,6 +1846,30 @@ pub struct LedgerEntry {
     pub scope: String,
     /// The record the call acted on, once it is `done`.
     pub key: String,
+    /// The squire the call named, or `""`.
+    pub squire: String,
+    /// When the entry was claimed, in epoch seconds as stored.
+    pub claimed_at: String,
+}
+
+/// The index of the ledger entries used in `scope`, by the time each was
+/// claimed. Outside the `mem:` prefix, like the rows it points at. The score
+/// is in milliseconds, so that entries claimed in one second keep their order.
+pub fn ledger_index(scope: &str) -> String {
+    format!("memledger-idx:{scope}")
+}
+
+/// The index score of an entry claimed now: epoch milliseconds.
+fn claim_score() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The index scores that cover the seconds `since` to `until`, both inclusive.
+fn score_window(since: i64, until: i64) -> (i64, i64) {
+    (since.saturating_mul(1000), until.saturating_mul(1000).saturating_add(999))
 }
 
 /// Claim `ledger_id` for one call, before the call runs. `false` means the
@@ -1827,11 +1895,32 @@ pub async fn claim_ledger_entry(conn: &Connection, ledger_id: &str, call: &Ledge
             p("by"), p(&call.by),
             p("request_hash"), p(&call.request_hash),
             p("scope"), p(&call.scope),
+            p("squire"), p(&call.squire),
         ],
     )
     .await
     .map_err(|e| anyhow!("HSET(ledger): {e:?}"))?;
+    // A call that named no real scope is found by nobody, so it is not indexed.
+    if !call.scope.is_empty() {
+        conn.execute("ZADD", vec![p(&ledger_index(&call.scope)), p(&claim_score().to_string()), p(ledger_id)])
+            .await
+            .map_err(|e| anyhow!("ZADD(ledger index): {e:?}"))?;
+    }
     Ok(true)
+}
+
+/// The ids of the ledger entries claimed in `scope` from `since` to `until`
+/// (epoch seconds, both inclusive), oldest first, at most `limit`.
+pub async fn ledger_ids_between(conn: &Connection, scope: &str, since: i64, until: i64, limit: usize) -> Result<Vec<String>> {
+    let (from, to) = score_window(since, until);
+    let found = conn
+        .execute(
+            "ZRANGEBYSCORE",
+            vec![p(&ledger_index(scope)), p(&from.to_string()), p(&to.to_string()), p("LIMIT"), p("0"), p(&limit.to_string())],
+        )
+        .await
+        .map_err(|e| anyhow!("ZRANGEBYSCORE(ledger index): {e:?}"))?;
+    Ok((0..found.len()).map(|i| field_str(&found, i)).filter(|id| !id.is_empty()).collect())
 }
 
 /// Record how the call that claimed `ledger_id` ended: `done` with the record
@@ -1851,7 +1940,10 @@ pub async fn ledger_entry(conn: &Connection, ledger_id: &str) -> Result<Option<L
     let f = conn
         .execute(
             "HMGET",
-            vec![p(&ledger_row(ledger_id)), p("claimed_at"), p("state"), p("tool"), p("by"), p("request_hash"), p("scope"), p("key")],
+            vec![
+                p(&ledger_row(ledger_id)),
+                p("claimed_at"), p("state"), p("tool"), p("by"), p("request_hash"), p("scope"), p("key"), p("squire"),
+            ],
         )
         .await
         .map_err(|e| anyhow!("HMGET(ledger): {e:?}"))?;
@@ -1862,6 +1954,8 @@ pub async fn ledger_entry(conn: &Connection, ledger_id: &str) -> Result<Option<L
         request_hash: field_str(&f, 4),
         scope: field_str(&f, 5),
         key: field_str(&f, 6),
+        squire: field_str(&f, 7),
+        claimed_at: field_str(&f, 0),
     }))
 }
 

@@ -38,7 +38,7 @@ async fn handle(req: Request) -> impl IntoResponse {
     let header = |name: &str| -> Vec<Option<String>> {
         req.headers().get_all(name).iter().map(|h| h.to_str().ok().map(str::to_string)).collect()
     };
-    let (h_id, h_entry) = (header(H_IDENTITY), header(H_LEDGER_ENTRY));
+    let (h_id, h_entry, h_squire) = (header(H_IDENTITY), header(H_LEDGER_ENTRY), header(H_SQUIRE));
 
     // Route: MCP lives at /mcp (the trigger is a catch-all).
     if !path.ends_with("/mcp") {
@@ -48,19 +48,24 @@ async fn handle(req: Request) -> impl IntoResponse {
         return resp(StatusCode::METHOD_NOT_ALLOWED, "text/plain", "method not allowed".into());
     }
 
-    // --- policy gateway, step 1: bearer auth ---
-    let expected = spin_sdk::variables::get("bearer_token").await.unwrap_or_default();
-    let presented = auth.strip_prefix("Bearer ").unwrap_or("");
-    if expected.is_empty() || !ct_eq(presented.as_bytes(), expected.as_bytes()) {
-        return resp(StatusCode::UNAUTHORIZED, "text/plain", "unauthorized".into());
-    }
+    // --- policy gateway, step 1: which credential the request carries ---
+    let legacy_token = spin_sdk::variables::get("bearer_token").await.unwrap_or_default();
+    let relay_token = match optional_setting("relay_token", spin_sdk::variables::get("relay_token").await) {
+        Ok(t) => t,
+        Err(e) => return resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", e),
+    };
+    let door = match door(auth.strip_prefix("Bearer ").unwrap_or(""), &relay_token, &legacy_token) {
+        Ok(Some(d)) => d,
+        Ok(None) => return resp(StatusCode::UNAUTHORIZED, "text/plain", "unauthorized".into()),
+        Err(e) => return resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", e),
+    };
 
-    // --- policy gateway, step 2: the verified caller (off unless configured) ---
-    let setting = match caller_setting(spin_sdk::variables::get("caller_headers").await) {
+    // --- policy gateway, step 2: the verified caller (the relay's door only) ---
+    let setting = match optional_setting("caller_headers", spin_sdk::variables::get("caller_headers").await) {
         Ok(s) => s,
         Err(e) => return resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", e),
     };
-    let caller = match caller_from(&setting, &h_id, &h_entry) {
+    let caller = match caller_from(door, &setting, &h_id, &h_entry, &h_squire) {
         Ok(c) => c,
         Err(e) => return resp(StatusCode::FORBIDDEN, "text/plain", e),
     };
@@ -83,20 +88,26 @@ async fn handle(req: Request) -> impl IntoResponse {
         return resp(StatusCode::ACCEPTED, "application/json", "{}".into());
     }
 
-    let result: Result<Value, String> = match method {
+    let result: Result<Value, Refusal> = match method {
         "initialize" => Ok(json!({
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "claude-memory", "version": "0.1.0" }
         })),
         "tools/list" => Ok(tools_list()),
-        "tools/call" => tools_call(params, caller.as_ref()).await,
-        _ => Err(format!("method not found: {method}")),
+        "tools/call" => tools_call(params, caller.as_ref(), door).await,
+        _ => Err(format!("method not found: {method}").into()),
     };
 
     match result {
         Ok(r) => json_resp(json!({"jsonrpc":"2.0","id":id,"result":r})),
-        Err(e) => json_resp(rpc_error(id, -32603, &e)),
+        Err(e) => {
+            let mut answer = rpc_error(id, -32603, &e.message);
+            if let Some(code) = e.code {
+                answer["error"]["data"] = json!({ "code": code });
+            }
+            json_resp(answer)
+        }
     }
 }
 
@@ -309,13 +320,15 @@ fn tools_list() -> Value {
         },
         {
             "name": "memory_by_ledger",
-            "description": "What became of the one write call that used a relay ledger entry: its state (intent = started, end not recorded; done; error), tool, caller, request hash, the record it acted on and that record's status now (live/candidate/superseded/deleted/absent). Read-only, no embedding. Only for a server that verifies its callers.",
+            "description": "What became of the write calls that used relay ledger entries: for each, its state (intent = started, end not recorded; done; error), tool, caller, squire, request hash, when it was claimed, the record it acted on and that record's status now (live/candidate/superseded/deleted/absent). Ask for one entry by ledger_id, or for every entry claimed in a time window (oldest first, at most 200; 'more' says the window holds more). Read-only, no embedding. Only for a server that verifies its callers.",
             "inputSchema": {
                 "type": "object",
-                "required": ["scope", "ledger_id"],
+                "required": ["scope"],
                 "properties": {
                     "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
-                    "ledger_id": {"type":"string","description":"<relay id>/<index>"}
+                    "ledger_id": {"type":"string","description":"<relay id>/<index>. Give this or since, not both."},
+                    "since": {"type":"integer","description":"epoch seconds, inclusive: the start of a time window"},
+                    "until": {"type":"integer","description":"epoch seconds, inclusive; omitted = now"}
                 }
             }
         },
@@ -388,7 +401,7 @@ fn tools_list() -> Value {
     ]})
 }
 
-// --- verified callers. Off by default: see `caller_from`. ---
+// --- verified callers. See `door` and `caller_from`. ---
 
 /// Headers set by the relay that sits in front of this server once it has
 /// verified who is calling.
@@ -398,6 +411,56 @@ const H_IDENTITY: &str = "x-verified-identity";
 const H_LEDGER_ENTRY: &str = "x-ledger-entry";
 /// The index of a call that has no ledger entry.
 const NO_ENTRY: &str = "-";
+/// Optional: the helper the verified identity ran this call through. It is
+/// kept as a note beside the author and never decides anything.
+const H_SQUIRE: &str = "x-caller-squire";
+
+/// Which credential a request presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Door {
+    /// `relay_token`: the relay's own credential. Its headers are believed.
+    Relay,
+    /// `bearer_token`: the credential every direct client shares. Its headers
+    /// are ignored, and what it writes is marked [`store::UNVERIFIED`].
+    Legacy,
+}
+
+/// The door `presented` opens, or `None` when it opens neither. An empty token
+/// setting opens nothing: with `relay_token` empty no relay is accepted. The
+/// two tokens must differ, or a direct client could pass as the relay; that
+/// configuration is an error and refuses every request.
+fn door(presented: &str, relay_token: &str, legacy_token: &str) -> Result<Option<Door>, String> {
+    let opens = |token: &str| !token.is_empty() && ct_eq(presented.as_bytes(), token.as_bytes());
+    if !relay_token.is_empty() && ct_eq(relay_token.as_bytes(), legacy_token.as_bytes()) {
+        return Err("relay_token must differ from bearer_token".into());
+    }
+    Ok(if opens(relay_token) {
+        Some(Door::Relay)
+    } else if opens(legacy_token) {
+        Some(Door::Legacy)
+    } else {
+        None
+    })
+}
+
+/// Why a call was refused. `code` is set on the refusals a relay acts on; it
+/// travels as `error.data.code` in the JSON-RPC answer.
+#[derive(Debug, PartialEq, Eq)]
+struct Refusal {
+    message: String,
+    code: Option<&'static str>,
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Refusal { message, code: None }
+    }
+}
+
+/// A write call that came without a ledger entry.
+const CODE_CLASS_MISMATCH: &str = "class_mismatch";
+/// A write call whose ledger entry an earlier call used.
+const CODE_LEDGER_REUSED: &str = "ledger_reused";
 
 /// The tools that change stored state. Each gets one audit entry per call.
 const WRITE_TOOLS: &[&str] = &[
@@ -408,6 +471,7 @@ const WRITE_TOOLS: &[&str] = &[
     "memory_promote",
     "memory_resolve_candidate",
     "memory_rollback_promotion",
+    "artifact_index_put",
 ];
 
 /// Who is calling, as the relay verified it.
@@ -416,6 +480,8 @@ struct Caller {
     id: String,
     ledger_id: String,
     request_hash: String,
+    /// The squire the call named, or `""`.
+    squire: String,
 }
 
 impl Caller {
@@ -433,50 +499,69 @@ impl Caller {
             updated_by: self.id.clone(),
             ledger_id: self.ledger_id.clone(),
             request_hash: self.request_hash.clone(),
+            squire: self.squire.clone(),
         }
     }
 }
 
-/// The `caller_headers` setting as the server read it. A manifest from before
-/// the setting existed does not define it, and that means off. Any other
+/// An optional setting as the server read it. A manifest from before the
+/// setting existed does not define it, and that reads as empty. Any other
 /// failure to read it is an error: an unreadable setting must stop the request,
-/// never turn the check off.
-fn caller_setting(read: Result<String, spin_sdk::variables::Error>) -> Result<String, String> {
+/// never turn a check off.
+fn optional_setting(name: &str, read: Result<String, spin_sdk::variables::Error>) -> Result<String, String> {
     match read {
         Ok(v) => Ok(v),
         Err(spin_sdk::variables::Error::Undefined(_)) => Ok(String::new()),
-        Err(_) => Err("the caller_headers setting could not be read".into()),
+        Err(_) => Err(format!("the {name} setting could not be read")),
     }
 }
 
-/// Decide who the caller is from the `caller_headers` setting and the two
-/// relay headers. Each header is given as every value the request carried,
-/// `None` for a value that is not text.
+/// Decide who the caller is from the door the request came through, the
+/// `caller_headers` setting and the relay headers. Each header is given as
+/// every value the request carried, `None` for a value that is not text.
 ///
-/// - `""` or `"off"` (the default): the headers are ignored and nothing about
-///   the server changes. Any holder of the bearer token could set them, so they
-///   mean nothing unless the relay is the only holder.
-/// - `"required"`: every request must carry each header exactly once, well
-///   formed, or it is refused. Use it only where the relay is the sole holder
-///   of the token.
-/// - anything else is refused: a typo must not silently turn the check off.
-fn caller_from(setting: &str, identity: &[Option<String>], ledger_entry: &[Option<String>]) -> Result<Option<Caller>, String> {
-    match setting {
-        "" | "off" => return Ok(None),
-        "required" => {}
+/// - Through the relay's door every request must carry the identity and the
+///   ledger entry exactly once and well formed, or it is refused. The squire
+///   is optional.
+/// - Through the legacy door the headers are ignored: any holder of the shared
+///   token could set them. `caller_headers` then decides whether that door is
+///   open at all: `""` or `"off"` (the default) serves the request with no
+///   verified caller, `"required"` refuses it.
+/// - Any other `caller_headers` value is refused at both doors: a typo must
+///   not silently open the legacy door.
+fn caller_from(
+    door: Door,
+    setting: &str,
+    identity: &[Option<String>],
+    ledger_entry: &[Option<String>],
+    squire: &[Option<String>],
+) -> Result<Option<Caller>, String> {
+    let legacy_open = match setting {
+        "" | "off" => true,
+        "required" => false,
         _ => return Err("caller_headers must be 'off' or 'required'".into()),
+    };
+    match door {
+        Door::Relay => {}
+        Door::Legacy if legacy_open => return Ok(None),
+        Door::Legacy => return Err("this server takes calls from the relay only".into()),
     }
     let id = only_value(H_IDENTITY, identity)?;
     let entry = only_value(H_LEDGER_ENTRY, ledger_entry)?;
     if !is_id(id) {
         return Err(format!("malformed header {H_IDENTITY}"));
     }
-    // The name stored for a record that predates provenance is nobody's identity.
-    if id == store::UNATTRIBUTED {
+    // The names stored for records with no verified author are nobody's identity.
+    if id == store::UNATTRIBUTED || id == store::UNVERIFIED {
         return Err(format!("header {H_IDENTITY} names a reserved identity"));
     }
     let (ledger_id, request_hash) = split_ledger_entry(entry).ok_or_else(|| format!("malformed header {H_LEDGER_ENTRY}"))?;
-    Ok(Some(Caller { id: id.to_string(), ledger_id, request_hash }))
+    // A call that named no squire carries no such header; an empty one is malformed.
+    let squire = match squire {
+        [] => "",
+        values => only_value(H_SQUIRE, values).ok().filter(|v| is_squire(v)).ok_or_else(|| squire_refusal(values))?,
+    };
+    Ok(Some(Caller { id: id.to_string(), ledger_id, request_hash, squire: squire.to_string() }))
 }
 
 /// The one value of header `name`. A header sent twice is refused: which of two
@@ -495,6 +580,19 @@ fn is_id(v: &str) -> bool {
     !v.is_empty()
         && v.len() <= 63
         && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// Why a squire header was refused: sent more than once, or not a squire name.
+fn squire_refusal(values: &[Option<String>]) -> String {
+    format!("{} header {H_SQUIRE}", if values.len() > 1 { "repeated" } else { "malformed" })
+}
+
+/// A squire name: 1-24 bytes of `[a-z0-9-]`, not starting with `-`.
+fn is_squire(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 24
+        && !v.starts_with('-')
+        && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// A ledger index: a decimal number of at most 20 digits with no leading zero.
@@ -521,7 +619,7 @@ fn is_ledger_id(v: &str) -> bool {
 
 /// The provenance of a write of new text. `own_key` is the key the new record
 /// will have; `priors` are the live versions a keyed update replaces. `None`
-/// without a verified caller.
+/// without a verified caller: the store then marks the write unverified.
 ///
 /// The authors are read here and written later by the caller of this function,
 /// with no lock between. Two first writes of one text racing each other can
@@ -565,36 +663,54 @@ fn audit_key(args: &Value, reply: &Value) -> String {
     args.get("run_id").and_then(|r| r.as_str()).map(|r| format!("run:{r}")).unwrap_or_default()
 }
 
+/// The scope a write call's ledger row is kept under: its `scope` argument
+/// when that is a real scope, the default one for the tool that has a default,
+/// else `""`. `memory_by_ledger` answers by scope, so a call with `""` is
+/// found by nobody.
+fn call_scope(name: &str, args: &Value) -> &'static str {
+    match args.get("scope") {
+        Some(s) => serde_json::from_value::<ontology::Scope>(s.clone()).map(|s| s.as_str()).unwrap_or(""),
+        None if name == "artifact_index_put" => knowledge::default_scope().as_str(),
+        None => "",
+    }
+}
+
 /// Run one tool. A write by a verified caller is bracketed by its ledger row:
 /// the entry is claimed before the tool runs (so one entry allows one call,
 /// and a replayed call is refused before it changes anything), and the row is
 /// closed with the outcome after. The audit entry follows a successful write.
-async fn tools_call(params: Value, caller: Option<&Caller>) -> Result<Value, String> {
+async fn tools_call(params: Value, caller: Option<&Caller>, door: Door) -> Result<Value, Refusal> {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    // The relay's door always has a caller (`caller_from`); a request that
+    // somehow has none must not run as an unverified one.
+    if door == Door::Relay && caller.is_none() {
+        return Err("a relay request has no verified caller".to_string().into());
+    }
     let Some(c) = caller.filter(|_| WRITE_TOOLS.contains(&name)) else {
-        return run_tool(name, args, caller).await;
+        return Ok(run_tool(name, args, caller).await?);
     };
     if !c.has_ledger_entry() {
-        return Err(format!("{name} changes stored state, so the call needs a ledger entry"));
+        return Err(Refusal {
+            message: format!("{name} changes stored state, so the call needs a ledger entry"),
+            code: Some(CODE_CLASS_MISMATCH),
+        });
     }
-    // The row keeps the scope only when it is a real one; `memory_by_ledger`
-    // answers by scope, so a call that named none is found by nobody.
-    let scope = args
-        .get("scope")
-        .and_then(|s| serde_json::from_value::<ontology::Scope>(s.clone()).ok())
-        .map(|s| s.as_str())
-        .unwrap_or("");
+    let scope = call_scope(name, &args);
     let conn = redis_conn().await?;
     let call = store::LedgerEntry {
         tool: name.to_string(),
         by: c.id.clone(),
         request_hash: c.request_hash.clone(),
         scope: scope.to_string(),
+        squire: c.squire.clone(),
         ..Default::default()
     };
     if !store::claim_ledger_entry(&conn, &c.ledger_id, &call, now_secs()).await.map_err(|e| e.to_string())? {
-        return Err(format!("ledger entry {} was already used; a ledger entry allows one call", c.ledger_id));
+        return Err(Refusal {
+            message: format!("ledger entry {} was already used; a ledger entry allows one call", c.ledger_id),
+            code: Some(CODE_LEDGER_REUSED),
+        });
     }
     let reply = match run_tool(name, args.clone(), caller).await {
         Ok(reply) => reply,
@@ -602,7 +718,8 @@ async fn tools_call(params: Value, caller: Option<&Caller>) -> Result<Value, Str
             return Err(match store::close_ledger_entry(&conn, &c.ledger_id, "error", "", now_secs()).await {
                 Ok(()) => e,
                 Err(close) => format!("{e} (and its ledger entry could not be closed: {close})"),
-            });
+            }
+            .into());
         }
     };
     let (key, ts) = (audit_key(&args, &reply), now_secs().to_string());
@@ -1103,31 +1220,34 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let a: ByLedgerArgs =
                 serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
             a.validate()?;
-            if !is_ledger_id(&a.ledger_id) {
-                return Err("ledger_id must be '<relay id>/<index>'".into());
-            }
             let scope = a.scope.as_str();
-            let conn = redis_conn().await?; // no-embed
-            // An entry used in another scope is reported exactly as an unused
-            // one, so this tool tells a caller nothing about other scopes.
-            let entry = store::ledger_entry(&conn, &a.ledger_id).await.map_err(|e| e.to_string())?;
-            let Some(e) = entry.filter(|e| e.scope == scope) else {
-                return Ok(tool_text(format!("no call in scope={scope} used ledger entry {}", a.ledger_id)));
-            };
-            // The status of the record the call acted on, when it names one of
-            // this scope (a rollback of a whole run names the run instead).
-            let record = if e.key.starts_with(&format!("mem:{scope}:")) {
-                store::record_status(&conn, &e.key).await.map_err(|e| e.to_string())?
-            } else {
-                ""
-            };
-            Ok(tool_text(
-                json!({
-                    "ledger_id": a.ledger_id, "scope": scope, "state": e.state, "tool": e.tool, "by": e.by,
-                    "request_hash": e.request_hash, "key": e.key, "record": record
-                })
-                .to_string(),
-            ))
+            match a.query()? {
+                ontology::LedgerQuery::Entry(ledger_id) => {
+                    if !is_ledger_id(&ledger_id) {
+                        return Err("ledger_id must be '<relay id>/<index>'".into());
+                    }
+                    let conn = redis_conn().await?; // no-embed
+                    match ledger_report(&conn, scope, &ledger_id).await? {
+                        Some(report) => Ok(tool_text(report.to_string())),
+                        None => Ok(tool_text(format!("no call in scope={scope} used ledger entry {ledger_id}"))),
+                    }
+                }
+                ontology::LedgerQuery::Window(since, until) => {
+                    let until = until.unwrap_or_else(now_secs);
+                    let conn = redis_conn().await?; // no-embed
+                    // One id past the limit shows whether the window holds more.
+                    let mut ids = store::ledger_ids_between(&conn, scope, since, until, LEDGER_WINDOW_LIMIT + 1)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let more = ids.len() > LEDGER_WINDOW_LIMIT;
+                    ids.truncate(LEDGER_WINDOW_LIMIT);
+                    let mut entries = Vec::new();
+                    for id in &ids {
+                        entries.extend(ledger_report(&conn, scope, id).await?);
+                    }
+                    Ok(tool_text(json!({"scope": scope, "since": since, "until": until, "more": more, "entries": entries}).to_string()))
+                }
+            }
         }
         "artifact_index_put" => {
             let mut a: knowledge::ArtifactPutArgs =
@@ -1187,6 +1307,28 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
         }
         _ => Err(format!("unknown tool: {name}")),
     }
+}
+
+/// The most ledger entries one `memory_by_ledger` window returns.
+const LEDGER_WINDOW_LIMIT: usize = 200;
+
+/// What `memory_by_ledger` says about one ledger entry, or `None` when no call
+/// in `scope` used it. An entry used in another scope is reported exactly as
+/// an unused one, so the tool tells a caller nothing about other scopes.
+async fn ledger_report(conn: &spin_sdk::redis::Connection, scope: &str, ledger_id: &str) -> Result<Option<Value>, String> {
+    let entry = store::ledger_entry(conn, ledger_id).await.map_err(|e| e.to_string())?;
+    let Some(e) = entry.filter(|e| e.scope == scope) else { return Ok(None) };
+    // The status of the record the call acted on, when it names one of this
+    // scope (a rollback of a whole run names the run instead).
+    let record = if e.key.starts_with(&format!("mem:{scope}:")) {
+        store::record_status(conn, &e.key).await.map_err(|e| e.to_string())?
+    } else {
+        ""
+    };
+    Ok(Some(json!({
+        "ledger_id": ledger_id, "scope": scope, "state": e.state, "tool": e.tool, "by": e.by, "squire": e.squire,
+        "request_hash": e.request_hash, "claimed_at": e.claimed_at.parse::<i64>().unwrap_or(0), "key": e.key, "record": record
+    })))
 }
 
 /// context_pack's memory lane: the same hybrid recall as memory_recall (KNN +
@@ -1754,34 +1896,116 @@ mod tests {
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-    /// `caller_from` for a request that carries each header at most once.
+    fn one(v: Option<&str>) -> Vec<Option<String>> {
+        v.map(|v| Some(v.to_string())).into_iter().collect()
+    }
+
+    /// `caller_from` at the relay's door, for a request that carries each
+    /// header at most once and no squire. The setting does not matter there.
     fn caller(setting: &str, id: Option<&str>, entry: Option<&str>) -> Result<Option<Caller>, String> {
-        let one = |v: Option<&str>| v.map(|v| Some(v.to_string())).into_iter().collect::<Vec<_>>();
-        caller_from(setting, &one(id), &one(entry))
+        caller_from(Door::Relay, setting, &one(id), &one(entry), &[])
     }
 
     #[test]
-    fn caller_headers_are_ignored_unless_required() {
+    fn a_token_opens_one_door_or_none() {
+        assert_eq!(door("relay-t", "relay-t", "legacy-t"), Ok(Some(Door::Relay)));
+        assert_eq!(door("legacy-t", "relay-t", "legacy-t"), Ok(Some(Door::Legacy)));
+        for presented in ["", "nope", "relay-t ", "legacy-"] {
+            assert_eq!(door(presented, "relay-t", "legacy-t"), Ok(None), "{presented:?}");
+        }
+        // An empty setting opens nothing, least of all for an empty token.
+        assert_eq!(door("", "", "legacy-t"), Ok(None));
+        assert_eq!(door("", "relay-t", ""), Ok(None));
+        assert_eq!(door("", "", ""), Ok(None));
+        assert_eq!(door("legacy-t", "", "legacy-t"), Ok(Some(Door::Legacy)));
+        assert_eq!(door("relay-t", "relay-t", ""), Ok(Some(Door::Relay)));
+        // One token for both doors would let a direct client pass as the relay.
+        assert!(door("same", "same", "same").is_err());
+        assert!(door("nope", "same", "same").is_err());
+    }
+
+    #[test]
+    fn the_legacy_door_never_gives_a_verified_caller() {
         let entry = format!("bus-1/42/{HASH}");
+        let legacy = |setting, id, entry: Option<&str>| caller_from(Door::Legacy, setting, &one(id), &one(entry), &one(Some("scribe")));
         // Off (and unset): forged headers change nothing.
         for setting in ["", "off"] {
-            assert_eq!(caller(setting, Some("mallory"), Some(&entry)), Ok(None));
-            assert_eq!(caller(setting, None, None), Ok(None));
+            assert_eq!(legacy(setting, Some("mallory"), Some(&entry)), Ok(None));
+            assert_eq!(legacy(setting, None, None), Ok(None));
         }
-        // A typo never turns the check off, and the refusal does not repeat it.
-        let refusal = caller("on-SECRET", Some("a"), Some(&entry)).unwrap_err();
-        assert!(!refusal.contains("SECRET"), "{refusal}");
+        // Required: the legacy door is shut, with or without headers.
+        assert!(legacy("required", Some("mallory"), Some(&entry)).unwrap_err().contains("relay only"));
+        assert!(legacy("required", None, None).unwrap_err().contains("relay only"));
+        // A typo never opens a door, and the refusal does not repeat it.
+        for door in [Door::Legacy, Door::Relay] {
+            let refusal = caller_from(door, "on-SECRET", &one(Some("a")), &one(Some(&entry)), &[]).unwrap_err();
+            assert!(!refusal.contains("SECRET"), "{refusal}");
+        }
     }
 
     #[test]
-    fn only_an_undefined_setting_means_off() {
+    fn the_relay_door_needs_its_headers_whatever_the_setting() {
+        let entry = format!("bus-1/42/{HASH}");
+        for setting in ["", "off", "required"] {
+            assert_eq!(caller(setting, Some("alice"), Some(&entry)).unwrap().unwrap().id, "alice");
+            assert!(caller(setting, None, Some(&entry)).is_err());
+            assert!(caller(setting, Some("alice"), None).is_err());
+        }
+    }
+
+    #[test]
+    fn a_squire_is_an_optional_note() {
+        let entry = one(Some(&format!("bus-1/42/{HASH}")));
+        let with = |squire: &[Option<String>]| caller_from(Door::Relay, "off", &one(Some("alice")), &entry, squire);
+        assert_eq!(with(&[]).unwrap().unwrap().squire, "");
+        assert_eq!(with(&one(Some("scribe-2"))).unwrap().unwrap().squire, "scribe-2");
+        assert_eq!(with(&one(Some("scribe-2"))).unwrap().unwrap().stamp().squire, "scribe-2");
+        let long = "a".repeat(25);
+        for bad in ["", "-a", "Scribe", "a b", "a_b", long.as_str()] {
+            assert_eq!(with(&one(Some(bad))).unwrap_err(), format!("malformed header {H_SQUIRE}"), "{bad:?}");
+        }
+        assert_eq!(with(&[Some("a".into()), Some("b".into())]).unwrap_err(), format!("repeated header {H_SQUIRE}"));
+        assert_eq!(with(&[None]).unwrap_err(), format!("malformed header {H_SQUIRE}"));
+    }
+
+    #[test]
+    fn only_an_undefined_setting_reads_as_empty() {
         use spin_sdk::variables::Error;
-        assert_eq!(caller_setting(Ok("required".into())), Ok("required".into()));
+        assert_eq!(optional_setting("caller_headers", Ok("required".into())), Ok("required".into()));
         // A manifest from before the setting existed.
-        assert_eq!(caller_setting(Err(Error::Undefined("caller_headers".into()))), Ok(String::new()));
-        // A setting that could not be read never turns the check off.
+        assert_eq!(optional_setting("relay_token", Err(Error::Undefined("relay_token".into()))), Ok(String::new()));
+        // A setting that could not be read never turns a check off.
         for e in [Error::Provider("down".into()), Error::InvalidName("x".into()), Error::Other("x".into())] {
-            assert!(caller_setting(Err(e)).is_err());
+            assert!(optional_setting("caller_headers", Err(e)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_write_call_is_kept_under_its_scope() {
+        assert_eq!(call_scope("memory_remember", &json!({"scope": "team"})), "team");
+        assert_eq!(call_scope("memory_remember", &json!({"scope": "nowhere"})), "");
+        assert_eq!(call_scope("memory_remember", &json!({})), "");
+        // The one write tool whose scope has a default.
+        assert_eq!(call_scope("artifact_index_put", &json!({})), "site");
+        assert_eq!(call_scope("artifact_index_put", &json!({"scope": "team"})), "team");
+    }
+
+    #[test]
+    fn by_ledger_takes_one_entry_or_one_window() {
+        use ontology::LedgerQuery;
+        let q = |v: Value| serde_json::from_value::<ontology::ByLedgerArgs>(v).unwrap().query();
+        assert_eq!(q(json!({"scope": "site", "ledger_id": "bus-1/4"})), Ok(LedgerQuery::Entry("bus-1/4".into())));
+        assert_eq!(q(json!({"scope": "site", "since": 10})), Ok(LedgerQuery::Window(10, None)));
+        assert_eq!(q(json!({"scope": "site", "since": 10, "until": 10})), Ok(LedgerQuery::Window(10, Some(10))));
+        for bad in [
+            json!({"scope": "site"}),
+            json!({"scope": "site", "until": 10}),
+            json!({"scope": "site", "ledger_id": "bus-1/4", "since": 1}),
+            json!({"scope": "site", "ledger_id": "bus-1/4", "until": 1}),
+            json!({"scope": "site", "since": -1}),
+            json!({"scope": "site", "since": 10, "until": 9}),
+        ] {
+            assert!(q(bad.clone()).is_err(), "{bad}");
         }
     }
 
@@ -1798,23 +2022,27 @@ mod tests {
         for id in ["", "Red Keep", "a\nb", "a/b", long_id.as_str()] {
             assert_eq!(bad(Some(id), Some(entry.as_str())), format!("malformed header {H_IDENTITY}"), "{id:?}");
         }
-        // The name kept for records of unknown author is nobody's identity.
+        // The names kept for records with no verified author are nobody's identity.
         assert!(bad(Some(store::UNATTRIBUTED), Some(entry.as_str())).contains("reserved"));
+        assert!(bad(Some(store::UNVERIFIED), Some(entry.as_str())).contains("reserved"));
     }
 
     #[test]
     fn a_repeated_or_unreadable_header_is_refused() {
         let text = |v: &str| Some(v.to_string());
         let entry = [text(&format!("bus-1/42/{HASH}"))];
-        let refused = |ids: &[Option<String>]| caller_from("required", ids, &entry).unwrap_err();
+        let refused = |ids: &[Option<String>]| caller_from(Door::Relay, "required", ids, &entry, &[]).unwrap_err();
         assert_eq!(refused(&[text("alice"), text("mallory")]), format!("repeated header {H_IDENTITY}"));
         assert_eq!(refused(&[text("alice"), text("alice")]), format!("repeated header {H_IDENTITY}"));
         assert_eq!(refused(&[None]), format!("malformed header {H_IDENTITY}"));
         assert_eq!(refused(&[text("alice"), None]), format!("repeated header {H_IDENTITY}"));
         let twice = [entry[0].clone(), entry[0].clone()];
-        assert_eq!(caller_from("required", &[text("alice")], &twice).unwrap_err(), format!("repeated header {H_LEDGER_ENTRY}"));
-        // Off: still ignored, however many there are.
-        assert_eq!(caller_from("off", &[text("alice"), None], &twice), Ok(None));
+        assert_eq!(
+            caller_from(Door::Relay, "required", &[text("alice")], &twice, &[]).unwrap_err(),
+            format!("repeated header {H_LEDGER_ENTRY}")
+        );
+        // The legacy door: still ignored, however many there are.
+        assert_eq!(caller_from(Door::Legacy, "off", &[text("alice"), None], &twice, &[]), Ok(None));
     }
 
     #[test]

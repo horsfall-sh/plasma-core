@@ -321,12 +321,38 @@ impl StatsArgs {
 #[serde(deny_unknown_fields)]
 pub struct ByLedgerArgs {
     pub scope: Scope,
-    pub ledger_id: String,
+    /// One entry: `<relay id>/<index>`. Give this or `since`, never both.
+    #[serde(default)]
+    pub ledger_id: Option<String>,
+    /// A time window: every entry claimed from `since` (epoch seconds, inclusive)…
+    #[serde(default)]
+    pub since: Option<i64>,
+    /// …to `until` (inclusive). Omitted: up to now.
+    #[serde(default)]
+    pub until: Option<i64>,
+}
+
+/// What a `memory_by_ledger` call asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LedgerQuery {
+    Entry(String),
+    /// `since` and `until`, with `None` for "up to now".
+    Window(i64, Option<i64>),
 }
 
 impl ByLedgerArgs {
     pub fn validate(&self) -> Result<(), String> {
         reject_disabled_scope(self.scope)
+    }
+
+    /// Exactly one of the two forms, or a refusal that says which are allowed.
+    pub fn query(&self) -> Result<LedgerQuery, String> {
+        match (&self.ledger_id, self.since, self.until) {
+            (Some(id), None, None) => Ok(LedgerQuery::Entry(id.clone())),
+            (None, Some(since), until) if since >= 0 && until.is_none_or(|u| u >= since) => Ok(LedgerQuery::Window(since, until)),
+            (None, Some(_), _) => Err("since must be 0 or more, and until must not be before since".into()),
+            _ => Err("give either ledger_id, or since (with an optional until)".into()),
+        }
     }
 }
 
