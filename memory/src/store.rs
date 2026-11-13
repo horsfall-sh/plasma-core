@@ -286,6 +286,39 @@ pub struct WriteMeta {
     // 2026-11-01, validated and then DISCARDED. Stored (not indexed) now.
     pub rationale: Option<String>,
     pub root_cause: Option<String>,
+    /// Who made this write, when the server runs behind a relay that verifies
+    /// its callers (`caller_headers = "required"`). `None` when it does not,
+    /// and then no provenance field is written and `source` stays the caller's
+    /// own claim, exactly as before.
+    pub caller: Option<Provenance>,
+}
+
+/// The verified origin of one write. The relay supplies every value: the
+/// tool's arguments never do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Provenance {
+    /// The identity that first wrote this fact. Kept across later versions.
+    pub written_by: String,
+    /// The identity making this write.
+    pub updated_by: String,
+    /// The relay's log entry that recorded this request.
+    pub ledger_id: String,
+    /// Hash of the signed request the relay verified.
+    pub request_hash: String,
+}
+
+/// `written_by` for a record that predates provenance.
+pub const UNATTRIBUTED: &str = "unattributed";
+
+/// Who `written_by` should name on a new write. `prior` is the `written_by`
+/// of the version being replaced: `None` when there is none, `Some("")` when
+/// it was written before provenance existed.
+pub fn first_author(prior: Option<&str>, caller: &str) -> String {
+    match prior {
+        None => caller.to_string(),
+        Some("") => UNATTRIBUTED.to_string(),
+        Some(author) => author.to_string(),
+    }
 }
 
 /// Build the `HSET` argument vector for one record (base + QW2 lifecycle /
@@ -322,8 +355,24 @@ fn build_record_args(
         p("confidence"), p(&meta.confidence.to_string()),
         p("transformation"), p(&meta.transformation),
         p("text"), p(text),
-        p("source"), p(source),
     ];
+    match &meta.caller {
+        // Unverified caller: `source` is whatever the caller said (unchanged).
+        None => args.extend([p("source"), p(source)]),
+        // Verified caller: `source` is the verified identity, and what the
+        // caller said is kept beside it as a claim. The two `deleted_*` fields
+        // are reset so that writing a deleted fact again brings it back clean.
+        Some(who) => args.extend([
+            p("source"), p(&who.updated_by),
+            p("claimed_source"), p(source),
+            p("written_by"), p(&who.written_by),
+            p("updated_by"), p(&who.updated_by),
+            p("ledger_id"), p(&who.ledger_id),
+            p("request_hash"), p(&who.request_hash),
+            p("deleted_by"), p(""),
+            p("deleted_at"), p("0"),
+        ]),
+    }
     // Optional provenance / keying fields — written only when provided. CU2
     // stores the **normalized** subject/relation here (lib.rs normalizes before
     // the call), so the field and the ledger key can never disagree.
@@ -1376,6 +1425,77 @@ mod tests {
         assert_eq!(field("active").as_deref(), Some("1"));
     }
 
+    fn flat(args: &[RedisParameter]) -> Vec<String> {
+        args.iter()
+            .map(|a| match a {
+                RedisParameter::Binary(b) => String::from_utf8_lossy(b).to_string(),
+                #[allow(unreachable_patterns)]
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    fn field(flat: &[String], name: &str) -> Option<String> {
+        // Field names sit at the odd positions, after the key.
+        flat.iter().skip(1).step_by(2).position(|x| x == name).map(|i| flat[2 * i + 2].clone())
+    }
+
+    fn who() -> Provenance {
+        Provenance {
+            written_by: "alice".into(),
+            updated_by: "bob".into(),
+            ledger_id: "led-7".into(),
+            request_hash: "ab".repeat(32),
+        }
+    }
+
+    #[test]
+    fn an_unverified_write_has_no_provenance_fields() {
+        let meta = WriteMeta::default();
+        let f = flat(&build_record_args("curated", "mem:site:x", "site", "gotcha", false, 1, "t", "claimed", &meta, &[0.0]));
+        assert_eq!(field(&f, "source").as_deref(), Some("claimed"));
+        for name in ["claimed_source", "written_by", "updated_by", "ledger_id", "request_hash", "deleted_by", "deleted_at"] {
+            assert_eq!(field(&f, name), None, "{name} must not be written without a verified caller");
+        }
+    }
+
+    #[test]
+    fn a_verified_write_records_who_and_keeps_the_claim_apart() {
+        let meta = WriteMeta { caller: Some(who()), ..Default::default() };
+        let f = flat(&build_record_args("curated", "mem:site:x", "site", "gotcha", false, 1, "t", "claimed", &meta, &[0.0]));
+        assert_eq!(field(&f, "source").as_deref(), Some("bob"), "source is the verified identity");
+        assert_eq!(field(&f, "claimed_source").as_deref(), Some("claimed"));
+        assert_eq!(field(&f, "written_by").as_deref(), Some("alice"));
+        assert_eq!(field(&f, "updated_by").as_deref(), Some("bob"));
+        assert_eq!(field(&f, "ledger_id").as_deref(), Some("led-7"));
+        assert_eq!(field(&f, "request_hash"), Some("ab".repeat(32)));
+        // Writing a deleted fact again clears its tombstone.
+        assert_eq!(field(&f, "deleted_by").as_deref(), Some(""));
+        assert_eq!(field(&f, "deleted_at").as_deref(), Some("0"));
+        assert_eq!(field(&f, "active").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn first_author_is_kept_across_versions() {
+        assert_eq!(first_author(None, "bob"), "bob", "a new fact belongs to its writer");
+        assert_eq!(first_author(Some("alice"), "bob"), "alice", "an update keeps the first author");
+        assert_eq!(first_author(Some(""), "bob"), UNATTRIBUTED, "an old record's author is unknown, not the updater");
+    }
+
+    #[test]
+    fn a_tombstone_hides_the_record_and_removes_nothing() {
+        let f = flat(&tombstone_args("mem:site:x", &who(), 500));
+        assert_eq!(f[0], "mem:site:x");
+        assert_eq!(field(&f, "active").as_deref(), Some("0"));
+        assert_eq!(field(&f, "valid_to").as_deref(), Some("500"));
+        assert_eq!(field(&f, "deleted_at").as_deref(), Some("500"));
+        assert_eq!(field(&f, "deleted_by").as_deref(), Some("bob"));
+        assert_eq!(field(&f, "deleted_ledger_id").as_deref(), Some("led-7"));
+        for kept in ["text", "vector", "written_by", "source", "claimed_source"] {
+            assert_eq!(field(&f, kept), None, "a tombstone must not touch {kept}");
+        }
+    }
+
     #[test]
     fn stable_hash_matches_default_hasher_today() {
         // Equality with the hasher every existing key was minted with ⇒ the
@@ -1471,6 +1591,56 @@ mod tests {
         assert_eq!(count_from_search(&[RedisResult::Status("3".into())]), 3);
         assert_eq!(count_from_search(&[]), 0);
     }
+}
+
+/// The `written_by` of the first of `keys` that exists: `None` when none does,
+/// `Some("")` for a record written before provenance existed. Feed the answer
+/// to [`first_author`].
+pub async fn prior_author(conn: &Connection, keys: &[String]) -> Result<Option<String>> {
+    for key in keys {
+        let f = conn
+            .execute("HMGET", vec![p(key), p("written_by"), p("created_at")])
+            .await
+            .map_err(|e| anyhow!("HMGET(prior_author): {e:?}"))?;
+        if !field_str(&f, 1).is_empty() {
+            return Ok(Some(field_str(&f, 0)));
+        }
+    }
+    Ok(None)
+}
+
+/// The fields that turn a record into a tombstone. Pure, so the shape is
+/// unit-tested. The text, vector and every provenance field stay as they were.
+fn tombstone_args(key: &str, who: &Provenance, now: i64) -> Vec<RedisParameter> {
+    let now = now.to_string();
+    vec![
+        p(key),
+        p("active"), p("0"),
+        p("valid_to"), p(&now),
+        p("updated_at"), p(&now),
+        p("deleted_at"), p(&now),
+        p("deleted_by"), p(&who.updated_by),
+        p("deleted_ledger_id"), p(&who.ledger_id),
+        p("deleted_request_hash"), p(&who.request_hash),
+    ]
+}
+
+/// Delete by tombstone: the record stops being live (`active=0`, so recall and
+/// the brief no longer serve it) and records who deleted it and when. Nothing
+/// is removed. Returns `false`, and writes nothing, when it is already a
+/// tombstone. The caller MUST verify the key's scope first, as for [`delete`].
+pub async fn tombstone(conn: &Connection, key: &str, who: &Provenance, now: i64) -> Result<bool> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("deleted_at")])
+        .await
+        .map_err(|e| anyhow!("HMGET(tombstone): {e:?}"))?;
+    if !matches!(field_str(&f, 0).as_str(), "" | "0") {
+        return Ok(false);
+    }
+    conn.execute("HSET", tombstone_args(key, who, now))
+        .await
+        .map_err(|e| anyhow!("HSET(tombstone): {e:?}"))?;
+    Ok(true)
 }
 
 /// Delete a memory (curated or episodic) by its exact key. RediSearch evicts

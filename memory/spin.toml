@@ -21,6 +21,9 @@ embed_dim = { default = "768" }
 query_prefix = { default = "task: search result | query: " }
 # Document-side prompt (EMBEDDING-EVAL.md §3). OFF by default: flipping it requires a full re-embed.
 doc_prefix = { default = "" }
+# Verified callers: "off" ignores the relay headers and changes nothing.
+# "required" refuses any request without them: only where the relay alone holds the token.
+caller_headers = { default = "off" }
 
 [[trigger.http]]
 route = "/..."
@@ -40,6 +43,7 @@ embed_model = "{{ embed_model }}"
 embed_dim = "{{ embed_dim }}"
 query_prefix = "{{ query_prefix }}"
 doc_prefix = "{{ doc_prefix }}"
+caller_headers = "{{ caller_headers }}"
 [component.claude-memory.build]
 command = "cargo build --target wasm32-wasip2 --release"
 watch = ["src/**/*.rs", "Cargo.toml"]

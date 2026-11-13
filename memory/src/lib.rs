@@ -31,6 +31,8 @@ async fn handle(req: Request) -> impl IntoResponse {
         .and_then(|h| h.to_str().ok())
         .map(|s| s.to_string())
         .unwrap_or_default();
+    let header = |name: &str| req.headers().get(name).and_then(|h| h.to_str().ok()).map(str::to_string);
+    let (h_id, h_ledger, h_hash) = (header(H_CALLER), header(H_LEDGER), header(H_REQUEST_HASH));
 
     // Route: MCP lives at /mcp (the trigger is a catch-all).
     if !path.ends_with("/mcp") {
@@ -46,6 +48,13 @@ async fn handle(req: Request) -> impl IntoResponse {
     if expected.is_empty() || !ct_eq(presented.as_bytes(), expected.as_bytes()) {
         return resp(StatusCode::UNAUTHORIZED, "text/plain", "unauthorized".into());
     }
+
+    // --- policy gateway, step 2: the verified caller (off unless configured) ---
+    let setting = spin_sdk::variables::get("caller_headers").await.unwrap_or_default();
+    let caller = match caller_from(&setting, h_id.as_deref(), h_ledger.as_deref(), h_hash.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return resp(StatusCode::FORBIDDEN, "text/plain", e),
+    };
 
     // --- read + parse JSON-RPC (streaming body must be collected) ---
     let body = match req.into_body().collect().await {
@@ -72,7 +81,7 @@ async fn handle(req: Request) -> impl IntoResponse {
             "serverInfo": { "name": "claude-memory", "version": "0.1.0" }
         })),
         "tools/list" => Ok(tools_list()),
-        "tools/call" => tools_call(params).await,
+        "tools/call" => tools_call(params, caller.as_ref()).await,
         _ => Err(format!("method not found: {method}")),
     };
 
@@ -292,9 +301,122 @@ fn tools_list() -> Value {
     ]})
 }
 
-async fn tools_call(params: Value) -> Result<Value, String> {
+// --- verified callers. Off by default: see `caller_from`. ---
+
+/// Headers set by the relay that sits in front of this server once it has
+/// verified who is calling. PLACEHOLDER NAMES until the W-3 contract is frozen.
+const H_CALLER: &str = "x-caller-id";
+const H_LEDGER: &str = "x-caller-ledger-id";
+const H_REQUEST_HASH: &str = "x-caller-request-hash";
+
+/// The tools that change stored state. Each gets one audit entry per call.
+const WRITE_TOOLS: &[&str] = &[
+    "memory_remember",
+    "memory_ingest_episode",
+    "memory_delete",
+    "memory_distill_candidate",
+    "memory_promote",
+    "memory_resolve_candidate",
+    "memory_rollback_promotion",
+];
+
+/// Who is calling, as the relay verified it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Caller {
+    id: String,
+    ledger_id: String,
+    request_hash: String,
+}
+
+/// Decide who the caller is from the `caller_headers` setting and the three
+/// relay headers.
+///
+/// - `""` or `"off"` (the default): the headers are ignored and nothing about
+///   the server changes. Any holder of the bearer token could set them, so they
+///   mean nothing unless the relay is the only holder.
+/// - `"required"`: every request must carry all three, well formed, or it is
+///   refused. Use it only where the relay is the sole holder of the token.
+/// - anything else is refused: a typo must not silently turn the check off.
+fn caller_from(
+    setting: &str,
+    id: Option<&str>,
+    ledger_id: Option<&str>,
+    request_hash: Option<&str>,
+) -> Result<Option<Caller>, String> {
+    match setting {
+        "" | "off" => return Ok(None),
+        "required" => {}
+        other => return Err(format!("caller_headers must be 'off' or 'required', not '{other}'")),
+    }
+    let token = |name: &str, v: Option<&str>, max: usize| -> Result<String, String> {
+        let v = v.ok_or_else(|| format!("missing header {name}"))?;
+        let ok = !v.is_empty()
+            && v.len() <= max
+            && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b':'));
+        if ok { Ok(v.to_string()) } else { Err(format!("malformed header {name}")) }
+    };
+    let request_hash = token(H_REQUEST_HASH, request_hash, 64)?;
+    if request_hash.len() != 64 || !request_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("malformed header {H_REQUEST_HASH}"));
+    }
+    Ok(Some(Caller {
+        id: token(H_CALLER, id, 63)?,
+        ledger_id: token(H_LEDGER, ledger_id, 128)?,
+        request_hash,
+    }))
+}
+
+/// The provenance of a write that replaces `replaced` (the new record's own
+/// key first, then any earlier versions). `None` without a verified caller.
+async fn provenance(
+    conn: &spin_sdk::redis::Connection,
+    caller: Option<&Caller>,
+    replaced: &[String],
+) -> Result<Option<store::Provenance>, String> {
+    let Some(c) = caller else { return Ok(None) };
+    let prior = store::prior_author(conn, replaced).await.map_err(|e| e.to_string())?;
+    Ok(Some(store::Provenance {
+        written_by: store::first_author(prior.as_deref(), &c.id),
+        updated_by: c.id.clone(),
+        ledger_id: c.ledger_id.clone(),
+        request_hash: c.request_hash.clone(),
+    }))
+}
+
+/// The record a write tool acted on: its `key` argument, else the first
+/// `key=` in its reply. Empty when there is none (a rollback by run).
+fn audit_key(args: &Value, reply: &Value) -> String {
+    if let Some(k) = args.get("key").and_then(|k| k.as_str()) {
+        return k.to_string();
+    }
+    let text = reply["content"][0]["text"].as_str().unwrap_or("");
+    text.split("key=")
+        .nth(1)
+        .map(|rest| rest.chars().take_while(|c| !c.is_whitespace() && *c != ']').collect())
+        .unwrap_or_default()
+}
+
+async fn tools_call(params: Value, caller: Option<&Caller>) -> Result<Value, String> {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let reply = run_tool(name, args.clone(), caller).await?;
+    // One audit entry for every write by a verified caller.
+    if let Some(c) = caller.filter(|_| WRITE_TOOLS.contains(&name)) {
+        let scope = args.get("scope").and_then(|s| s.as_str()).unwrap_or("");
+        let (key, ts) = (audit_key(&args, &reply), now_secs().to_string());
+        let conn = redis_conn().await?;
+        store::audit(
+            &conn,
+            scope,
+            &[("action", name), ("by", &c.id), ("ledger_id", &c.ledger_id), ("request_hash", &c.request_hash), ("key", &key), ("ts", &ts)],
+        )
+        .await
+        .map_err(|e| format!("the write was applied, but its audit entry failed: {e}"))?;
+    }
+    Ok(reply)
+}
+
+async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Value, String> {
     match name {
         "memory_remember" => {
             // serde IS the schema gate: malformed payloads rejected here.
@@ -310,7 +432,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             let norm_subject = a.subject.as_deref().map(store::normalize).filter(|s| !s.is_empty());
             let norm_relation = a.relation.as_deref().map(store::normalize).filter(|s| !s.is_empty());
             // Resolve QW2 write-path defaults + optional provenance/keying fields.
-            let meta = store::WriteMeta {
+            let mut meta = store::WriteMeta {
                 source_ref: a.source_ref.clone(),
                 commit_sha: a.commit_sha.clone(),
                 repo: a.repo.clone(),
@@ -325,6 +447,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                 route: a.route.clone(),
                 rationale: a.rationale.clone().filter(|s| !s.trim().is_empty()),
                 root_cause: a.root_cause.clone().filter(|s| !s.trim().is_empty()),
+                caller: None, // set below, once the records this write replaces are known
             };
             let scope = a.scope.as_str();
             let etype = a.entity_type.as_str();
@@ -351,6 +474,8 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                 let priors = store::find_live_keyed(&conn, scope, ns, nr)
                     .await
                     .map_err(|e| e.to_string())?;
+                let replaced = [vec![store::key_for(scope, etype, &a.text)], priors.clone()].concat();
+                meta.caller = provenance(&conn, caller, &replaced).await?;
                 // Step 3: Invariant carve-out — fail closed BEFORE any mutation.
                 // If any prior live record for the key is an **Invariant**, REFUSE
                 // the auto-stamp and quarantine the proposed fact instead.
@@ -393,6 +518,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                 )));
             }
 
+            meta.caller = provenance(&conn, caller, &[store::key_for(scope, etype, &a.text)]).await?;
             let key = store::remember(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -517,8 +643,17 @@ async fn tools_call(params: Value) -> Result<Value, String> {
                     a.key, a.scope.as_str()
                 )));
             }
-            store::delete(&conn, &a.key).await.map_err(|e| e.to_string())?;
             let snippet: String = rec.text.chars().take(80).collect();
+            // A verified caller's delete is a tombstone: nothing is removed.
+            if let Some(who) = provenance(&conn, caller, &[]).await? {
+                let done = store::tombstone(&conn, &a.key, &who, now_secs()).await.map_err(|e| e.to_string())?;
+                return Ok(tool_text(format!(
+                    "{} — scope={} key={} by={} (kept as a tombstone; was: {snippet})",
+                    if done { "deleted" } else { "already deleted" },
+                    a.scope.as_str(), a.key, who.updated_by
+                )));
+            }
+            store::delete(&conn, &a.key).await.map_err(|e| e.to_string())?;
             Ok(tool_text(format!(
                 "deleted — scope={} type={} key={} text=\"{}\"",
                 a.scope.as_str(), rec.entity_type, a.key, snippet
@@ -659,7 +794,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             // can never disagree.
             let norm_subject = a.subject.as_deref().map(store::normalize).filter(|s| !s.is_empty());
             let norm_relation = a.relation.as_deref().map(store::normalize).filter(|s| !s.is_empty());
-            let meta = store::WriteMeta {
+            let mut meta = store::WriteMeta {
                 // The verbatim evidence span rides in source_ref for human review.
                 source_ref: Some(format!("evidence: {}", a.evidence)),
                 confidence: a.confidence,
@@ -678,6 +813,7 @@ async fn tools_call(params: Value) -> Result<Value, String> {
             let etype = a.entity_type.as_str();
             let exempt = a.entity_type.decay_exempt();
             let now = now_secs();
+            meta.caller = provenance(&conn, caller, &[store::key_for(scope, etype, &a.text)]).await?;
             // ALWAYS the candidate lane (kind=candidate). Promotion is a separate,
             // gated, audited call (memory_promote, ADR 0020) — never implicit here.
             let key = store::remember_candidate(&conn, scope, etype, exempt, now, &a.text, "distiller", &meta, &vec)
@@ -1254,6 +1390,53 @@ fn render_recall_line(rec: &store::Record, score: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn caller_headers_are_ignored_unless_required() {
+        // Off (and unset): forged headers change nothing.
+        for setting in ["", "off"] {
+            assert_eq!(caller_from(setting, Some("mallory"), Some("l1"), Some(HASH)), Ok(None));
+            assert_eq!(caller_from(setting, None, None, None), Ok(None));
+        }
+        // A typo never turns the check off.
+        assert!(caller_from("on", Some("a"), Some("l1"), Some(HASH)).is_err());
+    }
+
+    #[test]
+    fn a_required_caller_needs_all_three_headers_well_formed() {
+        let ok = caller_from("required", Some("red-keep"), Some("led:42"), Some(HASH)).unwrap().unwrap();
+        assert_eq!((ok.id.as_str(), ok.ledger_id.as_str(), ok.request_hash.as_str()), ("red-keep", "led:42", HASH));
+        let (long_id, not_hex) = ("a".repeat(64), "z".repeat(64));
+        let bad = |id, ledger, hash| caller_from("required", id, ledger, hash).unwrap_err();
+        assert!(bad(None, Some("l1"), Some(HASH)).contains(H_CALLER));
+        assert!(bad(Some("a"), None, Some(HASH)).contains(H_LEDGER));
+        assert!(bad(Some("a"), Some("l1"), None).contains(H_REQUEST_HASH));
+        assert!(bad(Some(""), Some("l1"), Some(HASH)).contains("malformed"));
+        assert!(bad(Some("Red Keep"), Some("l1"), Some(HASH)).contains("malformed"));
+        assert!(bad(Some("a\nb"), Some("l1"), Some(HASH)).contains("malformed"));
+        assert!(bad(Some(&long_id), Some("l1"), Some(HASH)).contains("malformed"));
+        assert!(bad(Some("a"), Some("l1"), Some("abc")).contains(H_REQUEST_HASH));
+        assert!(bad(Some("a"), Some("l1"), Some(&not_hex)).contains(H_REQUEST_HASH));
+    }
+
+    #[test]
+    fn every_write_tool_is_a_served_tool() {
+        let listed = tools_list().to_string();
+        for t in WRITE_TOOLS {
+            assert!(listed.contains(&format!("\"name\":\"{t}\"")), "{t} is not in tools/list");
+        }
+    }
+
+    #[test]
+    fn audit_key_prefers_the_argument_then_the_reply() {
+        let reply = tool_text("stored — scope=site type=gotcha key=mem:site:ab12 decay_exempt=false".into());
+        assert_eq!(audit_key(&json!({"key": "mem:site:ff"}), &reply), "mem:site:ff");
+        assert_eq!(audit_key(&json!({}), &reply), "mem:site:ab12");
+        assert_eq!(audit_key(&json!({}), &tool_text("rolled back 2 promotion(s)".into())), "");
+    }
+
     #[test]
     fn ranking_defaults_are_the_measured_ones() {
         let p = RankingParams::default();

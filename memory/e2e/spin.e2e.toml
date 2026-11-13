@@ -10,6 +10,7 @@ embed_model = { default = "stub" }
 embed_dim = { default = "768" }
 query_prefix = { default = "task: search result | query: " }
 doc_prefix = { default = "" }
+caller_headers = { default = "off" }
 [[trigger.http]]
 route = "/..."
 component = "m"
@@ -24,3 +25,4 @@ embed_model = "{{ embed_model }}"
 embed_dim = "{{ embed_dim }}"
 query_prefix = "{{ query_prefix }}"
 doc_prefix = "{{ doc_prefix }}"
+caller_headers = "{{ caller_headers }}"
