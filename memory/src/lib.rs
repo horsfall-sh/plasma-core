@@ -32,7 +32,7 @@ async fn handle(req: Request) -> impl IntoResponse {
         .map(|s| s.to_string())
         .unwrap_or_default();
     let header = |name: &str| req.headers().get(name).and_then(|h| h.to_str().ok()).map(str::to_string);
-    let (h_id, h_ledger, h_hash) = (header(H_CALLER), header(H_LEDGER), header(H_REQUEST_HASH));
+    let (h_id, h_entry) = (header(H_IDENTITY), header(H_LEDGER_ENTRY));
 
     // Route: MCP lives at /mcp (the trigger is a catch-all).
     if !path.ends_with("/mcp") {
@@ -51,7 +51,7 @@ async fn handle(req: Request) -> impl IntoResponse {
 
     // --- policy gateway, step 2: the verified caller (off unless configured) ---
     let setting = spin_sdk::variables::get("caller_headers").await.unwrap_or_default();
-    let caller = match caller_from(&setting, h_id.as_deref(), h_ledger.as_deref(), h_hash.as_deref()) {
+    let caller = match caller_from(&setting, h_id.as_deref(), h_entry.as_deref()) {
         Ok(c) => c,
         Err(e) => return resp(StatusCode::FORBIDDEN, "text/plain", e),
     };
@@ -304,10 +304,13 @@ fn tools_list() -> Value {
 // --- verified callers. Off by default: see `caller_from`. ---
 
 /// Headers set by the relay that sits in front of this server once it has
-/// verified who is calling. PLACEHOLDER NAMES until the W-3 contract is frozen.
-const H_CALLER: &str = "x-caller-id";
-const H_LEDGER: &str = "x-caller-ledger-id";
-const H_REQUEST_HASH: &str = "x-caller-request-hash";
+/// verified who is calling.
+const H_IDENTITY: &str = "x-verified-identity";
+/// `<relay id>/<index>/<request hash>`: the relay's ledger entry for this call.
+/// The index is `-` on a read, which has no entry of its own.
+const H_LEDGER_ENTRY: &str = "x-ledger-entry";
+/// The index of a call that has no ledger entry.
+const NO_ENTRY: &str = "-";
 
 /// The tools that change stored state. Each gets one audit entry per call.
 const WRITE_TOOLS: &[&str] = &[
@@ -328,42 +331,56 @@ struct Caller {
     request_hash: String,
 }
 
-/// Decide who the caller is from the `caller_headers` setting and the three
+impl Caller {
+    /// Whether the relay wrote a ledger entry for this call. A write must have one.
+    fn has_ledger_entry(&self) -> bool {
+        !self.ledger_id.ends_with(&format!("/{NO_ENTRY}"))
+    }
+}
+
+/// Decide who the caller is from the `caller_headers` setting and the two
 /// relay headers.
 ///
 /// - `""` or `"off"` (the default): the headers are ignored and nothing about
 ///   the server changes. Any holder of the bearer token could set them, so they
 ///   mean nothing unless the relay is the only holder.
-/// - `"required"`: every request must carry all three, well formed, or it is
+/// - `"required"`: every request must carry both, well formed, or it is
 ///   refused. Use it only where the relay is the sole holder of the token.
 /// - anything else is refused: a typo must not silently turn the check off.
-fn caller_from(
-    setting: &str,
-    id: Option<&str>,
-    ledger_id: Option<&str>,
-    request_hash: Option<&str>,
-) -> Result<Option<Caller>, String> {
+fn caller_from(setting: &str, identity: Option<&str>, ledger_entry: Option<&str>) -> Result<Option<Caller>, String> {
     match setting {
         "" | "off" => return Ok(None),
         "required" => {}
         other => return Err(format!("caller_headers must be 'off' or 'required', not '{other}'")),
     }
-    let token = |name: &str, v: Option<&str>, max: usize| -> Result<String, String> {
-        let v = v.ok_or_else(|| format!("missing header {name}"))?;
-        let ok = !v.is_empty()
-            && v.len() <= max
-            && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b':'));
-        if ok { Ok(v.to_string()) } else { Err(format!("malformed header {name}")) }
-    };
-    let request_hash = token(H_REQUEST_HASH, request_hash, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!("malformed header {H_REQUEST_HASH}"));
+    let id = identity.ok_or_else(|| format!("missing header {H_IDENTITY}"))?;
+    let entry = ledger_entry.ok_or_else(|| format!("missing header {H_LEDGER_ENTRY}"))?;
+    if !is_id(id) {
+        return Err(format!("malformed header {H_IDENTITY}"));
     }
-    Ok(Some(Caller {
-        id: token(H_CALLER, id, 63)?,
-        ledger_id: token(H_LEDGER, ledger_id, 128)?,
-        request_hash,
-    }))
+    let (ledger_id, request_hash) = split_ledger_entry(entry).ok_or_else(|| format!("malformed header {H_LEDGER_ENTRY}"))?;
+    Ok(Some(Caller { id: id.to_string(), ledger_id, request_hash }))
+}
+
+/// An identity or relay id: 1-63 bytes of `[a-z0-9._:-]`.
+fn is_id(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 63
+        && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// Split `<relay id>/<index>/<request hash>` into the ledger id
+/// (`<relay id>/<index>`) and the hash. The index is a decimal number with no
+/// leading zero, or `-`. The hash is 64 lower-case hex digits. Anything else is
+/// `None`: a value is refused, never repaired.
+fn split_ledger_entry(v: &str) -> Option<(String, String)> {
+    let mut parts = v.split('/');
+    let (relay, index, hash) = (parts.next()?, parts.next()?, parts.next()?);
+    let index_ok = index == NO_ENTRY
+        || index == "0"
+        || (index.len() <= 20 && !index.starts_with('0') && !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()));
+    let hash_ok = hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (parts.next().is_none() && is_id(relay) && index_ok && hash_ok).then(|| (format!("{relay}/{index}"), hash.to_string()))
 }
 
 /// The provenance of a write that replaces `replaced` (the new record's own
@@ -399,9 +416,13 @@ fn audit_key(args: &Value, reply: &Value) -> String {
 async fn tools_call(params: Value, caller: Option<&Caller>) -> Result<Value, String> {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let is_write = WRITE_TOOLS.contains(&name);
+    if is_write && caller.is_some_and(|c| !c.has_ledger_entry()) {
+        return Err(format!("{name} changes stored state, so the call needs a ledger entry"));
+    }
     let reply = run_tool(name, args.clone(), caller).await?;
     // One audit entry for every write by a verified caller.
-    if let Some(c) = caller.filter(|_| WRITE_TOOLS.contains(&name)) {
+    if let Some(c) = caller.filter(|_| is_write) {
         let scope = args.get("scope").and_then(|s| s.as_str()).unwrap_or("");
         let (key, ts) = (audit_key(&args, &reply), now_secs().to_string());
         let conn = redis_conn().await?;
@@ -1395,30 +1416,61 @@ mod tests {
 
     #[test]
     fn caller_headers_are_ignored_unless_required() {
+        let entry = format!("bus-1/42/{HASH}");
         // Off (and unset): forged headers change nothing.
         for setting in ["", "off"] {
-            assert_eq!(caller_from(setting, Some("mallory"), Some("l1"), Some(HASH)), Ok(None));
-            assert_eq!(caller_from(setting, None, None, None), Ok(None));
+            assert_eq!(caller_from(setting, Some("mallory"), Some(&entry)), Ok(None));
+            assert_eq!(caller_from(setting, None, None), Ok(None));
         }
         // A typo never turns the check off.
-        assert!(caller_from("on", Some("a"), Some("l1"), Some(HASH)).is_err());
+        assert!(caller_from("on", Some("a"), Some(&entry)).is_err());
     }
 
     #[test]
-    fn a_required_caller_needs_all_three_headers_well_formed() {
-        let ok = caller_from("required", Some("red-keep"), Some("led:42"), Some(HASH)).unwrap().unwrap();
-        assert_eq!((ok.id.as_str(), ok.ledger_id.as_str(), ok.request_hash.as_str()), ("red-keep", "led:42", HASH));
-        let (long_id, not_hex) = ("a".repeat(64), "z".repeat(64));
-        let bad = |id, ledger, hash| caller_from("required", id, ledger, hash).unwrap_err();
-        assert!(bad(None, Some("l1"), Some(HASH)).contains(H_CALLER));
-        assert!(bad(Some("a"), None, Some(HASH)).contains(H_LEDGER));
-        assert!(bad(Some("a"), Some("l1"), None).contains(H_REQUEST_HASH));
-        assert!(bad(Some(""), Some("l1"), Some(HASH)).contains("malformed"));
-        assert!(bad(Some("Red Keep"), Some("l1"), Some(HASH)).contains("malformed"));
-        assert!(bad(Some("a\nb"), Some("l1"), Some(HASH)).contains("malformed"));
-        assert!(bad(Some(&long_id), Some("l1"), Some(HASH)).contains("malformed"));
-        assert!(bad(Some("a"), Some("l1"), Some("abc")).contains(H_REQUEST_HASH));
-        assert!(bad(Some("a"), Some("l1"), Some(&not_hex)).contains(H_REQUEST_HASH));
+    fn a_required_caller_needs_both_headers_well_formed() {
+        let entry = format!("bus-1/42/{HASH}");
+        let ok = caller_from("required", Some("red-keep"), Some(&entry)).unwrap().unwrap();
+        assert_eq!((ok.id.as_str(), ok.ledger_id.as_str(), ok.request_hash.as_str()), ("red-keep", "bus-1/42", HASH));
+        assert!(ok.has_ledger_entry());
+        let bad = |id, entry| caller_from("required", id, entry).unwrap_err();
+        assert!(bad(None, Some(entry.as_str())).contains(H_IDENTITY));
+        assert!(bad(Some("a"), None).contains(H_LEDGER_ENTRY));
+        let long_id = "a".repeat(64);
+        for id in ["", "Red Keep", "a\nb", "a/b", long_id.as_str()] {
+            assert_eq!(bad(Some(id), Some(entry.as_str())), format!("malformed header {H_IDENTITY}"), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_ledger_entry_is_split_or_refused() {
+        let split = |v: String| split_ledger_entry(&v);
+        assert_eq!(split(format!("bus-1/0/{HASH}")), Some(("bus-1/0".into(), HASH.into())));
+        assert_eq!(split(format!("bus-1/18446744073709551615/{HASH}")).map(|p| p.0), Some("bus-1/18446744073709551615".into()));
+        // A read has no entry of its own.
+        let read = caller_from("required", Some("a"), Some(&format!("bus-1/-/{HASH}"))).unwrap().unwrap();
+        assert_eq!(read.ledger_id, "bus-1/-");
+        assert!(!read.has_ledger_entry());
+        let upper = HASH.to_uppercase();
+        let short = &HASH[1..];
+        for v in [
+            String::new(),
+            HASH.to_string(),
+            format!("bus-1/{HASH}"),
+            format!("/42/{HASH}"),
+            format!("Bus/42/{HASH}"),
+            format!("bus-1//{HASH}"),
+            format!("bus-1/042/{HASH}"),
+            format!("bus-1/+1/{HASH}"),
+            format!("bus-1/--/{HASH}"),
+            format!("bus-1/123456789012345678901/{HASH}"),
+            format!("bus-1/42/{upper}"),
+            format!("bus-1/42/{short}"),
+            format!("bus-1/42/{HASH}/"),
+            format!("bus-1/42/{HASH}/x"),
+            format!(" bus-1/42/{HASH}"),
+        ] {
+            assert_eq!(split(v.clone()), None, "{v:?}");
+        }
     }
 
     #[test]
