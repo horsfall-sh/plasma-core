@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+#![recursion_limit = "256"] // W-1: the tools/list json! literal outgrew the default 128
 //! claude-memory — pure-Wasm agent-memory MCP service on Spin.
 //! Phase 1: MCP surface + typed ontology + policy gateway + embedder.
 //! Persistence (Redis) is Phase 2 — the store calls are stubbed here.
 
 mod embedder;
+mod knowledge;
 mod ontology;
 mod store;
 
@@ -314,6 +316,72 @@ fn tools_list() -> Value {
                 "properties": {
                     "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
                     "ledger_id": {"type":"string","description":"<relay id>/<index>"}
+                }
+            }
+        },
+        {
+            "name": "artifact_index_put",
+            "description": "W-1: index ONE agent note (title, path, tags, hash, summary of 300 chars or fewer). NEVER the body: the file in git is the truth, and the index says where it is. Upsert by (scope, agent, path); an unchanged hash/status/text is a no-op. Paths under .claude/memory/agents/<agent>/ must be the caller's own.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["path", "title", "hash", "summary"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "agent": {"type":"string","description":"optional: defaults to the owner in the path (.claude/memory/agents/<name>/...), else shared"},
+                    "path": {"type":"string","description":"repo-relative, [A-Za-z0-9._/-], ≤200"},
+                    "title": {"type":"string","maxLength":120},
+                    "kind": {"type":"string","enum":["note","gotcha","runbook","decision","journal","ledger","spec","adr","finding","skill-signal"]},
+                    "tags": {"type":"array","items":{"type":"string"},"maxItems":8},
+                    "status": {"type":"string","enum":["current","superseded"]},
+                    "supersedes": {"type":"string","description":"path of the note this one replaces"},
+                    "hash": {"type":"string","description":"content hash (git blob sha or sha256), 7-64 hex"},
+                    "commit": {"type":"string","description":"7-40 hex"},
+                    "verified": {"type":"string","description":"YYYY-MM-DD or YYYY-MM-DD@<sha>"},
+                    "summary": {"type":"string","maxLength":300}
+                }
+            }
+        },
+        {
+            "name": "artifact_search",
+            "description": "W-1: search the index of every agent's notes (title and summary full-text, filters by agent/tags/kind). Returns path · title · kind · status · tags · verified · summary. Read the path for detail: file + git win.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"],"description":"default site"},
+                    "query": {"type":"string"},
+                    "agent": {"type":"string"},
+                    "exclude_agent": {"type":"string"},
+                    "tags": {"type":"array","items":{"type":"string"}},
+                    "kind": {"type":"string"},
+                    "include_superseded": {"type":"boolean","description":"default false"},
+                    "limit": {"type":"integer","description":"1..=50, default 10"}
+                }
+            }
+        },
+        {
+            "name": "knowledge_route",
+            "description": "W-1 ROUTER: where to look for an answer. Rules first (current task -> LEDGER; live state -> live reads, never stored claims; decisions/gotchas -> memory then artifact_search; others' notes -> artifact_search then git; specs -> docs/pm/specs; who is doing what -> bus; outside facts -> web), then the precedence fallback. Returns ordered sources with ready calls. Each use is counted for the compliance report.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "query": {"type":"string","maxLength":500},
+                    "agent": {"type":"string"}
+                }
+            }
+        },
+        {
+            "name": "context_pack",
+            "description": "W-1: the CROSS-AGENT part of a SessionStart brief (default 1000 tokens, 300-2000): memory recall for the task, other agents' index hits, and open bus items for the agent. Other agents' text and bus items are fenced as DATA. Degrades without the bus or the embedder; never fails for either.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["agent", "task"],
+                "properties": {
+                    "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
+                    "agent": {"type":"string"},
+                    "task": {"type":"string","maxLength":500},
+                    "budget": {"type":"integer","description":"tokens, clamped 300..=2000, default 1000"}
                 }
             }
         }
@@ -1061,8 +1129,132 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 .to_string(),
             ))
         }
+        "artifact_index_put" => {
+            let mut a: knowledge::ArtifactPutArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.normalize();
+            a.validate()?;
+            let conn = redis_conn().await?;
+            knowledge::ensure_art_index(&conn).await;
+            let r = knowledge::put(&conn, &a, now_secs()).await?;
+            knowledge::log_use(&conn, &a.agent, "index_put", r, now_secs()).await;
+            Ok(tool_text(format!("artifact {r} key={} path={}", a.key(), a.path)))
+        }
+        "artifact_search" => {
+            let a: knowledge::ArtifactSearchArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            let conn = redis_conn().await?;
+            knowledge::ensure_art_index(&conn).await;
+            let terms = sanitize_terms(&a.query);
+            let q = knowledge::art_query(a.scope.as_str(), a.agent.as_deref(), a.exclude_agent.as_deref(), &a.tags, a.kind.as_deref(), a.include_superseded, &terms);
+            let hits = knowledge::search(&conn, &q, terms.is_empty(), a.limit).await?;
+            if hits.is_empty() {
+                return Ok(tool_text(format!("no artifacts found in scope={}", a.scope.as_str())));
+            }
+            let body = hits.iter().map(knowledge::render_artifact).collect::<Vec<_>>().join("\n");
+            Ok(tool_text(format!("{} artifact(s) in scope={} (index only: Read the path for detail):\n{body}", hits.len(), a.scope.as_str())))
+        }
+        "knowledge_route" => {
+            let a: knowledge::RouteArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            let agent = a.agent.clone().unwrap_or_else(|| "unknown".into());
+            let terms = sanitize_terms(&a.query);
+            let (rules, txt) = knowledge::render_route(a.scope.as_str(), a.agent.as_deref().unwrap_or("<you>"), &a.query, &terms);
+            // Logging never blocks routing: with Redis down the route still returns.
+            if let Ok(conn) = redis_conn().await {
+                knowledge::log_use(&conn, &agent, "route", &rules.join(","), now_secs()).await;
+            }
+            Ok(tool_text(txt))
+        }
+        "context_pack" => {
+            let a: knowledge::PackArgs =
+                serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+            a.validate()?;
+            let scope = a.scope.as_str();
+            let conn = redis_conn().await?;
+            let (mem, note) = pack_recall(&conn, scope, &a.task, 6).await;
+            knowledge::ensure_art_index(&conn).await;
+            let terms = sanitize_terms(&a.task);
+            let q = knowledge::art_query(scope, None, Some(&a.agent), &[], None, false, &terms);
+            let arts = knowledge::search(&conn, &q, terms.is_empty(), 6).await.unwrap_or_default();
+            let art_lines: Vec<String> = arts.iter().map(knowledge::render_artifact).collect();
+            let bus = bus_pack(&a.agent).await;
+            let what = if bus.is_ok() { "pack" } else { "pack_bus_down" };
+            knowledge::log_use(&conn, &a.agent, what, "", now_secs()).await;
+            Ok(tool_text(knowledge::assemble_pack(&a.agent, &a.task, a.budget(), &mem, &note, &art_lines, bus)))
+        }
         _ => Err(format!("unknown tool: {name}")),
     }
+}
+
+/// context_pack's memory lane: the same hybrid recall as memory_recall (KNN +
+/// BM25, RRF, live election, decay), but it DEGRADES: with the embedder down it
+/// runs the text lane alone and says so. Never errors.
+async fn pack_recall(conn: &spin_sdk::redis::Connection, scope: &str, task: &str, limit: usize) -> (Vec<String>, String) {
+    let pool = limit * 4;
+    let mode = Election::Live;
+    let filter = recall_filter(false, mode);
+    let rp = RankingParams::default();
+    let mut note = String::new();
+    let knn = match embedder_from_vars().await {
+        Ok(e) => match e.embed(&format!("{}{}", query_prefix().await, task)).await {
+            Ok(v) => {
+                store::ensure_index(conn, v.len()).await;
+                store::knn_keys(conn, scope, &filter, &v, pool).await.unwrap_or_default()
+            }
+            Err(_) => {
+                note = "text lane only: embedder unavailable".into();
+                Vec::new()
+            }
+        },
+        Err(_) => {
+            note = "text lane only: embedder unconfigured".into();
+            Vec::new()
+        }
+    };
+    let terms = sanitize_terms(task);
+    let txt = if terms.is_empty() { Vec::new() } else { store::text_keys(conn, scope, &filter, &terms, pool).await.unwrap_or_default() };
+    let fused = rrf_weighted(&[(knn, rp.knn_weight), (txt, rp.text_weight)], rp.rrf_k);
+    let mut items = Vec::new();
+    for (key, base) in fused.into_iter().take(pool) {
+        if let Ok(rec) = store::fetch_record(conn, &key).await {
+            items.push((base, rec));
+        }
+    }
+    let now = now_secs();
+    let mut scored: Vec<(f64, store::Record)> = elect(scope, items, mode)
+        .into_iter()
+        .map(|(b, r, _)| (b * rp.decay(r.created_at, now, r.decay_exempt) * rp.confidence_factor(r.confidence), r))
+        .collect();
+    scored.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(limit);
+    (scored.iter().map(|(_, r)| format!("- {}", brief_line(r))).collect(), note)
+}
+
+/// context_pack's bus lane: GET {bus_url}/v1/pack?agent=… with the memory
+/// server's bus token. Empty bus_url (the default) = "not configured". Any
+/// failure is a reason string, never an error (the pack degrades).
+async fn bus_pack(agent: &str) -> Result<Vec<String>, String> {
+    let url = spin_sdk::variables::get("bus_url").await.unwrap_or_default();
+    if url.is_empty() {
+        return Err("not configured".into());
+    }
+    let token = spin_sdk::variables::get("bus_token").await.unwrap_or_default();
+    let req = http::Request::builder()
+        .method("GET")
+        .uri(format!("{}/v1/pack?agent={agent}", url.trim_end_matches('/')))
+        .header("authorization", format!("Bearer {token}"))
+        .body(spin_sdk::http::FullBody::new(bytes::Bytes::new()))
+        .map_err(|e| format!("request: {e}"))?;
+    let resp = spin_sdk::http::send(req).await.map_err(|e| format!("connect: {e}"))?;
+    if resp.status() != http::StatusCode::OK {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let body = resp.into_body().collect().await.map_err(|e| format!("read: {e:?}"))?.to_bytes();
+    let v: Value = serde_json::from_slice(body.as_ref()).map_err(|_| "not JSON".to_string())?;
+    Ok(knowledge::bus_lines(&v))
 }
 
 async fn redis_conn() -> Result<spin_sdk::redis::Connection, String> {

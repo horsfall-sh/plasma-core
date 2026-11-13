@@ -9,7 +9,7 @@ authors = ["plasma-core authors"]
 description = "Pure-Wasm agent memory MCP service on Spin/SpinKube"
 
 # Capability fence (the air-gap control): the guest can physically reach
-# ONLY these two hosts — the embedder and Redis. Anything else is
+# ONLY these hosts — the embedder, Redis and the bus bridge. Anything else is
 # unreachable regardless of NetworkPolicy.
 [variables]
 bearer_token = { required = true }
@@ -24,6 +24,10 @@ doc_prefix = { default = "" }
 # Verified callers: "off" ignores the relay headers and changes nothing.
 # "required" refuses any request without them: only where the relay alone holds the token.
 caller_headers = { default = "off" }
+# W-1: the agent-bus bridge, for context_pack's bus lane. EMPTY = not configured:
+# the pack then says "bus: unavailable (not configured)" and is otherwise complete.
+bus_url = { default = "" }
+bus_token = { default = "", secret = true }
 
 [[trigger.http]]
 route = "/..."
@@ -34,6 +38,8 @@ source = "target/wasm32-wasip2/release/claude_memory.wasm"
 allowed_outbound_hosts = [
   "http://ollama.claude-memory.svc.cluster.local:11434",
   "redis://redis.claude-memory.svc.cluster.local:6379",
+  # W-1: read-only GET /v1/pack on the agent-bus bridge (context_pack). Nothing else.
+  "http://bus-bridge.agent-bus.svc.cluster.local:8080",
 ]
 [component.claude-memory.variables]
 bearer_token = "{{ bearer_token }}"
@@ -44,6 +50,8 @@ embed_dim = "{{ embed_dim }}"
 query_prefix = "{{ query_prefix }}"
 doc_prefix = "{{ doc_prefix }}"
 caller_headers = "{{ caller_headers }}"
+bus_url = "{{ bus_url }}"
+bus_token = "{{ bus_token }}"
 [component.claude-memory.build]
 command = "cargo build --target wasm32-wasip2 --release"
 watch = ["src/**/*.rs", "Cargo.toml"]

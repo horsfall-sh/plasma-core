@@ -11,12 +11,14 @@ embed_dim = { default = "768" }
 query_prefix = { default = "task: search result | query: " }
 doc_prefix = { default = "" }
 caller_headers = { default = "off" }
+bus_url = { default = "" }
+bus_token = { default = "" }
 [[trigger.http]]
 route = "/..."
 component = "m"
 [component.m]
 source = "@WASM@"
-allowed_outbound_hosts = ["http://127.0.0.1:11434", "redis://127.0.0.1:16379"]
+allowed_outbound_hosts = ["http://127.0.0.1:11434", "redis://127.0.0.1:16379", "http://127.0.0.1:18080"]
 [component.m.variables]
 bearer_token = "{{ bearer_token }}"
 ollama_url = "{{ ollama_url }}"
@@ -26,3 +28,5 @@ embed_dim = "{{ embed_dim }}"
 query_prefix = "{{ query_prefix }}"
 doc_prefix = "{{ doc_prefix }}"
 caller_headers = "{{ caller_headers }}"
+bus_url = "{{ bus_url }}"
+bus_token = "{{ bus_token }}"
