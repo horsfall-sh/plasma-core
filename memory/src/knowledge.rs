@@ -341,6 +341,9 @@ pub struct Artifact {
     pub status: String,
     pub verified: String,
     pub summary: String,
+    /// Who last changed the row: a verified id, [`store::UNVERIFIED`], or
+    /// empty for a row written before rows were stamped.
+    pub updated_by: String,
 }
 
 /// Fence markers in DATA sections must not be forgeable from inside the data.
@@ -348,10 +351,15 @@ pub fn defang(s: &str) -> String {
     s.replace("<<<", "‹‹‹").replace(">>>", "›››").replace('\n', " ")
 }
 
+/// One search or pack line. The `by` name is the row's agent; F-063: unless a
+/// verified caller last changed the row, that name is only a claim, and the
+/// line says `(unverified)` after it. A row from before rows were stamped has
+/// no stamp and is unverified too.
 pub fn render_artifact(a: &Artifact) -> String {
     let tags = if a.tags.is_empty() { String::new() } else { format!(", tags {}", a.tags.replace('|', ",")) };
     let ver = if a.verified.is_empty() { String::new() } else { format!(" verified {}", a.verified) };
-    defang(&format!("- {} · {} [{} {}{}]{} by {} :: {}", a.path, a.title, a.kind, a.status, tags, ver, a.agent, a.summary))
+    let claim = if a.updated_by.is_empty() || a.updated_by == store::UNVERIFIED { " (unverified)" } else { "" };
+    defang(&format!("- {} · {} [{} {}{}]{} by {}{} :: {}", a.path, a.title, a.kind, a.status, tags, ver, a.agent, claim, a.summary))
 }
 
 // ───────────────────────────── routing ─────────────────────────────
@@ -739,7 +747,7 @@ pub async fn search(conn: &Connection, q: &str, sort_recent: bool, limit: usize)
     let mut out = Vec::new();
     for k in keys {
         let mut a = vec![p(&k)];
-        a.extend(["agent", "path", "title", "kind", "tags", "status", "verified", "summary"].iter().map(|f| p(f)));
+        a.extend(["agent", "path", "title", "kind", "tags", "status", "verified", "summary", "updated_by"].iter().map(|f| p(f)));
         let f = conn.execute("HMGET", a).await.map_err(|e| format!("HMGET: {e:?}"))?;
         out.push(Artifact {
             key: k,
@@ -751,6 +759,7 @@ pub async fn search(conn: &Connection, q: &str, sort_recent: bool, limit: usize)
             status: field(&f, 5),
             verified: field(&f, 6),
             summary: field(&f, 7),
+            updated_by: field(&f, 8),
         });
     }
     Ok(out)
@@ -774,6 +783,28 @@ pub async fn log_use(conn: &Connection, agent: &str, what: &str, rules: &str, no
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F-063: a line names its agent as a claim unless a verified caller
+    /// last changed the row.
+    #[test]
+    fn a_line_says_unverified_unless_a_verified_caller_wrote_it() {
+        let row = |updated_by: &str| Artifact {
+            key: "art:site:x".into(),
+            agent: "alice".into(),
+            path: "docs/x.md".into(),
+            title: "X".into(),
+            kind: "note".into(),
+            tags: String::new(),
+            status: "current".into(),
+            verified: String::new(),
+            summary: "s".into(),
+            updated_by: updated_by.into(),
+        };
+        assert!(render_artifact(&row("alice")).contains(" by alice :: "));
+        for unverified in [store::UNVERIFIED, ""] {
+            assert!(render_artifact(&row(unverified)).contains(" by alice (unverified) :: "), "{unverified:?}");
+        }
+    }
 
     fn put_args(path: &str, summary: &str) -> ArtifactPutArgs {
         ArtifactPutArgs {

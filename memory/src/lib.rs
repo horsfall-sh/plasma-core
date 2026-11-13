@@ -1584,8 +1584,18 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
 /// did, and the row is marked [`store::UNVERIFIED`]. Limit of this version:
 /// there is no indexer identity that may write for others, so a row for
 /// `shared` can only come through the legacy door.
+///
+/// F-063: an index agent name is narrower than an identity
+/// ([`knowledge::valid_agent`] against [`is_id`]): it is a TAG value and a path
+/// segment, so it has no `.` or `_`, starts with a letter and is at most 32
+/// long. A verified id outside that cannot index, and is told so here instead
+/// of by the agent check's general message.
 fn put_agent(claimed: &str, caller: Option<&Caller>) -> Result<String, String> {
     match caller {
+        Some(c) if !knowledge::valid_agent(&c.id) => Err(format!(
+            "the verified caller {} cannot index: an index agent name must match [a-z][a-z0-9-]{{0,31}}, which is narrower than an identity",
+            c.id
+        )),
         Some(c) if claimed.is_empty() || claimed == c.id => Ok(c.id.clone()),
         Some(c) => Err(format!("agent must be the verified caller ({}): a caller indexes only under its own name", c.id)),
         None => Ok(claimed.to_string()),
@@ -2335,6 +2345,16 @@ mod tests {
         for other in ["bob", "shared", "Alice", "alice "] {
             assert!(put_agent(other, Some(&alice)).unwrap_err().contains("alice"), "{other:?}");
         }
+        // F-063: a verified id the index grammar does not take is told why.
+        let too_long = "a".repeat(33);
+        for id in ["0a", "a.b", "a_b", too_long.as_str()] {
+            let c = caller("off", Some(id), Some(&format!("bus-1/42/{HASH}"))).unwrap().unwrap();
+            let why = put_agent("", Some(&c)).unwrap_err();
+            assert!(why.contains("cannot index") && why.contains(id), "{id:?}: {why}");
+        }
+        let longest = "a".repeat(32);
+        let c = caller("off", Some(&longest), Some(&format!("bus-1/42/{HASH}"))).unwrap().unwrap();
+        assert_eq!(put_agent("", Some(&c)), Ok(longest.clone()));
         // The legacy door verifies nobody, so the claim stands as before.
         assert_eq!(put_agent("bob", None), Ok("bob".to_string()));
         assert_eq!(put_agent("", None), Ok(String::new()));
