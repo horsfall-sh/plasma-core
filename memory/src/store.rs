@@ -1709,15 +1709,26 @@ mod tests {
 
     #[test]
     fn the_legacy_door_cannot_write_over_a_verified_tombstone() {
-        // Nobody verified wrote it: as before, deleted or not.
-        assert_eq!(legacy_write_over("", ""), LegacyWrite::Plain);
-        assert_eq!(legacy_write_over("", "0"), LegacyWrite::Plain);
-        assert_eq!(legacy_write_over("", "500"), LegacyWrite::Plain);
+        // Nobody verified wrote it or deleted it: as before, deleted or not.
+        assert_eq!(legacy_write_over("", "", ""), LegacyWrite::Plain);
+        assert_eq!(legacy_write_over("", "", "0"), LegacyWrite::Plain);
+        assert_eq!(legacy_write_over("", "", "500"), LegacyWrite::Plain);
         // A verified record that is live: served, source kept.
-        assert_eq!(legacy_write_over("bus-1/42", ""), LegacyWrite::KeepSource);
-        assert_eq!(legacy_write_over("bus-1/42", "0"), LegacyWrite::KeepSource);
-        // A verified record that is deleted: refused.
-        assert_eq!(legacy_write_over("bus-1/42", "500"), LegacyWrite::Refused);
+        assert_eq!(legacy_write_over("bus-1/42", "", ""), LegacyWrite::KeepSource);
+        assert_eq!(legacy_write_over("bus-1/42", "", "0"), LegacyWrite::KeepSource);
+        // A verified record that is deleted, by either door: refused.
+        assert_eq!(legacy_write_over("bus-1/42", "", "500"), LegacyWrite::Refused);
+        assert_eq!(legacy_write_over("bus-1/42", "bus-1/43", "500"), LegacyWrite::Refused);
+        // F-147: a record the legacy door wrote and a verified caller deleted: refused.
+        assert_eq!(legacy_write_over("", "bus-1/43", "500"), LegacyWrite::Refused);
+    }
+
+    #[test]
+    fn a_verified_mark_is_a_ledger_entry_on_the_write_or_on_the_delete() {
+        assert!(!has_verified_mark("", ""));
+        assert!(has_verified_mark("bus-1/42", ""));
+        // F-147: the legacy door may not erase a tombstone a verified caller made.
+        assert!(has_verified_mark("", "bus-1/43"));
     }
 
     #[test]
@@ -1870,41 +1881,53 @@ mod tests {
     }
 }
 
-/// Whether the record at `key` was last written under a relay ledger entry,
-/// that is, by a verified caller. `false` when there is no such record.
+/// Whether a verified caller's ledger entry is on a record with these two fields: it was
+/// last written under one, or deleted under one. Pure.
+pub fn has_verified_mark(ledger_id: &str, deleted_ledger_id: &str) -> bool {
+    !ledger_id.is_empty() || !deleted_ledger_id.is_empty()
+}
+
+/// [`has_verified_mark`] for the record stored at `key`. `false` when there is no such
+/// record. The legacy door may not erase a record for which this is `true`.
 pub async fn has_ledger_entry(conn: &Connection, key: &str) -> Result<bool> {
-    let f = conn.execute("HGET", vec![p(key), p("ledger_id")]).await.map_err(|e| anyhow!("HGET(ledger_id): {e:?}"))?;
-    Ok(!field_str(&f, 0).is_empty())
+    let f = conn
+        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_ledger_id")])
+        .await
+        .map_err(|e| anyhow!("HMGET(has_ledger_entry): {e:?}"))?;
+    Ok(has_verified_mark(&field_str(&f, 0), &field_str(&f, 1)))
 }
 
 /// What the legacy door may do with a write that lands on an existing key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyWrite {
-    /// No verified caller wrote the record, or there is none: the write is as before.
+    /// No verified caller wrote the record or deleted it, or there is none: the write is
+    /// as before.
     Plain,
     /// A verified caller wrote it: the write is served and the stored `source` stays.
     KeepSource,
-    /// A verified caller wrote it and it is deleted: the write is refused. The legacy
-    /// door cannot bring back what was deleted; only a verified caller can.
+    /// It is deleted, and a verified caller wrote it or deleted it: the write is refused.
+    /// The legacy door cannot bring back what was deleted; only a verified caller can.
     Refused,
 }
 
-/// [`LegacyWrite`] from two fields of the stored record. Pure.
-pub fn legacy_write_over(ledger_id: &str, deleted_at: &str) -> LegacyWrite {
-    match (ledger_id.is_empty(), is_deleted(deleted_at)) {
-        (true, _) => LegacyWrite::Plain,
-        (false, false) => LegacyWrite::KeepSource,
-        (false, true) => LegacyWrite::Refused,
+/// [`LegacyWrite`] from three fields of the stored record. Pure.
+pub fn legacy_write_over(ledger_id: &str, deleted_ledger_id: &str, deleted_at: &str) -> LegacyWrite {
+    if is_deleted(deleted_at) {
+        return if has_verified_mark(ledger_id, deleted_ledger_id) { LegacyWrite::Refused } else { LegacyWrite::Plain };
     }
+    if ledger_id.is_empty() { LegacyWrite::Plain } else { LegacyWrite::KeepSource }
 }
 
 /// [`legacy_write_over`] for the record stored at `key`, in one read.
+///
+/// Limit of this version: this read and the write that follows are two commands. A
+/// verified delete that lands between them is written over.
 pub async fn legacy_write(conn: &Connection, key: &str) -> Result<LegacyWrite> {
     let f = conn
-        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_at")])
+        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_ledger_id"), p("deleted_at")])
         .await
         .map_err(|e| anyhow!("HMGET(legacy_write): {e:?}"))?;
-    Ok(legacy_write_over(&field_str(&f, 0), &field_str(&f, 1)))
+    Ok(legacy_write_over(&field_str(&f, 0), &field_str(&f, 1), &field_str(&f, 2)))
 }
 
 /// The hash that counts requests by the door they came through. Outside the

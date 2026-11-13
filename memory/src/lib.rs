@@ -758,11 +758,11 @@ fn is_ledger_id(v: &str) -> bool {
     v.split_once('/').is_some_and(|(relay, index)| is_id(relay) && is_index(index))
 }
 
-/// Why the legacy door refuses a write over a record a verified caller wrote and
-/// someone deleted. Without this the write would make the record active again
+/// Why the legacy door refuses a write over a deleted record that a verified caller
+/// wrote or deleted. Without this the write would make the record active again
 /// with its delete marks still on it: served, and no longer deletable.
 const LEGACY_OVER_TOMBSTONE: &str =
-    "this text was written by a verified caller and is deleted: only a verified caller can store it again";
+    "this text is deleted, and a verified caller wrote it or deleted it: only a verified caller can store it again";
 
 /// Record on `meta` where a write of new text comes from: the verified
 /// caller's stamp ([`provenance`]), or, through the legacy door, whether the
@@ -1164,13 +1164,14 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 // A second delete changed nothing, so its reply names no changed record.
                 return Ok(if done { tool_record(text, &a.key) } else { tool_text(text) });
             }
-            // The legacy door may not erase what a verified caller wrote: such a
-            // record becomes a tombstone too, deleted by nobody verified.
+            // The legacy door may not erase what a verified caller wrote or deleted:
+            // such a record becomes a tombstone too, deleted by nobody verified, and a
+            // tombstone stays one.
             if store::has_ledger_entry(&conn, &a.key).await.map_err(|e| e.to_string())? {
                 let nobody = store::Provenance { updated_by: store::UNVERIFIED.to_string(), ..Default::default() };
                 let done = store::tombstone(&conn, &a.key, &nobody, now_secs()).await.map_err(|e| e.to_string())?;
                 let text = format!(
-                    "{} — scope={} key={} (kept as a tombstone: a verified caller wrote it; was: {snippet})",
+                    "{} — scope={} key={} (kept as a tombstone: a verified caller wrote or deleted it; was: {snippet})",
                     if done { "deleted" } else { "already deleted" },
                     a.scope.as_str(), a.key
                 );

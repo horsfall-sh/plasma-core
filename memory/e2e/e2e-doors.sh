@@ -46,7 +46,7 @@ ok "its source stays the verified caller, not the client's word" "^alice$" "$($R
 # --- deletes: the legacy door removes only what no verified caller wrote ---
 legacy memory_remember '{"scope":"site","entity_type":"gotcha","text":"only the old door ever wrote this","root_cause":"x"}' >/dev/null; L=$(key)
 legacy memory_delete "{\"scope\":\"site\",\"key\":\"$L\"}" >/dev/null; ok "legacy delete removes a legacy-only record" "^0$" "$($RC EXISTS $L)"
-r=$(legacy memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "legacy delete of a record a verified caller wrote: a tombstone" "^deleted .*kept as a tombstone: a verified caller wrote it" "$r"
+r=$(legacy memory_delete "{\"scope\":\"site\",\"key\":\"$K\"}"); ok "legacy delete of a record a verified caller wrote: a tombstone" "^deleted .*kept as a tombstone: a verified caller wrote or deleted it" "$r"
 ok "the record is kept" "old door wrote this" "$($RC HGET $K text)"; ok "not live" "^0$" "$($RC HGET $K active)"; ok "deleted by nobody verified" "^unverified$" "$($RC HGET $K deleted_by)"
 ok "legacy recall hides it" "^0$" "$(legacy memory_recall '{"scope":"site","query":"old door wrote"}' | grep -c 'the old door wrote this')"
 r=$(relay bob 3 memory_delete "{\"scope\":\"site\",\"key\":\"$V\"}"); ok "relay delete keeps a tombstone" "^1$" "$($RC EXISTS $V)"
@@ -60,6 +60,13 @@ r=$(relay bob 11 memory_delete "{\"scope\":\"site\",\"key\":\"$V\"}"); ok "a sec
 $RC HSET $V active 1 >/dev/null
 r=$(relay bob 12 memory_delete "{\"scope\":\"site\",\"key\":\"$V\"}"); ok "a deleted record that is active again can be deleted" "^deleted " "$r"; ok "and is hidden again" "^0$" "$($RC HGET $V active)"
 r=$(relay alice 13 memory_remember "$W"); ok "a verified caller can store it again" "^stored .*key=$V" "$r"; ok "clean: active, no delete mark" "^1 0$" "$($RC HGET $V active) $($RC HGET $V deleted_at)"
+# --- F-147: the same for a record the legacy door wrote and a verified caller deleted ---
+X='{"scope":"site","entity_type":"gotcha","text":"the old door wrote this and the relay deleted it","root_cause":"x"}'
+legacy memory_remember "$X" >/dev/null; D=$(key)
+r=$(relay bob 14 memory_delete "{\"scope\":\"site\",\"key\":\"$D\"}"); ok "relay delete of a legacy record keeps a tombstone" "^deleted .*kept as a tombstone" "$r"
+r=$(legacy memory_remember "$X"); ok "legacy write over it: refused" "^ERROR: .*only a verified caller can store it again" "$r"
+r=$(legacy memory_delete "{\"scope\":\"site\",\"key\":\"$D\"}"); ok "legacy delete of it erases nothing" "^already deleted .*kept as a tombstone" "$r"
+ok "the tombstone is as the relay left it" "^1 0 bob bus-e2e/14$" "$($RC EXISTS $D) $($RC HGET $D active) $($RC HGET $D deleted_by) $($RC HGET $D deleted_ledger_id)"
 # --- the index: the legacy door's claim stands, a verified caller writes only its own rows ---
 A='{"scope":"site","agent":"shared","path":"docs/notes/doors.md","title":"doors note","hash":"abcdef1","summary":"an indexed note"}'
 r=$(legacy artifact_index_put "$A"); ok "legacy index put under any name" "^artifact new key=art:site:shared:" "$r"; ok "its row is marked unverified" "^unverified$" "$($RC HGET "$(key)" updated_by)"
