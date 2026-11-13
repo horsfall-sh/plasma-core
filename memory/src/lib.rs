@@ -554,8 +554,16 @@ const CALLS_REFUSED: &str = "refused";
 /// count, and nothing else.
 async fn count_call(class: &str) {
     if let Ok(conn) = redis_conn().await {
-        let _ = store::count_door_call(&conn, class).await;
+        let _ = store::count_door_call(&conn, class, now_secs()).await;
     }
+}
+
+/// When each door count began (F-066), in the order legacy, relay, refused, as
+/// unix seconds. A count with no start time began before the field existed,
+/// or has not begun.
+fn calls_since_line(since: &[Option<i64>]) -> String {
+    let at = |s: &Option<i64>| s.map_or("not recorded".to_string(), |t| t.to_string());
+    format!("  calls counted since (unix seconds): legacy={} relay={} refused={}", at(&since[0]), at(&since[1]), at(&since[2]))
 }
 
 /// Why a request was refused at the door with 403. `code` is stable and is
@@ -1248,12 +1256,17 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             lines.push(format!("  audit_events: {}", store::audit_len(&conn, scope).await));
             // Requests by the door they came through, for every scope together
             // (`count_call`). The same three numbers travel as values.
-            let calls = store::door_calls(&conn, &[CALLS_LEGACY, CALLS_RELAY, CALLS_REFUSED]).await.map_err(|e| e.to_string())?;
+            let counted = store::door_calls(&conn, &[CALLS_LEGACY, CALLS_RELAY, CALLS_REFUSED]).await.map_err(|e| e.to_string())?;
+            let (calls, since): (Vec<i64>, Vec<Option<i64>>) = counted.into_iter().unzip();
             lines.push(format!("  calls (all scopes): legacy={} relay={} refused={}", calls[0], calls[1], calls[2]));
+            lines.push(calls_since_line(&since));
             // F-021: what the refused number does not show.
             lines.push("  (refused counts requests turned away at the door; it shows no sender and no reason, and a count missed while Redis was down is not in it)".into());
             let mut reply = tool_text(lines.join("\n"));
-            reply["structuredContent"] = json!({ "calls": { "legacy": calls[0], "relay": calls[1], "refused": calls[2] } });
+            reply["structuredContent"] = json!({
+                "calls": { "legacy": calls[0], "relay": calls[1], "refused": calls[2] },
+                "calls_since": { "legacy": since[0], "relay": since[1], "refused": since[2] },
+            });
             Ok(reply)
         }
         "memory_episodes_since" => {
@@ -2338,6 +2351,15 @@ mod tests {
         for v in ["", "-a", ".a", "_a", "a:b", "a/b", "A", "a b", "a\u{e9}", too_long.as_str()] {
             assert!(!is_id(v), "{v:?}");
         }
+    }
+
+    #[test]
+    fn the_calls_line_says_when_each_count_began() {
+        assert_eq!(
+            calls_since_line(&[Some(1794610000), None, Some(1794610500)]),
+            "  calls counted since (unix seconds): legacy=1794610000 relay=not recorded refused=1794610500"
+        );
+        assert_eq!(store::door_since_field("refused"), "refused_since");
     }
 
     #[test]

@@ -2003,19 +2003,38 @@ pub async fn legacy_write(conn: &Connection, key: &str) -> Result<LegacyWrite> {
 /// `mem:` prefix: never indexed, never served by recall.
 const DOOR_CALLS: &str = "memdoor:calls";
 
-/// Add one to the count of requests of `class`.
-pub async fn count_door_call(conn: &Connection, class: &str) -> Result<()> {
-    conn.execute("HINCRBY", vec![p(DOOR_CALLS), p(class), p("1")]).await.map_err(|e| anyhow!("HINCRBY(door calls): {e:?}"))?;
+/// The field beside a class's count that holds when that count began, in unix
+/// seconds (F-066): `<class>_since`.
+pub fn door_since_field(class: &str) -> String {
+    format!("{class}_since")
+}
+
+/// Add one to the count of requests of `class`. The request that makes a
+/// count 1 also writes when it began, once (HSETNX): that is one more command
+/// for the first request of each class, and none after. A count that began
+/// before this field existed has no start time and never gets one, since its
+/// first request is gone; it reads as "not recorded".
+pub async fn count_door_call(conn: &Connection, class: &str, now: i64) -> Result<()> {
+    let n = conn.execute("HINCRBY", vec![p(DOOR_CALLS), p(class), p("1")]).await.map_err(|e| anyhow!("HINCRBY(door calls): {e:?}"))?;
+    if matches!(n.first(), Some(RedisResult::Int64(1))) {
+        conn.execute("HSETNX", vec![p(DOOR_CALLS), p(&door_since_field(class)), p(&now.to_string())])
+            .await
+            .map_err(|e| anyhow!("HSETNX(door calls since): {e:?}"))?;
+    }
     Ok(())
 }
 
-/// The count of requests of each of `classes`, in that order. A class never
-/// counted reads as 0.
-pub async fn door_calls(conn: &Connection, classes: &[&str]) -> Result<Vec<i64>> {
+/// The count of requests of each of `classes`, in that order, and when each
+/// count began (unix seconds, `None` when not recorded). A class never counted
+/// reads as 0, not recorded.
+pub async fn door_calls(conn: &Connection, classes: &[&str]) -> Result<Vec<(i64, Option<i64>)>> {
     let mut args = vec![p(DOOR_CALLS)];
-    args.extend(classes.iter().map(|c| p(c)));
+    for c in classes {
+        args.push(p(c));
+        args.push(p(&door_since_field(c)));
+    }
     let f = conn.execute("HMGET", args).await.map_err(|e| anyhow!("HMGET(door calls): {e:?}"))?;
-    Ok((0..classes.len()).map(|i| field_str(&f, i).parse().unwrap_or(0)).collect())
+    Ok((0..classes.len()).map(|i| (field_str(&f, 2 * i).parse().unwrap_or(0), field_str(&f, 2 * i + 1).parse().ok())).collect())
 }
 
 /// The author fields of the record stored at `key`, or `None` when there is
