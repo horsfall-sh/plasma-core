@@ -803,18 +803,19 @@ async fn set_origin(
 ) -> Result<(), String> {
     meta.caller = provenance(conn, caller, own_key, priors).await?;
     if caller.is_none() {
-        let (keep, seen) = legacy_keeps_source(conn, own_key).await?;
+        let (keep, seen) = legacy_write_check(conn, own_key).await?;
         meta.keep_source = keep;
         meta.legacy_seen = Some(seen);
     }
     Ok(())
 }
 
-/// For a legacy-door write that lands on `own_key`: whether the stored `source`
-/// must be kept, and the fields that was decided on, which the write carries so
-/// that it is made only if they are unchanged (F-148). An error when the write is
-/// refused ([`LEGACY_OVER_TOMBSTONE`]).
-async fn legacy_keeps_source(
+/// The rule for a legacy-door write that lands on `own_key`, a record or an
+/// episode. An error when the write is refused ([`LEGACY_OVER_TOMBSTONE`]).
+/// Otherwise: whether the stored `source` must be kept (a record's question; an
+/// episode has no `source` to keep), and the fields this was decided on, which
+/// the write carries so that it is made only if they are unchanged (F-148).
+async fn legacy_write_check(
     conn: &spin_sdk::redis::Connection,
     own_key: &str,
 ) -> Result<(bool, store::LegacySeen), String> {
@@ -1176,7 +1177,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let writer = match &who {
                 Some(w) => store::EpisodeWriter::Verified(w),
                 None => {
-                    seen = legacy_keeps_source(&conn, &own_key).await?.1;
+                    seen = legacy_write_check(&conn, &own_key).await?.1;
                     store::EpisodeWriter::Legacy(&seen)
                 }
             };
