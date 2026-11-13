@@ -17,8 +17,14 @@ description = "Pure-Wasm agent memory MCP service on Spin/SpinKube"
 # (bearer_token_sha256) only its SHA-256 as 64 lower-case hex digits, so that
 # the server holds no value that opens the door. Both given is a settings error
 # and every request is refused. Neither given = the legacy door is shut.
+#
+# The hash is one plain SHA-256, with no salt and no stretching. That is safe
+# only for a token nobody can guess: use the hash form only when the token is
+# at least 32 bytes from a random source. Whoever reads the hash of a shorter
+# or a chosen token can search for the token offline, so the hash is marked
+# secret as well (F-022).
 bearer_token = { default = "", secret = true }
-bearer_token_sha256 = { default = "" }
+bearer_token_sha256 = { default = "", secret = true }
 # The relay's door: the relay's own token, never given to a client. Its
 # headers name the verified caller. EMPTY = no relay is accepted. It must not
 # also open the legacy door, or every request is refused.
