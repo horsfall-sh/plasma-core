@@ -537,15 +537,24 @@ const CALLS_REFUSED: &str = "refused";
 
 /// Count one request under its class: served through the legacy door, served
 /// through the relay's door, or refused at the door (401 or 403). Counts only,
-/// never who or what. A count that cannot be written is logged and the request
-/// goes on: the counters are evidence for an operator, not a gate.
+/// never who or what. The counters are evidence for an operator, not a gate: a
+/// count that cannot be written is dropped and the request goes on.
+///
+/// The cost (F-021), accepted for now and to be measured in shadow: every
+/// request, a refused one too, opens one Redis connection and waits for one
+/// HINCRBY before it is answered. The count cannot be written after the
+/// answer, because Spin ends the instance when the response is sent. The wait
+/// has no timeout of its own, the same as every Redis call a served request
+/// makes, so a stalled Redis stalls a refusal no worse than it stalls a served
+/// call. Only callers the network policy lets in can reach this door at all.
+///
+/// A count that is not written is not logged: one line per request would let
+/// a burst of refusals fill the log while Redis is down. A served request then
+/// fails on its own Redis call and says so; a refused one is lost from the
+/// count, and nothing else.
 async fn count_call(class: &str) {
-    let counted = match redis_conn().await {
-        Ok(conn) => store::count_door_call(&conn, class).await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    if let Err(e) = counted {
-        eprintln!("memory door counter ({class}) not written: {e}");
+    if let Ok(conn) = redis_conn().await {
+        let _ = store::count_door_call(&conn, class).await;
     }
 }
 
@@ -1249,6 +1258,8 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             // (`count_call`). The same three numbers travel as values.
             let calls = store::door_calls(&conn, &[CALLS_LEGACY, CALLS_RELAY, CALLS_REFUSED]).await.map_err(|e| e.to_string())?;
             lines.push(format!("  calls (all scopes): legacy={} relay={} refused={}", calls[0], calls[1], calls[2]));
+            // F-021: what the refused number does not show.
+            lines.push("  (refused counts requests turned away at the door; it shows no sender and no reason, and a count missed while Redis was down is not in it)".into());
             let mut reply = tool_text(lines.join("\n"));
             reply["structuredContent"] = json!({ "calls": { "legacy": calls[0], "relay": calls[1], "refused": calls[2] } });
             Ok(reply)
