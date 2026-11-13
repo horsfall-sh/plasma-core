@@ -1209,19 +1209,34 @@ pub async fn promote(
         p("updated_at"), p(&now_s), p("valid_from"), p(&now_s), p("valid_to"), p("0"),
         p("active"), p("1"), p("superseded"), p("false"), p("derived_from"), p(&lineage),
     ];
-    if let Some(who) = who {
-        promoted.extend([
-            p("promoted_by"), p(&who.updated_by),
-            p("promoted_ledger_id"), p(&who.ledger_id),
-            p("promoted_request_hash"), p(&who.request_hash),
-            p("updated_by"), p(&who.updated_by),
-        ]);
-    }
+    promoted.extend(promotion_stamp(who));
     conn.execute("HSET", promoted).await.map_err(|e| anyhow!("HSET(promote) queue: {e:?}"))?;
     conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
     let sup = priors.join("|");
     let _ = audit(conn, scope, &with_by(&[("run", run_id), ("action", "promote"), ("key", key), ("gate", gate), ("superseded", &sup), ("ts", &now_s)], who)).await;
     Ok(PromoteOutcome { superseded: priors })
+}
+
+/// Who a promote, a resolve or a rollback says changed the record: the name
+/// goes in `by_field` and in `updated_by`.
+///
+/// Through the legacy door nobody verified the caller, so both say
+/// [`UNVERIFIED`]. Without that, a record a verified caller last touched would
+/// go on naming them after somebody unknown changed it (F-023).
+fn lifecycle_stamp(who: Option<&Provenance>, by_field: &str) -> Vec<RedisParameter> {
+    let by = who.map_or(UNVERIFIED, |w| w.updated_by.as_str());
+    vec![p(by_field), p(by), p("updated_by"), p(by)]
+}
+
+/// [`lifecycle_stamp`] for a promotion, plus the ledger entry it ran under.
+/// A legacy promotion has no entry, so it empties the two fields: an earlier
+/// verified promotion of the same record (rolled back since) must not lend
+/// its entry to this one.
+fn promotion_stamp(who: Option<&Provenance>) -> Vec<RedisParameter> {
+    let (ledger_id, request_hash) = who.map_or(("", ""), |w| (w.ledger_id.as_str(), w.request_hash.as_str()));
+    let mut stamp = lifecycle_stamp(who, "promoted_by");
+    stamp.extend([p("promoted_ledger_id"), p(ledger_id), p("promoted_request_hash"), p(request_hash)]);
+    stamp
 }
 
 /// Terminal non-promotion outcome for an open candidate (kept for audit).
@@ -1256,9 +1271,7 @@ pub async fn resolve_candidate(
         args.push(p("duplicate_of"));
         args.push(p(d));
     }
-    if let Some(who) = who {
-        args.extend([p("resolved_by"), p(&who.updated_by), p("updated_by"), p(&who.updated_by)]);
-    }
+    args.extend(lifecycle_stamp(who, "resolved_by"));
     conn.execute("HSET", args).await.map_err(|e| anyhow!("HSET(resolve): {e:?}"))?;
     let _ = audit(conn, scope, &with_by(&[("run", run_id), ("action", resolution), ("key", key), ("reason", reason), ("target", duplicate_of.unwrap_or("")), ("ts", &now_s)], who)).await;
     Ok(())
@@ -1352,9 +1365,7 @@ pub async fn rollback(
             p(&pk), p("kind"), p("candidate"), p("resolution"), p("rolled_back"),
             p("rolled_back_at"), p(&now_s), p("rollback_reason"), p(reason), p("updated_at"), p(&now_s),
         ];
-        if let Some(who) = who {
-            demoted.extend([p("rolled_back_by"), p(&who.updated_by), p("updated_by"), p(&who.updated_by)]);
-        }
+        demoted.extend(lifecycle_stamp(who, "rolled_back_by"));
         conn.execute("MULTI", vec![]).await.map_err(|e| anyhow!("MULTI: {e:?}"))?;
         conn.execute("HSET", demoted).await.map_err(|e| anyhow!("HSET(rollback) queue: {e:?}"))?;
         for prior in &priors {
@@ -1582,6 +1593,46 @@ mod tests {
             request_hash: "ab".repeat(32),
             squire: "scribe".into(),
         }
+    }
+
+    /// F-023: a promote, a resolve or a rollback names who did it, and the
+    /// legacy door's name for that is `unverified`, never the last verified one.
+    #[test]
+    fn a_lifecycle_change_names_the_caller_or_says_unverified() {
+        let stamp = |who, by_field| {
+            let mut args = vec![p("mem:site:x")];
+            args.extend(lifecycle_stamp(who, by_field));
+            flat(&args)
+        };
+        let bob = who();
+        for by_field in ["resolved_by", "rolled_back_by"] {
+            let verified = stamp(Some(&bob), by_field);
+            assert_eq!(field(&verified, by_field).as_deref(), Some("bob"));
+            assert_eq!(field(&verified, "updated_by").as_deref(), Some("bob"));
+            let legacy = stamp(None, by_field);
+            assert_eq!(field(&legacy, by_field).as_deref(), Some(UNVERIFIED));
+            assert_eq!(field(&legacy, "updated_by").as_deref(), Some(UNVERIFIED));
+        }
+    }
+
+    #[test]
+    fn a_legacy_promotion_carries_no_ledger_entry() {
+        let stamp = |who| {
+            let mut args = vec![p("mem:site:x")];
+            args.extend(promotion_stamp(who));
+            flat(&args)
+        };
+        let bob = who();
+        let verified = stamp(Some(&bob));
+        assert_eq!(field(&verified, "promoted_by").as_deref(), Some("bob"));
+        assert_eq!(field(&verified, "updated_by").as_deref(), Some("bob"));
+        assert_eq!(field(&verified, "promoted_ledger_id").as_deref(), Some("led-7"));
+        assert_eq!(field(&verified, "promoted_request_hash"), Some(bob.request_hash.clone()));
+        let legacy = stamp(None);
+        assert_eq!(field(&legacy, "promoted_by").as_deref(), Some(UNVERIFIED));
+        assert_eq!(field(&legacy, "updated_by").as_deref(), Some(UNVERIFIED));
+        assert_eq!(field(&legacy, "promoted_ledger_id").as_deref(), Some(""));
+        assert_eq!(field(&legacy, "promoted_request_hash").as_deref(), Some(""));
     }
 
     #[test]

@@ -67,6 +67,11 @@ r=$(relay bob 14 memory_delete "{\"scope\":\"site\",\"key\":\"$D\"}"); ok "relay
 r=$(legacy memory_remember "$X"); ok "legacy write over it: refused" "^ERROR: .*only a verified caller can store it again" "$r"
 r=$(legacy memory_delete "{\"scope\":\"site\",\"key\":\"$D\"}"); ok "legacy delete of it erases nothing" "^already deleted .*kept as a tombstone" "$r"
 ok "the tombstone is as the relay left it" "^1 0 bob bus-e2e/14$" "$($RC EXISTS $D) $($RC HGET $D active) $($RC HGET $D deleted_by) $($RC HGET $D deleted_ledger_id)"
+# --- F-023: a legacy rollback of a verified promotion says so on the record ---
+r=$(relay alice 15 memory_distill_candidate '{"scope":"site","entity_type":"gotcha","text":"the relay promoted this and the old door rolled it back","confidence":0.9,"derived_from":["session:d1"],"route":"add","evidence":"e2e","root_cause":"x"}'); C=$(key)
+r=$(relay bob 16 memory_promote "{\"scope\":\"site\",\"key\":\"$C\",\"run_id\":\"d1\",\"gate\":\"G3:0.9\"}"); ok "relay promote" "^promoted" "$r"
+r=$(legacy memory_rollback_promotion "{\"scope\":\"site\",\"key\":\"$C\",\"reason\":\"e2e\"}"); ok "legacy rollback of it" "^rolled back 1 " "$r"
+ok "the record says nobody verified the rollback; its author stays" "^unverified unverified alice bob$" "$($RC HGET $C rolled_back_by) $($RC HGET $C updated_by) $($RC HGET $C written_by) $($RC HGET $C promoted_by)"
 # --- the index: the legacy door's claim stands, a verified caller writes only its own rows ---
 A='{"scope":"site","agent":"shared","path":"docs/notes/doors.md","title":"doors note","hash":"abcdef1","summary":"an indexed note"}'
 r=$(legacy artifact_index_put "$A"); ok "legacy index put under any name" "^artifact new key=art:site:shared:" "$r"; ok "its row is marked unverified" "^unverified$" "$($RC HGET "$(key)" updated_by)"
