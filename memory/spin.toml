@@ -49,8 +49,10 @@ caller_headers = { default = "off" }
 bus_url = { default = "http://not-configured.invalid" }
 bus_token = { default = "", secret = true }
 # Verified callers that may index a row for agent "shared" (F-069): ids separated
-# by commas. Empty (the default) is no one: every verified caller indexes only
-# under its own name. A value that is not such a list refuses those calls.
+# by commas; a repeated id counts once. Each must be an index agent name
+# ([a-z][a-z0-9-]{0,31}). Empty (the default) is no one: every verified caller
+# indexes only under its own name. A value that is not such a list refuses those
+# calls.
 index_shared_by = { default = "" }
 
 [[trigger.http]]

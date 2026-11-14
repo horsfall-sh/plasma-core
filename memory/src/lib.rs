@@ -1657,8 +1657,10 @@ fn put_agent(claimed: &str, caller: Option<&Caller>, shared_by: &[String]) -> Re
 
 /// The verified ids that may index a row for `shared` ([`put_agent`]), from
 /// the `index_shared_by` setting: ids separated by commas, spaces allowed
-/// around them. Unset or empty is no one. A value that is not such a list is
-/// a settings error, so a typo names no one by accident and is not repeated to
+/// around them, a repeated id counting once. Each must be an index agent name
+/// ([`knowledge::valid_agent`]), the same rule as for any caller that indexes
+/// (F-063). Unset or empty is no one. A value that is not such a list is a
+/// settings error, so a typo names no one by accident and is not repeated to
 /// the caller.
 async fn index_shared_by() -> Result<Vec<String>, String> {
     let read = optional_setting("index_shared_by", spin_sdk::variables::get("index_shared_by").await);
@@ -1675,7 +1677,7 @@ fn shared_writers(setting: &str) -> Result<Vec<String>, String> {
     setting
         .split(',')
         .map(str::trim)
-        .map(|id| if is_id(id) { Ok(id.to_string()) } else { Err("index_shared_by must be verified ids separated by commas".to_string()) })
+        .map(|id| if knowledge::valid_agent(id) { Ok(id.to_string()) } else { Err("index_shared_by must be index agent names separated by commas".to_string()) })
         .collect()
 }
 
@@ -2529,8 +2531,9 @@ mod tests {
         assert_eq!(shared_writers(""), Ok(vec![]));
         assert_eq!(shared_writers("  "), Ok(vec![]));
         assert_eq!(shared_writers("indexer-spaces"), Ok(vec!["indexer-spaces".to_string()]));
-        assert_eq!(shared_writers("a, b.c"), Ok(vec!["a".to_string(), "b.c".to_string()]));
-        for bad in ["a,", ",a", "a,,b", "Alice", "a b", "*"] {
+        assert_eq!(shared_writers("a, b-c"), Ok(vec!["a".to_string(), "b-c".to_string()]));
+        // An id the index grammar refuses cannot be listed either (F-063).
+        for bad in ["a,", ",a", "a,,b", "Alice", "a b", "*", "b.c", "a_b", "0a"] {
             assert!(shared_writers(bad).is_err(), "{bad:?}");
         }
     }
