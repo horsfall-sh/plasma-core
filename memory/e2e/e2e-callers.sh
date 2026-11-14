@@ -102,6 +102,8 @@ r=$(as alice 44 $H1 artifact_index_put "$A"); ok "index a note with no agent: it
 AK=$(key); ok "the row names who changed it" "^alice$" "$($RC HGET "$AK" updated_by)"; ok "and the ledger entry" "^bus-e2e/44$" "$($RC HGET "$AK" ledger_id)"
 r=$(as alice 45 $H1 artifact_index_put "$(jq -c '.agent="bob"' <<<"$A")"); ok "indexing under another agent's name is refused" "agent must be the verified caller \(alice\)" "$r"
 ok "and wrote no row for that agent" "^0$" "$($RC --scan --pattern 'art:site:bob:*' | wc -l)"
+r=$(as alice 46 $H1 artifact_index_put "$(jq -c '.agent="shared"' <<<"$A")"); ok "a shared row from a caller index_shared_by does not list is refused (F-069)" "agent must be the verified caller \(alice\)" "$r"
+ok "and wrote no shared row" "^0$" "$($RC --scan --pattern 'art:site:shared:*' | wc -l)"
 r=$(by site bus-e2e/44); ok "its ledger row is under the default scope" '"tool":"artifact_index_put"' "$r"; ok "and is done" '"state":"done"' "$r"
 ok "indexing again on the same entry is refused" "already used" "$(as alice 44 $H1 artifact_index_put "$A")"
 ok "indexing without a ledger entry is refused" "needs a ledger entry" "$(as alice - $H1 artifact_index_put "$A")"

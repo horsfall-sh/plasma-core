@@ -1535,7 +1535,9 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
         "artifact_index_put" => {
             let mut a: knowledge::ArtifactPutArgs =
                 serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
-            a.agent = put_agent(&a.agent, caller)?;
+            // The list is read only for the one case it decides (F-069).
+            let shared_by = if caller.is_some() && a.agent == knowledge::SHARED { index_shared_by().await? } else { Vec::new() };
+            a.agent = put_agent(&a.agent, caller, &shared_by)?;
             a.normalize();
             a.validate()?;
             let conn = redis_conn().await?;
@@ -1627,18 +1629,22 @@ fn tombstone_reply(done: bool, scope: &str, key: &str, who: &str, how: &str, sni
 /// caller, any other name is refused. The row's key holds this name, so the
 /// ledger row of the call names a key the relay vouches for.
 ///
+/// One exception (F-069): a verified caller named in the `index_shared_by`
+/// setting (`shared_by`) may also put `shared`, and must say so: an empty
+/// claim is still its own name. It may put no other agent's name. The list
+/// is empty by default, so then no verified caller writes a shared row.
+///
 /// Without a verified caller (the legacy door) the claim stands as it always
-/// did, and the row is marked [`store::UNVERIFIED`]. Limit of this version:
-/// there is no indexer identity that may write for others, so a row for
-/// `shared` can only come through the legacy door.
+/// did, and the row is marked [`store::UNVERIFIED`].
 ///
 /// F-063: an index agent name is narrower than an identity
 /// ([`knowledge::valid_agent`] against [`is_id`]): it is a TAG value and a path
 /// segment, so it has no `.` or `_`, starts with a letter and is at most 32
 /// long. A verified id outside that cannot index, and is told so here instead
 /// of by the agent check's general message.
-fn put_agent(claimed: &str, caller: Option<&Caller>) -> Result<String, String> {
+fn put_agent(claimed: &str, caller: Option<&Caller>, shared_by: &[String]) -> Result<String, String> {
     match caller {
+        Some(c) if claimed == knowledge::SHARED && shared_by.contains(&c.id) => Ok(claimed.to_string()),
         Some(c) if !knowledge::valid_agent(&c.id) => Err(format!(
             "the verified caller {} cannot index: an index agent name must match [a-z][a-z0-9-]{{0,31}}, which is narrower than an identity",
             c.id
@@ -1647,6 +1653,30 @@ fn put_agent(claimed: &str, caller: Option<&Caller>) -> Result<String, String> {
         Some(c) => Err(format!("agent must be the verified caller ({}): a caller indexes only under its own name", c.id)),
         None => Ok(claimed.to_string()),
     }
+}
+
+/// The verified ids that may index a row for `shared` ([`put_agent`]), from
+/// the `index_shared_by` setting: ids separated by commas, spaces allowed
+/// around them. Unset or empty is no one. A value that is not such a list is
+/// a settings error, so a typo names no one by accident and is not repeated to
+/// the caller.
+async fn index_shared_by() -> Result<Vec<String>, String> {
+    let read = optional_setting("index_shared_by", spin_sdk::variables::get("index_shared_by").await);
+    read.and_then(|v| shared_writers(&v)).map_err(|detail| {
+        eprintln!("memory settings error: {detail}");
+        "server settings error".to_string()
+    })
+}
+
+fn shared_writers(setting: &str) -> Result<Vec<String>, String> {
+    if setting.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    setting
+        .split(',')
+        .map(str::trim)
+        .map(|id| if is_id(id) { Ok(id.to_string()) } else { Err("index_shared_by must be verified ids separated by commas".to_string()) })
+        .collect()
 }
 
 /// Whether `context_pack` may show `agent`'s open bus items: only to a caller
@@ -2457,25 +2487,52 @@ mod tests {
     #[test]
     fn a_caller_indexes_only_under_its_own_name() {
         let alice = caller("off", Some("alice"), Some(&format!("bus-1/42/{HASH}"))).unwrap().unwrap();
-        assert_eq!(put_agent("alice", Some(&alice)), Ok("alice".to_string()));
+        assert_eq!(put_agent("alice", Some(&alice), &[]), Ok("alice".to_string()));
         // No name given: the verified one.
-        assert_eq!(put_agent("", Some(&alice)), Ok("alice".to_string()));
+        assert_eq!(put_agent("", Some(&alice), &[]), Ok("alice".to_string()));
         for other in ["bob", "shared", "Alice", "alice "] {
-            assert!(put_agent(other, Some(&alice)).unwrap_err().contains("alice"), "{other:?}");
+            assert!(put_agent(other, Some(&alice), &[]).unwrap_err().contains("alice"), "{other:?}");
         }
         // F-063: a verified id the index grammar does not take is told why.
         let too_long = "a".repeat(33);
         for id in ["0a", "a.b", "a_b", too_long.as_str()] {
             let c = caller("off", Some(id), Some(&format!("bus-1/42/{HASH}"))).unwrap().unwrap();
-            let why = put_agent("", Some(&c)).unwrap_err();
+            let why = put_agent("", Some(&c), &[]).unwrap_err();
             assert!(why.contains("cannot index") && why.contains(id), "{id:?}: {why}");
         }
         let longest = "a".repeat(32);
         let c = caller("off", Some(&longest), Some(&format!("bus-1/42/{HASH}"))).unwrap().unwrap();
-        assert_eq!(put_agent("", Some(&c)), Ok(longest.clone()));
+        assert_eq!(put_agent("", Some(&c), &[]), Ok(longest.clone()));
         // The legacy door verifies nobody, so the claim stands as before.
-        assert_eq!(put_agent("bob", None), Ok("bob".to_string()));
-        assert_eq!(put_agent("", None), Ok(String::new()));
+        assert_eq!(put_agent("bob", None, &[]), Ok("bob".to_string()));
+        assert_eq!(put_agent("", None, &[]), Ok(String::new()));
+    }
+
+    #[test]
+    fn only_a_listed_caller_indexes_a_shared_row() {
+        // F-069.
+        let indexer = caller("off", Some("indexer-spaces"), Some(&format!("bus-1/42/{HASH}"))).unwrap().unwrap();
+        let alice = caller("off", Some("alice"), Some(&format!("bus-1/43/{HASH}"))).unwrap().unwrap();
+        let listed = vec!["indexer-spaces".to_string()];
+        assert_eq!(put_agent("shared", Some(&indexer), &listed), Ok("shared".to_string()));
+        // It must ask for shared: an empty claim is still its own name.
+        assert_eq!(put_agent("", Some(&indexer), &listed), Ok("indexer-spaces".to_string()));
+        // A listed caller writes no other agent's row.
+        assert!(put_agent("bob", Some(&indexer), &listed).is_err());
+        // Unlisted, or with no list at all: refused.
+        assert!(put_agent("shared", Some(&alice), &listed).unwrap_err().contains("alice"));
+        assert!(put_agent("shared", Some(&indexer), &[]).is_err());
+    }
+
+    #[test]
+    fn the_shared_writers_setting_is_a_list_of_ids_or_an_error() {
+        assert_eq!(shared_writers(""), Ok(vec![]));
+        assert_eq!(shared_writers("  "), Ok(vec![]));
+        assert_eq!(shared_writers("indexer-spaces"), Ok(vec!["indexer-spaces".to_string()]));
+        assert_eq!(shared_writers("a, b.c"), Ok(vec!["a".to_string(), "b.c".to_string()]));
+        for bad in ["a,", ",a", "a,,b", "Alice", "a b", "*"] {
+            assert!(shared_writers(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

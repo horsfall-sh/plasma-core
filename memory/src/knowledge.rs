@@ -154,13 +154,16 @@ fn default_kind() -> String {
     "note".into()
 }
 
-/// The owner of a path under `.claude/memory/agents/<name>/`, or "shared".
+/// The agent name of a row that belongs to no one agent.
+pub const SHARED: &str = "shared";
+
+/// The owner of a path under `.claude/memory/agents/<name>/`, or [`SHARED`].
 pub fn owner_from_path(path: &str) -> String {
     path.strip_prefix(".claude/memory/agents/")
         .and_then(|r| r.split('/').next())
         .filter(|a| valid_agent(a))
         .map(String::from)
-        .unwrap_or_else(|| "shared".into())
+        .unwrap_or_else(|| SHARED.into())
 }
 
 pub fn valid_verified(v: &str) -> bool {

@@ -48,6 +48,10 @@ caller_headers = { default = "off" }
 # the embedder (seen in shadow on rev 5, whose default was "").
 bus_url = { default = "http://not-configured.invalid" }
 bus_token = { default = "", secret = true }
+# Verified callers that may index a row for agent "shared" (F-069): ids separated
+# by commas. Empty (the default) is no one: every verified caller indexes only
+# under its own name. A value that is not such a list refuses those calls.
+index_shared_by = { default = "" }
 
 [[trigger.http]]
 route = "/..."
@@ -79,6 +83,7 @@ doc_prefix = "{{ doc_prefix }}"
 caller_headers = "{{ caller_headers }}"
 bus_url = "{{ bus_url }}"
 bus_token = "{{ bus_token }}"
+index_shared_by = "{{ index_shared_by }}"
 [component.claude-memory.build]
 command = "cargo build --target wasm32-wasip2 --release"
 watch = ["src/**/*.rs", "Cargo.toml"]
