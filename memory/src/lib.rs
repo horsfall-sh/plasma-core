@@ -719,8 +719,10 @@ fn caller_from(
     if !is_id(id) {
         return Err(door_refusal(DOOR_HEADER_MALFORMED, format!("malformed header {H_IDENTITY}")));
     }
-    // The names stored for records with no verified author are nobody's identity.
-    if id == store::UNATTRIBUTED || id == store::UNVERIFIED {
+    // The names stored for records with no verified author are nobody's identity,
+    // and neither is the shared index owner: a caller named "shared" would own the
+    // shared rows without being listed in index_shared_by (F-069).
+    if id == store::UNATTRIBUTED || id == store::UNVERIFIED || id == knowledge::SHARED {
         return Err(door_refusal(DOOR_IDENTITY_RESERVED, format!("header {H_IDENTITY} names a reserved identity")));
     }
     let (ledger_id, request_hash) = split_ledger_entry(entry)
@@ -2655,6 +2657,7 @@ mod tests {
         // The names kept for records with no verified author are nobody's identity.
         assert_eq!(bad(Some(store::UNATTRIBUTED), Some(entry.as_str())).code, DOOR_IDENTITY_RESERVED);
         assert_eq!(bad(Some(store::UNVERIFIED), Some(entry.as_str())).code, DOOR_IDENTITY_RESERVED);
+        assert_eq!(bad(Some(knowledge::SHARED), Some(entry.as_str())).code, DOOR_IDENTITY_RESERVED);
     }
 
     #[test]

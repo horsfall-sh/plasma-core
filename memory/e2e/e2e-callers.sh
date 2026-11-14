@@ -111,6 +111,7 @@ ok "indexing without a ledger entry is refused" "needs a ledger entry" "$(as ali
 r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: alice' -H 'x-verified-identity: mallory' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "a repeated identity header is refused" '"code":"header_repeated"' "$r"
 r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: unattributed' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the reserved identity is refused" '"code":"identity_reserved"' "$r"
 r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: unverified' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the legacy door's name is refused as an identity" '"code":"identity_reserved"' "$r"
+r=$(curl -s -X POST $U -H 'Authorization: Bearer e2e-relay-token' -H 'x-verified-identity: shared' -H "x-ledger-entry: bus-e2e/-/$H1" -d '{}'); ok "the shared index owner is refused as an identity (F-069)" '"code":"identity_reserved"' "$r"
 # --- episodes carry the caller; lists hide tombstones ---
 E='{"scope":"site","session_id":"s1","created_at":1700000000,"text":"PROMPT: x\nOUTCOME: y"}'
 since(){ as alice - $H1 memory_episodes_since '{"scope":"site","since":0,"include_text":true}'; }
