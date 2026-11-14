@@ -78,7 +78,8 @@ r=$(legacy artifact_index_put "$A"); ok "legacy index put under any name" "^arti
 ok "the relay refuses a row under another name" "agent must be the verified caller \(alice\)" "$(relay alice 4 artifact_index_put "$A")"
 # --- a pack's bus lane is for a verified agent only ---
 ok "the legacy door gets no bus lane" "Bus: not shown" "$(legacy context_pack '{"scope":"site","agent":"alice","task":"x"}')"
-ok "the relay's door gets it for the caller itself (no bus in the rig)" "Bus: unavailable \(not configured\)" "$(relay alice - context_pack '{"scope":"site","agent":"alice","task":"x"}')"
+# context_pack is a write (F-165), so through the relay it carries a ledger entry.
+ok "the relay's door gets it for the caller itself (no bus in the rig)" "Bus: unavailable \(not configured\)" "$(relay alice 81 context_pack '{"scope":"site","agent":"alice","task":"x"}')"
 # --- three counters, one per class of request: counts only ---
 n(){ $RC HGET memdoor:calls "$1"; }
 l0=$(n legacy); y0=$(n relay); x0=$(n refused)

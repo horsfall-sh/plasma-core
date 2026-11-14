@@ -167,6 +167,8 @@ as bob 65 $H2 memory_promote "{\"scope\":\"site\",\"key\":\"$CR\",\"run_id\":\"r
 r=$(raw bob 66 $H2 memory_rollback_promotion '{"scope":"site","run_id":"r5","reason":"e2e"}'); ok "a run rollback gives run:<id> as its key value" '^run:r5$' "$(jq -r '.result.structuredContent.key' <<<"$r")"
 r=$(raw bob 67 $H2 memory_rollback_promotion '{"scope":"site","run_id":"r5","reason":"e2e"}'); ok "a rollback that changed nothing carries no key value" '^null$' "$(jq -c '.result.structuredContent' <<<"$r")"
 # rev 5: the bus lane of a pack goes only to the agent the relay verified
-ok "a pack for the caller itself has the bus lane (no bus in the rig)" "Bus: unavailable \(not configured\)" "$(as alice - $H1 context_pack '{"scope":"site","agent":"alice","task":"x"}')"
-ok "a pack asked for another agent has none" "Bus: not shown" "$(as alice - $H1 context_pack '{"scope":"site","agent":"bob","task":"x"}')"
+# context_pack is a write (F-165: it adds to the caller's use counter), so it carries a ledger entry.
+ok "a pack for the caller itself has the bus lane (no bus in the rig)" "Bus: unavailable \(not configured\)" "$(as alice 170 $H1 context_pack '{"scope":"site","agent":"alice","task":"x"}')"
+ok "a pack asked for another agent has none" "Bus: not shown" "$(as alice 171 $H1 context_pack '{"scope":"site","agent":"bob","task":"x"}')"
+ok "a pack with no ledger entry is refused as a write (F-165)" "context_pack changes stored state, so the call needs a ledger entry" "$(as alice - $H1 context_pack '{"scope":"site","agent":"alice","task":"x"}')"
 echo "e2e-callers: $([[ $fail == 0 ]] && echo ALL PASS || echo FAILURES)"; exit $fail
