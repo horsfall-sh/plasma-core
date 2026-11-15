@@ -71,7 +71,7 @@ if [[ "$ndrift" -gt 0 ]]; then
     jq -r '.cluster_drift[] | "- **\(.file)**: spec says “\(.claim)”; live: \(.fact)"' <<<"$json"; } > "docs/findings/$DATE-autolearn-cluster-drift.md"
 fi
 if git status --porcelain | grep -q .; then
-  git add -A && git -c user.name=memory-autolearn -c user.email=memory-autolearn@example.test commit -q -m "docs(drift): autolearn drift fixes $DATE (run $RUN)
+  git add -A && git -c user.name=memory-autolearn -c user.email=memory-autolearn@agents.example.test commit -q -m "docs(drift): autolearn drift fixes $DATE (run $RUN)
 
 $applied record-doc edit(s) proven by the live facts snapshot; $ndrift spec≠live
 mismatch(es) reported as a finding (specs are never edited automatically).
