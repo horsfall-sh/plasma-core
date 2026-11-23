@@ -8,7 +8,8 @@ topic: release
 
 # Knowledge store: design
 
-> **Status: REVIEW (rev 0.2, first review's changes applied).** Proposed, not built. Nothing below exists yet;
+> **Status: REVIEW (rev 0.3: rev 0.2, with the first review's changes applied, updated for the
+> two-repository layout, §9.1 and §10.1).** Proposed, not built. Nothing below exists yet;
 > the acceptance criteria in §11 are what the build is measured against.
 
 ## 1. Goal
@@ -304,15 +305,24 @@ The project ships the mechanism and nothing that uses it.
 
 ### 9.1 Swapping CLAUDE.md
 
-Today CLAUDE.md is a team session guide, and the export leaves it out.
-After this work it is the public guide (§2, §6, §7), and the team's content
-moves to the team's private overlay. That makes the swap a hold-back event.
-**The content swap and the CLAUDE.md export row's change from `-` to `+`
-land in the same commit**, and the export names and patterns scans run on
-that commit as a gate. Then there is no commit at which a team guide is
-marked for export, and none at which the public guide is held back.
-Sequencing the team's overlay onto its working copies before that commit
-merges is the team's step, and the project does not prescribe it.
+Today CLAUDE.md is a team session guide, and the export leaves it out, so
+it lives only in the team repository (§10.1). After this work, a public
+guide (§2, §6, §7) is a new CLAUDE.md in the public repository, and the
+team's content moves to the team's private overlay. That makes the swap a
+hold-back event, and it is one swap pair (§10.1), merged in this order:
+
+1. **Team side first:** a team-repository commit that removes the team's
+   CLAUDE.md (its content already in the overlay) and changes the CLAUDE.md
+   export row from `-` to `+`.
+2. **Public side second:** the public-repository commit that adds the
+   public CLAUDE.md.
+
+The export names and patterns scans run on the union of the two trees at
+the pair as a gate. Between the two merges, neither repository has a
+CLAUDE.md. That gap fails closed: no team guide is ever marked for export,
+and the public guide is never held back. Sequencing the team's overlay onto
+its working copies before the pair merges is the team's step, and the
+project does not prescribe it.
 
 ## 10. Separation from concurrent work, and the export rows
 
@@ -352,14 +362,37 @@ trailing slash. The rows:
 
 The rows for `.claude/skills/kb-*/` are longer prefixes than the existing
 `- .claude/` row, so they win. Everything else under `.claude/` stays held
-back. A new topic, template or skill is a new row in the same commit as the
-file. `knowledge/lessons-learned` files, which sessions write and are the
+back. A new topic, template or skill is a new row, landed as a pair with
+the file (§10.1). `knowledge/lessons-learned` files, which sessions write and are the
 likeliest place for a team's names to leak, are exported. Two checks gate
 them: the export names scan is already enforced for every exported file, and
 the **patterns scan is enforced (not warn-only) for every exported path
 under `knowledge/`, `templates/`, `tools/kb/` and `.claude/skills/kb-*/`**.
 On a team's machine, `holdback_names` (§9) also checks them when they are
 written.
+
+### 10.1 Two repositories: the rows land as a pair
+
+The project is kept in two repositories. The public one holds every path
+the export manifest includes. The team one holds the rest, and that
+includes `release/export.manifest` itself. Their union is the release
+tree. The manifest no longer filters a single tree at release time. It
+decides which repository a path lives in (longest prefix wins, fail
+closed), and the two trees are disjoint.
+
+So a change that adds an exported file is a **pair**:
+- the public commit that adds the file;
+- the team commit that adds its `+` row.
+
+The two are reviewed together, pinned to both shas, and merged inside the
+same slice: the public commit first, then the team row. The partition
+check runs on the union at the pair and must find it total and disjoint,
+with no file unclassified, none in both and none missing (NOEXIST). The
+names, patterns and SPDX gates (§10) run there too. A slice whose pair
+cannot merge in full is not merged in part. It is split or parked.
+
+The swap of §9.1 is the one pair merged team side first. It removes a
+file, not adds one, so the safe gap is the reverse one.
 
 ## 11. Acceptance criteria
 
@@ -404,7 +437,7 @@ written.
      patterns scan is enforced for the §10 paths.
    - The reference check finds no exported document pointing outside the
      export.
-   - The §9.1 commit passes both scans on its own tree.
+   - The §9.1 pair passes both scans on the union of the two trees.
 10. **Nothing deployment-specific.** No tracked file added by this work names
     a person, an agent, a host, an address, a namespace or a private remote.
     This is checked by the export's names and patterns scans, plus a review
@@ -423,6 +456,11 @@ written.
 13. **Moves keep history.** `git log --follow` on each moved note reaches its
     pre-move history. This holds by construction (§8.2: a pure-rename commit
     first).
+14. **The partition holds at every merged pair.** After each §10.1 pair is
+    merged, the manifest classifies every path in the union of the two main
+    trees. Each `+` path is in the public tree only, and each `-` path is in
+    the team tree only. No path is in both, and no row names a path that
+    exists in neither (NOEXIST).
 
 ## 12. Build order
 
@@ -431,8 +469,8 @@ starts until it passes review.
 
 1. This spec, reviewed.
 2. Skeleton: `kb.toml`, the templates, `knowledge/home.md`, `anchors.md`,
-   `.gitignore`, the export rows of §10 (except CLAUDE.md), and `kb audit`
-   with its tests.
+   `.gitignore`, the export rows of §10 (except CLAUDE.md, each landed as a
+   §10.1 pair), and `kb audit` with its tests.
 3. Seed: the three §8.2 moves, each as a pure-rename commit followed by an
    edit commit. Then the anchors and the home map, with the audit clean.
 4. Keyword lane plus code graph, `kb-search` with fusion over those two;
@@ -444,7 +482,9 @@ starts until it passes review.
 ## 13. Questions settled in review
 
 1. The CLAUDE.md swap: §9.1. A tracked private source is restored by an
-   import line, and the row flip lands in the same commit as the content.
+   import line. The row flip and the content swap form one pair across the
+   two repositories (§10.1), merged team side first (rev 0.3; rev 0.2 had
+   them in one commit of one repository).
 2. Link rewriting: done in each move's edit commit. No pointer files.
 3. The semantic model: a small English sentence-embedding model (around
    30 M parameters, no GPU). The default is chosen at step 5, measured on
