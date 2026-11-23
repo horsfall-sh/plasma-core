@@ -349,7 +349,7 @@ trailing slash. The rows:
 
 ```
 + CLAUDE.md                          # (the §9.1 commit only; until then it stays -)
-+ templates/adr.md                   # one row per template, the seven of §4
++ templates/adr.md                   # one row per template, the six of §4
 + tools/kb/                          # the tool and its tests; written by maintainers only
 + .claude/skills/kb-search/          # one row per kb skill, the ten of §7
 + knowledge/home.md
@@ -386,10 +386,19 @@ So a change that adds an exported file is a **pair**:
 
 The two are reviewed together, pinned to both shas, and merged inside the
 same slice: the public commit first, then the team row. The partition
-check runs on the union at the pair and must find it total and disjoint,
-with no file unclassified, none in both and none missing (NOEXIST). The
-names, patterns and SPDX gates (§10) run there too. A slice whose pair
-cannot merge in full is not merged in part. It is split or parked.
+check must find the union total and disjoint, with no file unclassified,
+none in both and none missing (NOEXIST). The names, patterns and SPDX gates
+(§10) run there too. A slice whose pair cannot merge in full is not merged
+in part. It is split or parked.
+
+**The partition check is a pair gate, not a per-main gate.** It runs on the
+two pinned shas before either merges, and on both mains after the second
+merge. Between the two merges, one main is ahead of the other by design.
+After a file is added, the public main has a file with no row yet, so
+totality is red. After the §9.1 swap, the team main has a row with no file
+yet, so NOEXIST is red. Neither gap publishes anything. The publish job
+refuses to run while a pair is half-merged: it runs only when the
+partition check passes on both mains as they stand.
 
 The swap of §9.1 is the one pair merged team side first. It removes a
 file, not adds one, so the safe gap is the reverse one.

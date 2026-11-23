@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The knowledge store's fixed vocabulary (docs/design/knowledge-store.md §3, §4).
+# A new topic or type is a reviewed change to this file, never a folder that appears.
+
+[store]
+root = "knowledge"
+home = "knowledge/home.md"
+anchors = "knowledge/anchors.md"
+templates = "templates"
+# Front matter every note carries unless its type overrides `required`.
+required = ["date", "type", "tags", "status", "topic"]
+# Statuses that stay where they are whatever the folder (moving would break inbound links).
+stays = ["superseded", "deprecated", "withdrawn"]
+
+[topics.core-wire]
+covers = "envelope, wire format, protocol, bus core"
+code = ["core/", "proto/"]
+
+[topics.crypto]
+covers = "primitives, KEM and HPKE, key ids, vectors"
+code = ["crypto/"]
+
+[topics.store]
+covers = "storage engines, ledger, store server"
+code = ["store/"]
+
+[topics.sidecar]
+covers = "the client SDK and sidecar"
+code = ["sdk/"]
+
+[topics.console]
+covers = "the console and its verifier"
+code = ["console/"]
+
+[topics.conformance]
+covers = "the conformance contract, matrix, checkers"
+code = ["conformance/"]
+
+[topics.release]
+covers = "release records, exit criteria, the export, process"
+code = ["tools/", "ci.sh"]
+
+[topics.security]
+covers = "threat model, findings, security model"
+code = []
+
+# statuses: the vocabulary. final: the type's good state (no banner needed).
+# pending: statuses whose notes live in <topic>/proposed/. file: the file-name rule.
+[types.adr]
+template = "adr.md"
+statuses = ["proposed", "accepted", "superseded", "deprecated"]
+final = "accepted"
+pending = ["proposed"]
+file = '^adr-[0-9]{4}-[a-z0-9]+(-[a-z0-9]+)*\.md$'
+
+[types.spec]
+template = "spec.md"
+statuses = ["draft", "review", "accepted", "superseded"]
+final = "accepted"
+pending = ["draft", "review"]
+file = '^[a-z0-9]+(-[a-z0-9]+)*\.md$'
+
+[types.finding]
+template = "finding.md"
+statuses = ["open", "mitigated", "fixed", "wontfix"]
+final = "fixed"
+pending = []
+file = '^finding-[a-z0-9]+(-[a-z0-9]+)*\.md$'
+
+[types.release-record]
+template = "release-record.md"
+statuses = ["planned", "in-progress", "released", "withdrawn"]
+final = "released"
+pending = []
+file = '^release-[0-9]+\.[0-9]+\.[0-9]+\.md$'
+
+[types.runbook]
+template = "runbook.md"
+statuses = ["draft", "verified", "stale"]
+final = "verified"
+pending = ["draft"]
+file = '^runbook-[a-z0-9]+(-[a-z0-9]+)*\.md$'
+
+[types.lesson]
+template = "lesson.md"
+statuses = []
+required = ["date", "type", "tags", "topic"]
+file = '^[0-9]{4}-(0[1-9]|1[0-2])\.md$'
+
+[types.moc]
+statuses = []
+required = ["date", "type", "tags"]
+
+[types.meta]
+statuses = []
+required = ["date", "type", "tags"]

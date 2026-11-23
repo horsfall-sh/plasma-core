@@ -14,3 +14,8 @@ console/plasma-core-console-ui/target/
 
 # python bytecode: a tracked build artifact nobody rebuilds is one nobody checks
 __pycache__/
+
+# knowledge store (docs/design/knowledge-store.md §5, §9): per-working-copy, never tracked
+CLAUDE.local.md
+knowledge/kb.local.toml
+.kb/

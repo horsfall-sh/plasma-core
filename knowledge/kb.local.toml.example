@@ -1,0 +1,18 @@
+# Example only. Copy to knowledge/kb.local.toml (gitignored) to use it.
+# docs/design/knowledge-store.md §9. Nothing an overlay holds ever enters a tracked file.
+
+# Extra directories indexed by every lane; hits are labelled [overlay].
+# Relative paths resolve from the repository root.
+overlay = ["../my-team-notes"]
+
+# A file of words (one per line, # comments) that must never appear in a
+# tracked note under knowledge/. kb audit and kb new fail on a match.
+# holdback_names = "../my-team-notes/holdback-names.txt"
+
+# A local path for the optional embedding model (semantic lane).
+# embed_model = "/path/to/model"
+
+# Extra topics, same shape as kb.toml.
+# [topics.my-topic]
+# covers = "..."
+# code = []

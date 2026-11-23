@@ -399,6 +399,12 @@ fi
 gate "install-agent guards + mutants (scripts/install-agent-test.sh)"
 scripts/install-agent-test.sh
 
+# The knowledge store (docs/design/knowledge-store.md §11 items 3 and 12): its tests, then
+# the audit on the tracked store. Stdlib Python only, so no install step can skip it.
+gate "knowledge store: kb tests + kb audit (tools/kb)"
+python3 -I -m unittest discover -s tools/kb/tests -t tools/kb
+python3 -I tools/kb/kb.py audit
+
 skipped=""
 [ "${SKIP_WASM32_PROBE:-0}" = 1 ] && skipped+=" wasm32-probe"
 [ "${note_go_skip}" = 1 ] && skipped+=" note-go"
