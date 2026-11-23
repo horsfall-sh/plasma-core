@@ -1,0 +1,8 @@
+Copyright 2026 James Horsfall
+plasma-core is licensed under AGPL-3.0-only (see LICENSE).
+Commercial licences are available from the copyright holder.
+
+Author: James Horsfall. Contact: james@quixoticv.io
+
+Third-party code: conformance/goverify/internal/mlkem is copied from the Go standard library
+(Copyright 2009 The Go Authors, BSD-3-Clause) and keeps its own LICENSE in that directory.

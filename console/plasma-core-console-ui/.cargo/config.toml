@@ -1,0 +1,14 @@
+# Which timezones chrono-tz compiles into the wasm.
+#
+# The console displays Eastern time and nothing else, so compiling the other 400-odd IANA zones
+# costs 901,517 bytes of a ~525,000-byte download to ship the one zone we use (measured
+# 2026-11-11; the numbers and the method are in Cargo.toml beside the dependency).
+#
+# Cargo reads this file when cargo runs with this directory as its CURRENT DIRECTORY. Driving
+# cargo from the repo root with --manifest-path does NOT read it, which is why console/build-ui.sh
+# exports the same value rather than depending on this file.
+#
+# Not forced: an explicit CHRONO_TZ_TIMEZONE_FILTER in the environment wins, so a wider build is
+# still possible on purpose. A wider build is only ever bigger -- never wrong.
+[env]
+CHRONO_TZ_TIMEZONE_FILTER = "^America/New_York$"

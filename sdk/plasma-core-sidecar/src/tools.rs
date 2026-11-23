@@ -1,0 +1,945 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The tool table: one tool per client-api §2 call, `bus_*` names (client-api §1), JSON in and
+//! JSON out.
+//!
+//! This is the thin translation layer §1 asks for and nothing more: it parses arguments,
+//! calls the signer, and renders the answer. Every tool that can return a held message
+//! returns [`ItemOut`]s, which is the whole of the "fence on every path" guarantee — see
+//! [`crate::render`].
+
+use crate::render::{self, ItemOut, NOTHING_HELD};
+use crate::rpc::{INTERNAL_ERROR, RpcError};
+use serde_json::{Value, json};
+use plasma_core_client::bus::BusLink;
+use plasma_core_client::signer::{Pickup, SendOpts, Signer};
+use plasma_core_client::summary::InboxFilter;
+use plasma_core_client::{ItemState, Kind};
+use plasma_core_proto::header::{MAX_REF_ENTRIES, MAX_REF_KEY, MAX_REF_VALUE};
+use plasma_core_proto::request::{MAX_PICKUP, MAX_WAIT_MS};
+
+/// What a tool produced: content blocks for the model, structured JSON for a program.
+pub struct Output {
+    pub content: Vec<Value>,
+    pub structured: Value,
+}
+
+impl Output {
+    fn data(v: Value) -> Output {
+        Output {
+            content: vec![json!({"type": "text", "text": v.to_string()})],
+            structured: v,
+        }
+    }
+    /// Items: the content half is one fence per item, and the structured half is each item's
+    /// metadata plus the **same fenced text** (`fenced`), never a raw body.
+    ///
+    /// Both halves must carry the message. An MCP client that understands
+    /// `structuredContent` may show the model only that and drop `content`; Claude Code does.
+    /// When this half held metadata alone, every agent on such a client saw who had written
+    /// to it and never what was written. `ItemOut` has no field for an unfenced body, so
+    /// serialising it whole keeps the fence guarantee of [`crate::render`].
+    fn items(outs: Vec<ItemOut>, extra: Value) -> Output {
+        let mut content: Vec<Value> = outs.iter().map(render::text_block).collect();
+        if content.is_empty() {
+            content.push(json!({"type": "text", "text": NOTHING_HELD}));
+        }
+        let mut structured = json!({"items": outs});
+        if let (Value::Object(s), Value::Object(e)) = (&mut structured, extra) {
+            s.extend(e);
+        }
+        Output { content, structured }
+    }
+}
+
+/// One tool's advertised shape. `schema` is the MCP `inputSchema`.
+pub struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub schema: fn() -> Value,
+}
+
+fn s_whoami() -> Value {
+    json!({"type": "object", "properties": {}, "additionalProperties": false})
+}
+fn s_summary() -> Value {
+    json!({"type": "object", "properties": {}, "additionalProperties": false})
+}
+fn s_inbox() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "states": {"type": "array", "items": {"enum": ItemState::ALL.map(ItemState::as_str)},
+                        "description": "default: everything open"},
+            "max": {"type": "integer", "minimum": 1, "maximum": 255, "default": 8}
+        },
+        "additionalProperties": false
+    })
+}
+fn s_pickup() -> Value {
+    // The bounds are the protocol's (§7.1), not this layer's: a larger value is refused.
+    json!({
+        "type": "object",
+        "properties": {
+            "max": {"type": "integer", "minimum": 1, "maximum": MAX_PICKUP, "default": 8},
+            "wait_ms": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_MS, "default": 0}
+        },
+        "additionalProperties": false
+    })
+}
+
+/// One `bus_pickup` page, never empty while it says `more`.
+///
+/// The bus counts a lapsed lease on a message the journal already holds as deliverable, and the
+/// signer drops that redelivery before the agent sees it. Such a page is empty with
+/// `more: true`, and an agent that loops on `more` spins on it. So an empty page with `more` is
+/// retried once (the redelivery is leased again by then, so the next message comes through). If
+/// that is empty too, the page says `more: false` and the second value is true, reported as
+/// `reason: "bus_pending"`: there is work on the bus, but nothing to show yet.
+fn pickup_page<L: BusLink>(sg: &mut Signer<L>, max: u8, wait_ms: u32) -> Result<(Pickup, bool), RpcError> {
+    let shown = |p: &Pickup| !(p.items.is_empty() && p.forks.is_empty() && p.gaps.is_empty());
+    let first = sg.pickup(max, wait_ms).map_err(signer_err)?;
+    if shown(&first) || !first.more {
+        return Ok((first, false));
+    }
+    let mut second = sg.pickup(max, 0).map_err(signer_err)?;
+    if shown(&second) {
+        return Ok((second, false));
+    }
+    second.more = false;
+    Ok((second, true))
+}
+
+/// `bus_pickup`'s arguments, clamped to the protocol's bounds as `bus_inbox` clamps to its own.
+fn pickup_args(m: &serde_json::Map<String, Value>) -> Result<(u8, u32), RpcError> {
+    let max = opt_u64(m, "max")?.unwrap_or(8).clamp(1, MAX_PICKUP) as u8;
+    let wait = opt_u64(m, "wait_ms")?.unwrap_or(0).min(MAX_WAIT_MS) as u32;
+    Ok((max, wait))
+}
+/// Every protocol `kind` (§5.1 field 10), in order. `agent_sends` is an exhaustive match, so
+/// a new variant does not build until it is judged there. Its place here is checked only by the
+/// test against `kind_index` (also exhaustive, test-only); a variant missing here is not offered
+/// by the schema, and `send_kind` still judges it through `agent_sends`, so it fails closed.
+const KINDS: [Kind; 7] = [
+    Kind::Request,
+    Kind::Reply,
+    Kind::Fyi,
+    Kind::Urgent,
+    Kind::Handoff,
+    Kind::Notice,
+    Kind::Receipt,
+];
+#[cfg(test)]
+fn kind_index(k: Kind) -> usize {
+    match k {
+        Kind::Request => 0,
+        Kind::Reply => 1,
+        Kind::Fyi => 2,
+        Kind::Urgent => 3,
+        Kind::Handoff => 4,
+        Kind::Notice => 5,
+        Kind::Receipt => 6,
+    }
+}
+/// The kinds an agent may put on `bus_send` (Q8-09). A `receipt` is a `ctl` envelope with an
+/// empty body that only the recipient's signer sends (protocol §5.1, §8.8; ask for one with
+/// `receipt: true`), and a `notice` is a `ctl` control kind (§5.1 `typ`); `send` seals a `msg`.
+fn agent_sends(k: Kind) -> bool {
+    match k {
+        Kind::Request | Kind::Reply | Kind::Fyi | Kind::Urgent | Kind::Handoff => true,
+        Kind::Notice | Kind::Receipt => false,
+    }
+}
+/// `bus_send`'s `kind`: a protocol kind that an agent may send, else a params error naming it.
+fn send_kind(m: &serde_json::Map<String, Value>) -> Result<Kind, RpcError> {
+    let s = req_str(m, "kind")?;
+    match Kind::parse(s) {
+        Some(k) if agent_sends(k) => Ok(k),
+        Some(_) => Err(RpcError::params(format!(
+            "kind {s} is not sent by an agent: a receipt comes from the recipient's signer \
+             (ask with receipt: true), a notice is a control kind"
+        ))),
+        None => Err(RpcError::params("unknown kind")),
+    }
+}
+fn s_send() -> Value {
+    let kinds: Vec<&str> = KINDS
+        .iter()
+        .copied()
+        .filter(|k| agent_sends(*k))
+        .map(Kind::as_str)
+        .collect();
+    json!({
+        "type": "object",
+        "properties": {
+            "to": {"type": "string"},
+            "kind": {"enum": kinds},
+            "body": {"type": "string", "description": "UTF-8 text; use body_hex for bytes. Exactly one of body or body_hex is required"},
+            "body_hex": {"type": "string", "pattern": "^([0-9a-f]{2})*$"},
+            "content_type": {"type": "string", "description": "default text/plain for body, application/cbor for body_hex"},
+            "txn": {"type": "string", "description": "32 hex characters (16 bytes); omit to open one. Only a transaction this peer is a party to: one transaction per peer, never the same one fanned out to several (refused txn_not_party)"},
+            "reply_to": {"type": "string", "description": "the full 64-hex msg_id being answered; required for kind=reply"},
+            "class": {"type": "string"},
+            "deadline": {"type": "integer", "description": "absolute unix seconds; request only"},
+            "ask": {"type": "string", "maxLength": MAX_REF_VALUE, "description": "the ask this message works on, e.g. A-135; a request or handoff needs one"},
+            "reply": {"type": "string", "maxLength": MAX_REF_VALUE, "description": "who takes the answer to a request or handoff; default: me"},
+            "due": {"type": "integer", "description": "absolute unix seconds; the deadline of a handoff"},
+            "ref": {
+                "type": "object",
+                "description": "signed reference pairs, e.g. type, review, sha; own/until/re are reserved for ownership moves",
+                "maxProperties": MAX_REF_ENTRIES,
+                "additionalProperties": {"type": "string", "maxLength": MAX_REF_VALUE}
+            },
+            "receipt": {"type": "boolean", "default": false}
+        },
+        "required": ["to", "kind"],
+        "additionalProperties": false
+    })
+}
+fn s_reply() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "to_msg": {"type": "string", "description": "hex msg_id being answered"},
+            "body": {"type": "string", "description": "exactly one of body or body_hex is required"},
+            "body_hex": {"type": "string", "pattern": "^([0-9a-f]{2})*$"},
+            "content_type": {"type": "string"},
+            "receipt": {"type": "boolean", "default": false}
+        },
+        "required": ["to_msg"],
+        "additionalProperties": false
+    })
+}
+fn s_msg_id() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"msg_id": {"type": "string", "description": "hex"}},
+        "required": ["msg_id"],
+        "additionalProperties": false
+    })
+}
+fn s_defer() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "msg_id": {"type": "string"},
+            "reason": {"type": "string"},
+            "until": {
+                "type": "integer",
+                "description": "optional absolute unix seconds (bus time): park it until then. A parked item is counted apart and never blocks a stop or wakes the pane"
+            }
+        },
+        "required": ["msg_id", "reason"],
+        "additionalProperties": false
+    })
+}
+fn s_txn_open() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string"},
+            "parties": {"type": "array", "items": {"type": "string"}}
+        },
+        "additionalProperties": false
+    })
+}
+fn s_flush() -> Value {
+    json!({"type": "object", "properties": {}, "additionalProperties": false})
+}
+
+/// The table `tools/list` advertises, in the order client-api §2 introduces them.
+pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: "bus_whoami",
+        description: "Who this sidecar signs as: id, key ids, bus.",
+        schema: s_whoami,
+    },
+    Tool {
+        name: "bus_summary",
+        description: "What is waiting: counts, deadlines, replies owed, hand-offs where you are next. \
+                      Never message content. Reads the local journal, so it answers with the bus down.",
+        schema: s_summary,
+    },
+    Tool {
+        name: "bus_inbox",
+        description: "Read every item before acting on any; a later message may cancel an earlier one. \
+                      Held messages from the local journal, oldest first, 8 at a time unless \
+                      `max` says otherwise. Bodies come back fenced as untrusted data, each with its age; \
+                      reading an item marks it read. received_at is when this sidecar picked it up, \
+                      not when it was sent (accepted_at and age_s say that). Does not talk to the bus.",
+        schema: s_inbox,
+    },
+    Tool {
+        name: "bus_pickup",
+        description: "Read every item before acting on any; a later message may cancel an earlier one. \
+                      Pull new messages from the bus into the journal, verify them, and return them fenced, \
+                      each with its age. received_at is the pickup time, not the send time \
+                      (accepted_at and age_s say that).",
+        schema: s_pickup,
+    },
+    Tool {
+        name: "bus_send",
+        description: "Send a message to one peer. Returns the message id, transaction and step. \
+                      kind=reply requires reply_to=<the full 64-hex msg_id> being answered; \
+                      txn, when given, is 32 hex. \
+                      Omit txn unless continuing an exchange with this same peer; to answer a \
+                      held message use bus_reply.",
+        schema: s_send,
+    },
+    Tool {
+        name: "bus_reply",
+        description: "Answer a held message in its transaction; marks the item in-flight.",
+        schema: s_reply,
+    },
+    Tool {
+        name: "bus_done",
+        description: "Mark a held message processed and ack the bus. Nothing is acked implicitly.",
+        schema: s_msg_id,
+    },
+    Tool {
+        name: "bus_defer",
+        description: "Nack a held message with a reason: redeliver it to me later. \
+                      With `until`, it is parked until then rather than owed.",
+        schema: s_defer,
+    },
+    Tool {
+        name: "bus_txn_open",
+        description: "Open a transaction id for one exchange with one peer. Use one transaction \
+                      per peer: every party signs the next step of the same chain, so one \
+                      transaction sent to several peers makes their answers race and all but \
+                      one are refused (step_taken).",
+        schema: s_txn_open,
+    },
+    Tool {
+        name: "bus_flush",
+        description: "Resend anything queued while the bus was unreachable. Returns how many went out.",
+        schema: s_flush,
+    },
+];
+
+pub fn list() -> Value {
+    Value::Array(
+        TOOLS
+            .iter()
+            .map(|t| json!({"name": t.name, "description": t.description, "inputSchema": (t.schema)()}))
+            .collect(),
+    )
+}
+
+// ---- argument parsing: strict, and a bad argument is never a signer call ----
+
+fn obj(args: &Value) -> Result<&serde_json::Map<String, Value>, RpcError> {
+    match args {
+        Value::Object(m) => Ok(m),
+        Value::Null => Err(RpcError::params("arguments must be an object")),
+        _ => Err(RpcError::params("arguments must be an object")),
+    }
+}
+
+/// The arguments of a call to `name`: an object whose every key that tool's advertised schema
+/// names. Every schema says `additionalProperties: false`, and this is where that becomes true
+/// (Q5 MUST 3): a misspelt key (`text` for `body`) is refused, never dropped while the call
+/// goes ahead without it. The keys come from the same schema `tools/list` serves, so what is
+/// advertised and what is enforced cannot drift apart. An unknown tool is left to `call`.
+fn args_of<'a>(name: &str, args: &'a Value) -> Result<&'a serde_json::Map<String, Value>, RpcError> {
+    let m = obj(args)?;
+    if let Some(t) = TOOLS.iter().find(|t| t.name == name) {
+        let schema = (t.schema)();
+        let known = schema["properties"].as_object();
+        if let Some(k) = m.keys().find(|k| !known.is_some_and(|p| p.contains_key(*k))) {
+            let k: String = k.chars().take(64).collect();
+            return Err(RpcError::params(format!("unknown argument {k:?} for {name}")));
+        }
+    }
+    Ok(m)
+}
+
+fn opt_str<'a>(m: &'a serde_json::Map<String, Value>, k: &str) -> Result<Option<&'a str>, RpcError> {
+    match m.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(RpcError::params(format!("{k} must be a string"))),
+    }
+}
+
+fn req_str<'a>(m: &'a serde_json::Map<String, Value>, k: &str) -> Result<&'a str, RpcError> {
+    opt_str(m, k)?.ok_or_else(|| RpcError::params(format!("{k} is required")))
+}
+
+fn opt_u64(m: &serde_json::Map<String, Value>, k: &str) -> Result<Option<u64>, RpcError> {
+    match m.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| RpcError::params(format!("{k} must be a non-negative integer"))),
+        Some(_) => Err(RpcError::params(format!("{k} must be an integer"))),
+    }
+}
+
+fn opt_i64(m: &serde_json::Map<String, Value>, k: &str) -> Result<Option<i64>, RpcError> {
+    match m.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| RpcError::params(format!("{k} must be an integer"))),
+        Some(_) => Err(RpcError::params(format!("{k} must be an integer"))),
+    }
+}
+
+fn opt_bool(m: &serde_json::Map<String, Value>, k: &str) -> Result<bool, RpcError> {
+    match m.get(k) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(RpcError::params(format!("{k} must be a boolean"))),
+    }
+}
+
+fn fixed<const N: usize>(m: &serde_json::Map<String, Value>, k: &str) -> Result<Option<[u8; N]>, RpcError> {
+    let Some(s) = opt_str(m, k)? else { return Ok(None) };
+    let b = hex::decode(s).map_err(|_| RpcError::params(format!("{k} must be hex")))?;
+    let got = b.len();
+    b.try_into()
+        .map(Some)
+        .map_err(|_| RpcError::params(format!("{k} must be {N} bytes, got {got}")))
+}
+
+/// The body: text or hex, exactly one of them, with a content type that follows from which was
+/// used. Neither is refused (Q5 MUST 3): it used to become an empty body labelled cbor, which
+/// seals to more than `MIN_SEALED_BODY`, so a send with its body under the wrong key signed and
+/// delivered an empty message and reported success. An empty message is still `"body": ""`.
+fn body_of(m: &serde_json::Map<String, Value>) -> Result<(Vec<u8>, Option<String>), RpcError> {
+    let text = opt_str(m, "body")?;
+    let hexed = opt_str(m, "body_hex")?;
+    let (bytes, default_ct) = match (text, hexed) {
+        (Some(_), Some(_)) => return Err(RpcError::params("give body or body_hex, not both")),
+        (Some(t), None) => (t.as_bytes().to_vec(), "text/plain"),
+        (None, Some(h)) => (
+            hex::decode(h).map_err(|_| RpcError::params("body_hex must be hex"))?,
+            "application/cbor",
+        ),
+        (None, None) => return Err(RpcError::params("body or body_hex is required")),
+    };
+    let ct = match opt_str(m, "content_type")? {
+        Some(c) => c.to_string(),
+        None => default_ct.to_string(),
+    };
+    Ok((bytes, Some(ct)))
+}
+
+fn state_of(s: &str) -> Result<ItemState, RpcError> {
+    ItemState::parse(s).ok_or_else(|| RpcError::params(format!("unknown state {s:?}")))
+}
+
+/// The bit a state holds in a state set. An exhaustive match, not a list: a seventh
+/// `ItemState` fails to compile here instead of being silently unfilterable.
+fn state_bit(s: ItemState) -> usize {
+    match s {
+        ItemState::New => 0,
+        ItemState::Read => 1,
+        ItemState::InFlight => 2,
+        ItemState::Done => 3,
+        ItemState::Deferred => 4,
+        ItemState::Dead => 5,
+    }
+}
+
+/// `InboxFilter::states` is `&'static [ItemState]`. Every subset of the six states is built
+/// once into a static table indexed by bitmask, so any set a caller names is honoured exactly
+/// (Q8-13): no leak per call, and nothing widened or narrowed. The order of the request and
+/// any repeats do not matter, since it is a set. The empty set names nothing, so it is refused
+/// with a params error that names it rather than read as "open".
+fn states_of(want: &[ItemState]) -> Result<&'static [ItemState], RpcError> {
+    use std::sync::OnceLock;
+    const ALL: [ItemState; 6] = [
+        ItemState::New,
+        ItemState::Read,
+        ItemState::InFlight,
+        ItemState::Done,
+        ItemState::Deferred,
+        ItemState::Dead,
+    ];
+    static TABLE: OnceLock<Vec<Vec<ItemState>>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        (0..1usize << ALL.len())
+            .map(|mask| {
+                ALL.iter()
+                    .copied()
+                    .filter(|s| mask & (1 << state_bit(*s)) != 0)
+                    .collect()
+            })
+            .collect()
+    });
+    let mask = want.iter().fold(0usize, |m, s| m | 1 << state_bit(*s));
+    if mask == 0 {
+        return Err(RpcError::params(
+            "states [] names no state; omit states for the open ones",
+        ));
+    }
+    Ok(&table[mask])
+}
+
+fn filter_of(m: &serde_json::Map<String, Value>) -> Result<InboxFilter, RpcError> {
+    let mut f = InboxFilter::open();
+    if let Some(max) = opt_u64(m, "max")? {
+        // Clamped, not refused: an over-large `max` is a caller being greedy, not an attack,
+        // and `InboxFilter::open()` already carries the default cap (D30, R4 finding 3).
+        f = f.with_max(max.min(plasma_core_client::summary::INBOX_HARD_MAX as u64) as usize);
+    }
+    let want: Vec<ItemState> = match m.get("states") {
+        None | Some(Value::Null) => return Ok(f),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| RpcError::params("states must be strings"))
+                    .and_then(state_of)
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(RpcError::params("states must be an array")),
+    };
+    f.states = Some(states_of(&want)?);
+    Ok(f)
+}
+
+/// security (F-199 review): the bus holding envelopes of ours the journal never made may be a
+/// second signer with this key, so it is said at every start and at the event.
+pub fn warn_ahead(a: &plasma_core_client::signer::BusAhead) {
+    eprintln!(
+        "plasma-core-sidecar: warning: txn {} abandoned: the bus counts {} of our envelopes, the journal {} (at {}). Possible second signer with this key, or a restored journal: check the registry kid and the other pods",
+        hex::encode(a.txn),
+        a.bus_seq,
+        a.journal_seq,
+        a.at
+    );
+    if a.later > 0 {
+        eprintln!(
+            "plasma-core-sidecar: warning: {} later txn(s) abandoned the same way, the last {}",
+            a.later,
+            hex::encode(a.last_txn)
+        );
+    }
+}
+
+/// A `resync_bus_ahead` note that does not parse: kept for a human, said at every start.
+pub fn warn_ahead_unreadable(len: usize) {
+    eprintln!(
+        "plasma-core-sidecar: warning: unparsable resync_bus_ahead note kept: {len} bytes. A txn may have been abandoned with the bus ahead (possible second signer with this key): read the journal meta row and clear it by hand"
+    );
+}
+
+/// `ref` pairs on `bus_send`, bounded as the header bounds them (protocol §5.1) so a bad one
+/// is a params error before anything is signed. `own`, `until` and `re` are the ownership-move
+/// tokens and are not hand-written on a send.
+fn refs_of(m: &serde_json::Map<String, Value>) -> Result<Vec<(String, String)>, RpcError> {
+    let Some(v) = m.get("ref") else { return Ok(vec![]) };
+    let Value::Object(o) = v else {
+        return Err(RpcError::params("ref must be an object of strings"));
+    };
+    if o.len() > MAX_REF_ENTRIES {
+        return Err(RpcError::params(format!("ref: at most {MAX_REF_ENTRIES} entries")));
+    }
+    let mut out = Vec::with_capacity(o.len());
+    for (k, v) in o {
+        let Value::String(v) = v else {
+            return Err(RpcError::params(format!("ref.{k} must be a string")));
+        };
+        if k.is_empty() || k.len() > MAX_REF_KEY || v.len() > MAX_REF_VALUE {
+            return Err(RpcError::params("ref: entry size"));
+        }
+        if matches!(k.as_str(), "own" | "until" | "re") {
+            return Err(RpcError::params(format!("ref.{k}: reserved for ownership moves")));
+        }
+        out.push((k.clone(), v.clone()));
+    }
+    Ok(out)
+}
+
+/// A-135 hook contract, section 1.1: a work message carries its ask, who takes the answer
+/// and, on a handoff, its deadline as the signed refs `ask`, `reply` and `due`. `bus_send`
+/// takes each as an argument of its own name and writes the ref, so the caller cannot
+/// misspell the key. One encoding: an argument and a `ref` entry of the same name are
+/// refused together rather than one silently winning.
+fn work_refs(
+    m: &serde_json::Map<String, Value>,
+    kind: Kind,
+    me: &str,
+    mut refs: Vec<(String, String)>,
+) -> Result<Vec<(String, String)>, RpcError> {
+    let ask = opt_str(m, "ask")?.map(str::to_string);
+    let reply = opt_str(m, "reply")?.map(str::to_string);
+    let due = opt_i64(m, "due")?.map(|d| d.to_string());
+    for (k, v) in [("ask", ask), ("reply", reply), ("due", due)] {
+        let Some(v) = v else { continue };
+        if refs.iter().any(|(rk, _)| rk == k) {
+            return Err(RpcError::params(format!("{k}: given both as an argument and in ref")));
+        }
+        if v.is_empty() || v.len() > MAX_REF_VALUE {
+            return Err(RpcError::params(format!("{k}: 1 to {MAX_REF_VALUE} bytes")));
+        }
+        refs.push((k.to_string(), v));
+    }
+    // the answer to work comes back to its sender unless the sender names someone else
+    if is_work(kind) && !refs.iter().any(|(k, _)| k == "reply") {
+        refs.push(("reply".to_string(), me.to_string()));
+    }
+    if refs.len() > MAX_REF_ENTRIES {
+        return Err(RpcError::params(format!("ref: at most {MAX_REF_ENTRIES} entries")));
+    }
+    Ok(refs)
+}
+
+fn is_work(kind: Kind) -> bool {
+    matches!(kind, Kind::Request | Kind::Handoff)
+}
+
+/// What the bus's `work_typed` check (contract section 1.3) will miss on this message, by
+/// the contract's field names. Said to the sender in the send's own answer and never a
+/// refusal here: the bus decides, and while its check is in `warn` the message is delivered
+/// with a flag. The deadline's range is the bus's to judge (it has the accepted time).
+fn work_gaps(kind: Kind, refs: &[(String, String)], deadline: Option<i64>) -> Vec<&'static str> {
+    if !is_work(kind) {
+        return vec![];
+    }
+    let has = |k: &str| refs.iter().any(|(rk, v)| rk == k && !v.is_empty());
+    let mut gaps = vec![];
+    if !has("ask") {
+        gaps.push("ask");
+    }
+    let timed = match kind {
+        Kind::Request => deadline.is_some(),
+        _ => refs.iter().any(|(k, v)| k == "due" && v.parse::<i64>().is_ok()),
+    };
+    if !timed {
+        gaps.push(if kind == Kind::Request { "deadline" } else { "due" });
+    }
+    if !has("reply") {
+        gaps.push("reply");
+    }
+    gaps
+}
+
+/// A step refused as `txn_abandoned` where the bus was ahead: warn on stderr, then answer.
+fn ahead_then<L: BusLink>(sg: &Signer<L>, e: plasma_core_client::signer::Error) -> RpcError {
+    if let plasma_core_client::signer::Error::TxnAbandoned(t) = &e {
+        match sg.bus_ahead() {
+            Ok(Some(a)) if a.txn == *t || a.last_txn == *t => warn_ahead(&a),
+            Ok(None) => {
+                if let Ok(Some(n)) = sg.bus_ahead_unreadable() {
+                    warn_ahead_unreadable(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    signer_err(e)
+}
+
+fn signer_err(e: plasma_core_client::signer::Error) -> RpcError {
+    // The §8 code is machine-readable in `data`; the message is for a human reading a log.
+    RpcError::with_data(INTERNAL_ERROR, e.to_string(), e.code())
+}
+
+/// A halt's detail, for the operator: stderr is this sidecar's log, never the agent's context
+/// (the same split `mcp` makes for a refusal). Logged once per process: a halt is sticky and the
+/// doorbell asks for `bus_summary` every turn, so repeating it would only bury it (pair review N1).
+/// The detail is the bus's text, so control characters are escaped before it reaches a
+/// terminal (pair review N2, S11).
+fn log_halt(code: &str, detail: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        eprintln!("plasma-core-sidecar: halted ({code}): {}", detail.escape_debug());
+    }
+}
+
+fn receipt_json(r: &plasma_core_client::signer::SendReceipt) -> Value {
+    json!({
+        "msg_id": hex::encode(r.msg_id),
+        "txn": hex::encode(r.txn),
+        "step": r.step,
+        "index": r.index,
+        "state": r.state,
+    })
+}
+
+/// Call one tool. An unknown name is the caller's mistake, not a crash.
+pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<Output, RpcError> {
+    let m = args_of(name, args)?;
+    let now = sg.now();
+    match name {
+        "bus_whoami" => Ok(Output::data(json!({
+            "id": sg.me().name(),
+            "sig_kid": hex::encode(sg.me().kid()),
+            "bus": sg.pins().bus_id,
+            "version": env!("CARGO_PKG_VERSION"),
+        }))),
+        "bus_summary" => {
+            let mut s = sg.summary().map_err(signer_err)?;
+            // `halted` is the code alone: the detail can quote the bus, unfenced (Q5 MUST 1)
+            let halted = s.halted.take();
+            let mut v = serde_json::to_value(&s).map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
+            if let Some((code, detail)) = halted {
+                log_halt(&code, &detail);
+                v["halted"] = json!(code);
+            }
+            Ok(Output::data(v))
+        }
+        "bus_inbox" => {
+            let f = filter_of(m)?;
+            let items = sg.inbox(f).map_err(signer_err)?;
+            Ok(Output::items(render::fenced(&items, now), json!({})))
+        }
+        "bus_pickup" => {
+            let (max, wait) = pickup_args(m)?;
+            let (p, pending) = pickup_page(sg, max, wait)?;
+            let mut extra = json!({
+                "more": p.more,
+                "forks": p.forks.iter().map(|f| json!({"txn": hex::encode(f.txn), "step": f.step, "sender": f.sender})).collect::<Vec<_>>(),
+                "gaps": p.gaps.iter().map(|g| json!({"txn": hex::encode(g.txn)})).collect::<Vec<_>>(),
+                "rejected": p.rejected.iter().map(|r| json!({
+                    "msg_id": r.msg_id.map(hex::encode),
+                    "code": r.code,
+                    "detail": r.detail,
+                    "journaled": r.journaled,
+                    "nacked": r.nacked,
+                    "security": r.security,
+                })).collect::<Vec<_>>(),
+            });
+            if pending {
+                extra["reason"] = json!("bus_pending");
+            }
+            Ok(Output::items(render::fenced(&p.items, now), extra))
+        }
+        "bus_send" => {
+            let to = req_str(m, "to")?.to_string();
+            let kind = send_kind(m)?;
+            let (body, bct) = body_of(m)?;
+            let refs = work_refs(m, kind, sg.me().name(), refs_of(m)?)?;
+            let deadline = opt_i64(m, "deadline")?;
+            let gaps = work_gaps(kind, &refs, deadline);
+            let opts = SendOpts {
+                txn: fixed::<16>(m, "txn")?,
+                reply_to: fixed::<32>(m, "reply_to")?,
+                class: opt_str(m, "class")?.map(str::to_string),
+                refs,
+                deadline,
+                bct,
+                receipt: opt_bool(m, "receipt")?,
+            };
+            let r = sg.send(&to, kind, &body, opts).map_err(|e| ahead_then(sg, e))?;
+            let mut v = receipt_json(&r);
+            if !gaps.is_empty() {
+                // sent all the same: the bus's check is the gate, this is the sender's notice
+                v["work_typed_missing"] = json!(gaps);
+            }
+            Ok(Output::data(v))
+        }
+        "bus_reply" => {
+            let to_msg = fixed::<32>(m, "to_msg")?.ok_or_else(|| RpcError::params("to_msg is required"))?;
+            let (body, bct) = body_of(m)?;
+            let opts = SendOpts {
+                bct,
+                receipt: opt_bool(m, "receipt")?,
+                ..Default::default()
+            };
+            let r = sg.reply(to_msg, &body, opts).map_err(|e| ahead_then(sg, e))?;
+            Ok(Output::data(receipt_json(&r)))
+        }
+        "bus_done" => {
+            let id = fixed::<32>(m, "msg_id")?.ok_or_else(|| RpcError::params("msg_id is required"))?;
+            sg.done(id).map_err(signer_err)?;
+            Ok(Output::data(json!({"msg_id": hex::encode(id), "state": "done"})))
+        }
+        "bus_defer" => {
+            let id = fixed::<32>(m, "msg_id")?.ok_or_else(|| RpcError::params("msg_id is required"))?;
+            let reason = req_str(m, "reason")?.to_string();
+            let until = opt_i64(m, "until")?;
+            sg.defer(id, &reason, until).map_err(signer_err)?;
+            Ok(Output::data(
+                json!({"msg_id": hex::encode(id), "state": "deferred", "until": until}),
+            ))
+        }
+        "bus_txn_open" => {
+            let kind = opt_str(m, "kind")?.map(str::to_string);
+            let parties: Vec<String> = match m.get("parties") {
+                None | Some(Value::Null) => vec![],
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| RpcError::params("parties must be strings"))
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err(RpcError::params("parties must be an array")),
+            };
+            let refs: Vec<&str> = parties.iter().map(String::as_str).collect();
+            let txn = sg.txn_open(kind.as_deref(), &refs).map_err(signer_err)?;
+            Ok(Output::data(json!({"txn": hex::encode(txn)})))
+        }
+        "bus_flush" => {
+            let n = sg.flush().map_err(signer_err)?;
+            Ok(Output::data(json!({"sent": n})))
+        }
+        _ => Err(RpcError::new(
+            crate::rpc::METHOD_NOT_FOUND,
+            format!("unknown tool {name:?}"),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plasma_core_client::summary::{INBOX_DEFAULT_MAX, INBOX_HARD_MAX};
+
+    fn args(j: Value) -> serde_json::Map<String, Value> {
+        j.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn work_arguments_become_refs_and_gaps_are_named() {
+        let w = |kind, v: Value| work_refs(&args(v.clone()), kind, "me", refs_of(&args(v)).unwrap());
+        let get = |r: &[(String, String)], k: &str| r.iter().find(|(rk, _)| rk == k).map(|(_, v)| v.clone());
+        // a handoff with all three: refs ask, reply, due; nothing missing
+        let r = w(
+            Kind::Handoff,
+            json!({"ask": "A-135", "reply": "lead", "due": 1794950000i64}),
+        )
+        .unwrap();
+        assert_eq!(get(&r, "ask").as_deref(), Some("A-135"));
+        assert_eq!(get(&r, "reply").as_deref(), Some("lead"));
+        assert_eq!(get(&r, "due").as_deref(), Some("1794950000"));
+        assert!(work_gaps(Kind::Handoff, &r, None).is_empty());
+        // work with no reply named: the answer comes back to the sender
+        let r = w(Kind::Request, json!({"ask": "A-135"})).unwrap();
+        assert_eq!(get(&r, "reply").as_deref(), Some("me"));
+        assert_eq!(work_gaps(Kind::Request, &r, None), vec!["deadline"]);
+        assert!(work_gaps(Kind::Request, &r, Some(1)).is_empty());
+        // a request's deadline is the header's, a handoff's is `due`
+        let r = w(Kind::Handoff, json!({})).unwrap();
+        assert_eq!(work_gaps(Kind::Handoff, &r, Some(1)), vec!["ask", "due"]);
+        // other kinds: no default reply, nothing missing, but an ask given is still carried
+        let r = w(Kind::Fyi, json!({"ask": "A-135", "ref": {"type": "usage"}})).unwrap();
+        assert_eq!(r.len(), 2);
+        assert!(work_gaps(Kind::Fyi, &r, None).is_empty());
+        // one encoding: the argument and the ref entry together are refused
+        for bad in [
+            json!({"ask": "A-1", "ref": {"ask": "A-1"}}),
+            json!({"due": 5, "ref": {"due": "5"}}),
+            json!({"ask": ""}),
+            json!({"ask": 7}),
+            json!({"due": "soon"}),
+            json!({"reply": "r".repeat(MAX_REF_VALUE + 1)}),
+        ] {
+            assert!(w(Kind::Request, bad.clone()).is_err(), "{bad}");
+        }
+        // the default reply counts toward the entry limit
+        let full: serde_json::Map<_, _> = (0..MAX_REF_ENTRIES).map(|i| (format!("k{i}"), json!("v"))).collect();
+        assert!(w(Kind::Request, json!({"ref": full.clone()})).is_err());
+        assert!(w(Kind::Fyi, json!({"ref": full})).is_ok());
+    }
+
+    #[test]
+    fn send_refs_are_bounded_and_moves_are_reserved() {
+        assert!(refs_of(&args(json!({}))).unwrap().is_empty());
+        let r = refs_of(&args(json!({"ref": {"review": "slice-4", "sha": "abc"}}))).unwrap();
+        assert_eq!(r.len(), 2);
+        for bad in [
+            json!({"ref": "x"}),
+            json!({"ref": {"k": 1}}),
+            json!({"ref": {"": "v"}}),
+            json!({"ref": {"k": "v".repeat(MAX_REF_VALUE + 1)}}),
+            json!({"ref": {"k".repeat(MAX_REF_KEY + 1): "v"}}),
+            json!({"ref": (0..=MAX_REF_ENTRIES).map(|i| (format!("k{i}"), json!("v"))).collect::<serde_json::Map<_, _>>()}),
+            json!({"ref": {"own": "take"}}),
+            json!({"ref": {"until": "1"}}),
+            json!({"ref": {"re": "00"}}),
+        ] {
+            assert!(refs_of(&args(bad.clone())).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_bare_inbox_call_is_capped_and_a_greedy_one_is_clamped() {
+        // R4 finding 3: `bus_inbox {}` used to mean "every held row, bodies included", while
+        // the tool's own schema advertised a maximum of 255. The per-body cap is not a cap on
+        // the response.
+        assert_eq!(filter_of(&args(json!({}))).unwrap().max, Some(INBOX_DEFAULT_MAX));
+        assert_eq!(filter_of(&args(json!({"max": 3}))).unwrap().max, Some(3));
+        assert_eq!(
+            filter_of(&args(json!({"max": 99_999}))).unwrap().max,
+            Some(INBOX_HARD_MAX)
+        );
+        // The schema says what the code does.
+        assert_eq!(s_inbox()["properties"]["max"]["default"], json!(INBOX_DEFAULT_MAX));
+        assert_eq!(s_inbox()["properties"]["max"]["maximum"], json!(INBOX_HARD_MAX));
+    }
+
+    #[test]
+    fn every_state_set_is_honoured_exactly() {
+        // Q8-13: `[dead]` used to fall through to "open" and return the open items instead,
+        // so the dead letters this filter exists to find never came back.
+        let st = |j| filter_of(&args(j)).unwrap().states;
+        assert_eq!(st(json!({"states": ["dead"]})), Some(&[ItemState::Dead][..]));
+        assert_eq!(
+            st(json!({"states": ["done", "dead"]})),
+            Some(&[ItemState::Done, ItemState::Dead][..])
+        );
+        // A set: order and repeats do not matter.
+        assert_eq!(
+            st(json!({"states": ["read", "new", "read"]})),
+            Some(&[ItemState::New, ItemState::Read][..])
+        );
+        let all = json!({"states": ["new", "read", "in_flight", "deferred", "done", "dead"]});
+        assert_eq!(st(all).map(<[_]>::len), Some(6));
+        assert_eq!(st(json!({})), None, "no states is the open default");
+        // The empty set names nothing: refused, never read as "open".
+        assert!(filter_of(&args(json!({"states": []}))).is_err());
+    }
+
+    #[test]
+    fn pickup_bounds_are_the_protocol_s() {
+        // The schema used to advertise `max` ≤ 255 and `wait_ms` ≤ 60000 while the protocol
+        // (§7.1) allows 16 and 30000, so a model that believed the schema had its call refused.
+        assert_eq!(s_pickup()["properties"]["max"]["maximum"], json!(MAX_PICKUP));
+        assert_eq!(s_pickup()["properties"]["wait_ms"]["maximum"], json!(MAX_WAIT_MS));
+        assert_eq!(pickup_args(&args(json!({}))).unwrap(), (8, 0));
+        assert_eq!(pickup_args(&args(json!({"max": 3, "wait_ms": 500}))).unwrap(), (3, 500));
+        // Past the bound is clamped to it, as `bus_inbox` clamps: never to a value the bus refuses.
+        assert_eq!(
+            pickup_args(&args(json!({"max": 20, "wait_ms": 60_000}))).unwrap(),
+            (MAX_PICKUP as u8, MAX_WAIT_MS as u32)
+        );
+    }
+    #[test]
+    fn the_advertised_kinds_are_exactly_the_ones_bus_send_takes() {
+        // Q8-09: the schema offered ack and nack (not protocol kinds; bus_send refused them) and
+        // receipt (the recipient's signer's ctl envelope), and left out urgent.
+        for (i, k) in KINDS.iter().enumerate() {
+            assert_eq!(kind_index(*k), i);
+            assert_eq!(Kind::parse(k.as_str()), Some(*k));
+        }
+        let schema = s_send();
+        let offered: Vec<&str> = schema["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(offered, ["request", "reply", "fyi", "urgent", "handoff"]);
+        let call = |kind: &str| {
+            let m = json!({"to": "peer", "kind": kind});
+            send_kind(m.as_object().unwrap())
+        };
+        for name in &offered {
+            assert!(call(name).is_ok(), "{name} offered but refused");
+        }
+        for name in ["receipt", "notice", "ack", "nack"] {
+            assert!(!offered.contains(&name));
+            assert!(call(name).is_err(), "{name} not offered but taken");
+        }
+    }
+}

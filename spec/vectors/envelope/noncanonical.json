@@ -1,0 +1,182 @@
+{
+  "file": "envelope/noncanonical.json",
+  "generator": "plasma-core-crypto 1.1.0 examples/gen-vectors",
+  "suite": "plasma-core/1",
+  "vectors": [
+    {
+      "expected": {
+        "content_type": "application/plasma-core-msg+cbor",
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a04fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+        "msg_id": "9b6ad2ecf896b8aa18b8a600286db7008320cc708c28c590a0792326996d6bd5",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "protected": "a4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "payload": "a3010102636d736703656865696469",
+        "purpose": "msg",
+        "sk": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+      },
+      "name": "canonical-envelope",
+      "negative": false,
+      "note": "RFC 8032 §7.1 test-1 key; kid = SHA-256(COSE_Key)[0..16]; the only valid encoding of this signed content",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "d29804583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a04fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "array-length-non-shortest",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "d29f583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a04fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0fff",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "array-indefinite",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "d28459003ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a04fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "protected-bstr-length-non-shortest",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05f4fa3010102636d736703656865696469ff58403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "payload-bstr-indefinite",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001b8004fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "unprotected-map-length-non-shortest",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a04fa3010102636d7367036568656964695900403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "signature-bstr-length-non-shortest",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "84583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a04fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "no-tag",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "d2d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a04fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "double-tag",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "d86284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a04fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "wrong-tag-98",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a04fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f00",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "trailing-byte",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a10450000000000000000000000000000000004fa3010102636d73670365686569646958403ecc231ccb5d8dea3e8bb415f8d6b6cbc6e866e007cf8d39175a0ff8ea0c72f688e9109e443a11352036a84d24edb2966632a7a84192b6a22a9f4b381fa37e0f",
+        "external_aad": "7761626269746d712f312f766563746f72732f6d7367",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+      },
+      "name": "unprotected-map-non-empty",
+      "negative": true,
+      "note": "same protected bytes, payload and signature as canonical-envelope, re-wrapped; a verifier MUST reject it (§2) and MUST NOT derive a msg_id from it",
+      "source": "generated"
+    }
+  ]
+}

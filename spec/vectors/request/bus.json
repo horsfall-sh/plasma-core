@@ -1,0 +1,937 @@
+{
+  "file": "request/bus.json",
+  "generator": "plasma-core-proto 1.1.0 examples/gen-proto-vectors",
+  "suite": "plasma-core/1",
+  "vectors": [
+    {
+      "expected": {
+        "caller": "heidi",
+        "ok": true,
+        "op": "pickup",
+        "request_hash": "0703448c0f972fe1065fa1a97981fe3e2bb04d11d2af031c57295386aaba411b"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "ok-pickup",
+      "negative": false,
+      "note": "a valid request from an active identity",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": true,
+        "claimed": "heidi",
+        "error": "stale_ts",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d1cd06a30165696e626f78020103005840eeff7132f69c81c8eca572799c4d866cdab24128614ec98cc6fe49f417e70566353e8f3ab1d01365c83ee7c3ee8a0b8cdb5fb50c69287f005eea1f4799fa4d0d",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "stale-ts-61",
+      "negative": true,
+      "note": "ts 61 s behind the bus: stale_ts, charged to the authenticated caller",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": true,
+        "claimed": "heidi",
+        "error": "stale_ts",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d24706a30165696e626f7802010300584023774066fdf124cb0e3daed946d63481913415fb7a4ed280c40230b4326b134acaefacd6c6b172d1ab9f95f9a6a8da110ea3f9b44010cb37c4d449ccdcd16208",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "stale-ts-plus-61",
+      "negative": true,
+      "note": "ts 61 s ahead",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "caller": "heidi",
+        "ok": true,
+        "op": "pickup",
+        "request_hash": "d6029b85f5e5d276a864df78ee6a355ba968087fcc543655661cbe1b9dc97db5"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d1ce06a30165696e626f780201030058401891d0205a6b5b48d53bdb4140cb0435651fdeb2d841ed7dbe2aa5eae044099ef84c929f634064b485d9895c50d87d587913f997646a4e4bd9ca551c5fd6de04",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "ts-edge-60-ok",
+      "negative": false,
+      "note": "exactly 60 s behind is still inside the window",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": true,
+        "claimed": "heidi",
+        "error": "store_warming",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799999980,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "store-warming",
+      "negative": true,
+      "note": "nonce set reinitialised 30 s ago: ts < epoch + 60",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "bad_signature",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f7802010300584077e3b87fbbd6df23ac06b0526907414d64e52565e00c73a66145265e23d39974fbd6a791d6e7694407ec363df786a5215a194988f12ef592c36f52b127d3880e",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "wrong-bus-signature",
+      "negative": true,
+      "note": "signed for another bus",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": null,
+        "error": "bad_header",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058407fe8d5aea89c550e0f4742e7ae9722f90fa99c5215737253b930a7a4e7bac475796d26c0b9953d342c6d44ae22e480fc8a2a2ea9331962f7e4e1735ee73c580a",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "envelope-content-type",
+      "negative": true,
+      "note": "a request with the envelope content type",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "ivan",
+        "error": "forged_sender",
+        "security": true
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05836a6010102667069636b757003646976616e045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058400b9f7ed76e08f7fbb5ed60269aecdd2dabdbe641fffb09114f835ae54f80331e4c66b6bb6e90bbba2a4983e240efd9ae39a89763deaf1b0b5fb81f7870202107",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "forged-sender",
+      "negative": true,
+      "note": "heidi's key, snd = ivan: forged_sender, a security entry, unauthenticated",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "unknown_kid",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "unknown-kid",
+      "negative": true,
+      "note": "the kid is not in the view",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "key_retired",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": 1800000009,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "key-retired-at-ts",
+      "negative": true,
+      "note": "retired one second before ts",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "caller": "heidi",
+        "ok": true,
+        "op": "pickup",
+        "request_hash": "0703448c0f972fe1065fa1a97981fe3e2bb04d11d2af031c57295386aaba411b"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": 1800000011,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "key-retired-after-ts-ok",
+      "negative": false,
+      "note": "retirement after ts: still valid at ts (the bus side; receivers add the proof rule)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "key_revoked",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": 1799999910,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "key-revoked",
+      "negative": true,
+      "note": "revoked before ts",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "ivan",
+        "error": "key_revoked",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a05836a6010102667069636b757003646976616e045055555555555555555555555555555555051a6b49d1ec06a30165696e626f78020103005840a1bc93a103233d51101649213636299c4faeef8418f3138b867adb09f45b729401e4e5a98d0954d997bdaa5696df64a4e866cd4f065543c5c453d95b180b170b",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": 1800000000,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "key-revoked-ts-backdated",
+      "negative": true,
+      "note": "revoked after the request ts but before the bus handles it: refused, the caller chooses ts (A-119 F1)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "unknown_kid",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 1800000015
+            }
+          ]
+        }
+      },
+      "name": "key-not-yet-valid",
+      "negative": true,
+      "note": "valid_from after ts",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "identity_suspended",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "suspended"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "identity-suspended",
+      "negative": true,
+      "note": "",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "identity_frozen",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "frozen"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "identity-frozen",
+      "negative": true,
+      "note": "after a fork (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "identity_revoked",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045707",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "revoked"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "identity-revoked",
+      "negative": true,
+      "note": "",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "bad_signature",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d01606a30165696e626f7802010300584061686e06e6e1198ddcf21a9fc752e393de33cbff3c90a2612a43e78621c522e3f2db53d4cab7ccb44fbb6810fe9ebf7bdd825ef26f2353c0bb43bf9036ff680b",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "order-stale-and-unsigned",
+      "negative": true,
+      "note": "both stale and badly signed: the signature (step 4) is judged before the window (step 5), so bad_signature, unauthenticated",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "identity_suspended",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d01606a30165696e626f780201030058406b396db94ee24f67b00f291c0c26706ce91480d02568a455a023aa02ce4b6a12f33f733da063137dfd764892efae92436e809433d1881fccd9f60ea0b5500603",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "suspended"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "order-stale-and-suspended",
+      "negative": true,
+      "note": "status (step 3) before the window (step 5)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "authenticated": false,
+        "claimed": "heidi",
+        "error": "bad_signature",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "now": 1800000010,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05837a6010102667069636b757003656865696469045055555555555555555555555555555555051a6b49d20a06a30165696e626f780201030058402dc5e4cbf0403c1f80f60491038c0eadc101e38934563850f83761588b736c4066c14f8ac4a2b1e1026f6238c4b638a8ad3b5a25310ea592791ae1923a045706",
+        "store_epoch": 1799996400,
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "signature-flipped",
+      "negative": true,
+      "note": "last signature byte changed",
+      "source": "generated"
+    }
+  ]
+}

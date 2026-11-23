@@ -1,0 +1,62 @@
+{
+  "file": "ledger/checkpoint.json",
+  "generator": "plasma-core-proto 1.1.0 examples/gen-proto-vectors",
+  "suite": "plasma-core/1",
+  "vectors": [
+    {
+      "expected": {
+        "checkpoint_key_id": "147aa578",
+        "checkpoint_pk": "acdcc8494d458f44a7aaac1d6a84ec624daee88436db2ae26e67ba645a106228",
+        "go_verifier_key": "plasma-core-checkpoint+147aa578+AazcyElNRY9Ep6qsHWqE7GJNruiENtsq4m5numRaEGIo",
+        "note": "plasma-core/vectors/ledger\n7\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n\n— plasma-core-checkpoint FHqleM+12IamsYwhiK58Xp6IuULdk5S6amF6Elvkq/jtQCf7Je2f96sG7hAggiR8tuiXJujlYh87Li86kDLGHzqhsQ8=\n— witness.test A8jC0wAAAABrSdIegiAt4z304r0lWEDwcgSPpTm2SdwhAf+RspwagmFyS6WwLa+mGterf7MuxzPkWEcVEzhJaZHAICxRfWKhnrzpBQ==\n",
+        "text": "plasma-core/vectors/ledger\n7\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n",
+        "witness_key_id": "03c8c2d3",
+        "witness_pk": "b7282fe472f97641c17097821a537874aaaa532645ad34dbd5987331a4e73f8d"
+      },
+      "inputs": {
+        "checkpoint_key_name": "plasma-core-checkpoint",
+        "checkpoint_key_seed": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "extensions": [
+          "ts 1800000000"
+        ],
+        "origin": "plasma-core/vectors/ledger",
+        "root": "9139601cc1ca8ab2a7a0c2c134c04845f2b1ba549a83d6c845cfcda439cc585d",
+        "size": 7,
+        "witness_name": "witness.test",
+        "witness_seed": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+        "witness_ts": 1800000030
+      },
+      "name": "checkpoint-signed-and-cosigned",
+      "negative": false,
+      "note": "c2sp.org/signed-note + tlog-checkpoint; the Ed25519 signature line is verified independently by conformance/note-go (Go sumdb/note); cosignature/v1 per tlog-cosignature",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_signature"
+      },
+      "inputs": {
+        "checkpoint_pk": "acdcc8494d458f44a7aaac1d6a84ec624daee88436db2ae26e67ba645a106228",
+        "note": "plasma-core/vectors/ledger\n8\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n\n— plasma-core-checkpoint FHqleM+12IamsYwhiK58Xp6IuULdk5S6amF6Elvkq/jtQCf7Je2f96sG7hAggiR8tuiXJujlYh87Li86kDLGHzqhsQ8=\n— witness.test A8jC0wAAAABrSdIegiAt4z304r0lWEDwcgSPpTm2SdwhAf+RspwagmFyS6WwLa+mGterf7MuxzPkWEcVEzhJaZHAICxRfWKhnrzpBQ==\n",
+        "witness_pk": "b7282fe472f97641c17097821a537874aaaa532645ad34dbd5987331a4e73f8d"
+      },
+      "name": "checkpoint-tampered-size",
+      "negative": true,
+      "note": "the tree size changed after signing",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_signature"
+      },
+      "inputs": {
+        "known": [],
+        "note": "plasma-core/vectors/ledger\n7\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n\n— plasma-core-checkpoint FHqleM+12IamsYwhiK58Xp6IuULdk5S6amF6Elvkq/jtQCf7Je2f96sG7hAggiR8tuiXJujlYh87Li86kDLGHzqhsQ8=\n— witness.test A8jC0wAAAABrSdIegiAt4z304r0lWEDwcgSPpTm2SdwhAf+RspwagmFyS6WwLa+mGterf7MuxzPkWEcVEzhJaZHAICxRfWKhnrzpBQ==\n"
+      },
+      "name": "checkpoint-unknown-signers-only",
+      "negative": true,
+      "note": "no known key verifies: rejected (signed-note rule)",
+      "source": "generated"
+    }
+  ]
+}

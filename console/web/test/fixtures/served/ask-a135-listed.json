@@ -1,0 +1,1059 @@
+{
+  "ask": {
+    "id": "A-135",
+    "title": "Hook chain and measurement",
+    "status": "building",
+    "owner": "kyle, quinn",
+    "open": true
+  },
+  "trails": [
+    {
+      "txn": "a1350000000000000000000000000001",
+      "also": [],
+      "sends": [
+        {
+          "index": 1,
+          "at": 1794943800,
+          "from": "orchestrator",
+          "to": "kyle",
+          "step": 1,
+          "msg": "daa66d2c7ddf743f48180ab7777ec1ed43033714daa66deb777ec18d4303374f",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 11,
+          "at": 1794945600,
+          "from": "kyle",
+          "to": "rachel",
+          "step": 2,
+          "msg": "78dde6e5fd29f0540acab8f49f53ad3c59599ec678dde7e49f53acbc59599f14",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 14,
+          "at": 1794946500,
+          "from": "rachel",
+          "to": "kyle",
+          "step": 3,
+          "msg": "1715609f7c746c69cd7d6731c728988b6fb00678171561ddc72897eb6fb006d9",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 18,
+          "at": 1794948300,
+          "from": "kyle",
+          "to": "rachel",
+          "step": 4,
+          "msg": "b54cda58fbbee87e9030156eeefd83da86066e29b54cdbd6eefd831a86066e9e",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 21,
+          "at": 1794949100,
+          "from": "rachel",
+          "to": "kyle",
+          "step": 5,
+          "msg": "538454127b09649352e2c3ac16d26f299c5cd5db538455cf16d26e499c5cd663",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 24,
+          "at": 1794950400,
+          "from": "gina",
+          "to": "kyle",
+          "step": 6,
+          "msg": "f1bbcdcbfa53e0a8159571e93ea75a78b2b33d8cf1bbcfc83ea75978b2b33e28",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 27,
+          "at": 1794950600,
+          "from": "kyle",
+          "to": "sara",
+          "step": 7,
+          "msg": "8ff34785799e5cbdd8482026667c45c7c909a53e8ff349c1667c44a7c909a5ed",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 29,
+          "at": 1794950800,
+          "from": "kyle",
+          "to": "sara",
+          "step": 8,
+          "msg": "2e2ac13ef8e8d8d29aface638e513116df600cf02e2ac3ba8e512fd6df600db2",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 33,
+          "at": 1794951500,
+          "from": "sara",
+          "to": "kyle",
+          "step": 9,
+          "msg": "cc623af8783354e75dad7ca0b6261c65f5b674a1cc623db3b6261b05f5b67577",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 43,
+          "at": 1794953000,
+          "from": "sara",
+          "to": "orchestrator",
+          "step": 10,
+          "msg": "6a99b4b1f77dd0fc20602addddfb07b40c0cdc536a99b7acddfb06350c0cdd3c",
+          "outcome": "ok",
+          "waiting": null
+        }
+      ],
+      "over": 0
+    },
+    {
+      "txn": "a1350000000000000000000000000002",
+      "also": [],
+      "sends": [
+        {
+          "index": 4,
+          "at": 1794943900,
+          "from": "orchestrator",
+          "to": "kyra",
+          "step": 1,
+          "msg": "08d12e6b76c84d11e312d91b05cff3032263440508d131a505cff16422634501",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 47,
+          "at": 1794954600,
+          "from": "kyra",
+          "to": "rachel",
+          "step": 2,
+          "msg": "a708a824f612c926a5c587582da4de5238b9abb6a708ab9e2da4dc9338b9acc6",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 50,
+          "at": 1794956400,
+          "from": "rachel",
+          "to": "kyra",
+          "step": 3,
+          "msg": "454021de755d453b687835955579c9a14f101368454025975579c7c24f10148b",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 53,
+          "at": 1794957600,
+          "from": "gina",
+          "to": "kyra",
+          "step": 4,
+          "msg": "e3779b97f4a7c1502b2ae3d27d4eb4f065667b19e3779f907d4eb2f165667c50",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 56,
+          "at": 1794960000,
+          "from": "kyra",
+          "to": "rachel",
+          "step": 5,
+          "msg": "81af155173f23d65eddd920fa523a03f7bbce2cb81af1989a5239e207bbce415",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 59,
+          "at": 1794960600,
+          "from": "rachel",
+          "to": "kyra",
+          "step": 6,
+          "msg": "1fe68f0af33cb97ab090404cccf88b8e92134a7d1fe69382ccf8894f92134bda",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 63,
+          "at": 1794961800,
+          "from": "gina",
+          "to": "kyra",
+          "step": 7,
+          "msg": "be1e08c47287358f7342ee89f4cd76dda869b22ebe1e0d7bf4cd747ea869b39f",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 66,
+          "at": 1794962100,
+          "from": "kyra",
+          "to": "sara",
+          "step": 8,
+          "msg": "5c55827df1d1b1a435f59cc71ca2622cbec019e05c5587741ca25fadbec01b64",
+          "outcome": "held",
+          "waiting": null
+        },
+        {
+          "index": 70,
+          "at": 1794962700,
+          "from": "kyra",
+          "to": "orchestrator",
+          "step": 9,
+          "msg": "fa8cfc37711c2db9f8a84b0444774d7bd5168191fa8d016d44774adcd5168329",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 73,
+          "at": 1794963400,
+          "from": "sara",
+          "to": "kyra",
+          "step": 10,
+          "msg": "98c475f0f066a9cebb5af9416c4c38caeb6ce94398c47b666c4c360beb6ceaee",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 76,
+          "at": 1794964600,
+          "from": "sara",
+          "to": "orchestrator",
+          "step": 11,
+          "msg": "36fbefaa6fb125e37e0da77e9421241901c350f536fbf55f9421213b01c352b3",
+          "outcome": "ok",
+          "waiting": null
+        }
+      ],
+      "over": 0
+    },
+    {
+      "txn": "a1350000000000000000000000000003",
+      "also": [],
+      "sends": [
+        {
+          "index": 6,
+          "at": 1794944000,
+          "from": "orchestrator",
+          "to": "quinn",
+          "step": 1,
+          "msg": "d5336963eefba1f840c055bbbbf60f681819b8a6d5336f58bbf60c6a1819ba78",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 81,
+          "at": 1794965600,
+          "from": "quinn",
+          "to": "mallory",
+          "step": 2,
+          "msg": "736ae31d6e461e0d037303f8e3cafab72e702058736ae951e3caf7992e70223d",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 84,
+          "at": 1794967100,
+          "from": "mallory",
+          "to": "quinn",
+          "step": 3,
+          "msg": "11a25cd6ed909a22c625b2360b9fe60644c6880a11a2634a0b9fe2c844c68a02",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 87,
+          "at": 1794968600,
+          "from": "quinn",
+          "to": "mallory",
+          "step": 4,
+          "msg": "afd9d6906cdb163788d860733374d1555b1cefbbafd9dd433374cdf75b1cf1c7",
+          "outcome": "ok",
+          "waiting": "unacked"
+        },
+        {
+          "index": 90,
+          "at": 1794970600,
+          "from": "mallory",
+          "to": "quinn",
+          "step": 5,
+          "msg": "4e115049ec25924c4b8b0eb05b49bca47173576d4e11573c5b49b9267173598c",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 94,
+          "at": 1794971600,
+          "from": "gina",
+          "to": "quinn",
+          "step": 6,
+          "msg": "ec48ca036b700e610e3dbced831ea7f387c9bf1eec48d135831ea45587c9c151",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 99,
+          "at": 1794972100,
+          "from": "quinn",
+          "to": "sara",
+          "step": 7,
+          "msg": "8a8043bceaba8a76d0f06b2aaaf393429e2026d08a804b2eaaf38f849e202916",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 101,
+          "at": 1794974800,
+          "from": "sara",
+          "to": "quinn",
+          "step": 8,
+          "msg": "28b7bd766a05068b93a31967d2c87e91b4768e8228b7c527d2c87ab3b47690db",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 121,
+          "at": 1794987800,
+          "from": "quinn",
+          "to": "rachel",
+          "step": 9,
+          "msg": "c6ef372fe94f82a05655c7a4fa9d69e0caccf633c6ef3f20fa9d65e2caccf8a0",
+          "outcome": "ok",
+          "waiting": "unacked"
+        },
+        {
+          "index": 124,
+          "at": 1794991320,
+          "from": "quinn",
+          "to": "gina",
+          "step": 10,
+          "msg": "6526b0e96899feb5190875e22272552fe1235de56526b91922725111e1236065",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        }
+      ],
+      "over": 0
+    },
+    {
+      "txn": "a1350000000000000000000000000000",
+      "also": [
+        "A-132"
+      ],
+      "sends": [
+        {
+          "index": 17,
+          "at": 1794946800,
+          "from": "kyle",
+          "to": "orchestrator",
+          "step": 4,
+          "msg": "1a738b426458e733a9388b51116fd9096729cc0f1a7394ef116fd42c6729cf03",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 42,
+          "at": 1794952900,
+          "from": "quinn",
+          "to": "orchestrator",
+          "step": 3,
+          "msg": "7c3c1188e50e6b1ee685dd13e99aedba50d3645d7c3c1af6e99ae8fd50d3673e",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 46,
+          "at": 1794953100,
+          "from": "kyle",
+          "to": "orchestrator",
+          "step": 5,
+          "msg": "b8ab04fbe3a363486beb398e3944c4587d8033c0b8ab0ee83944bf5b7d8036c8",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 62,
+          "at": 1794960800,
+          "from": "rachel",
+          "to": "orchestrator",
+          "step": 6,
+          "msg": "56e27eb562eddf5d2e9de7cb6119afa793d69b7256e288e16119aa8a93d69e8d",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 79,
+          "at": 1794964700,
+          "from": "kyra",
+          "to": "orchestrator",
+          "step": 7,
+          "msg": "f519f86ee2385b72f150960888ee9af6aa2d0323f51a02da88ee95b9aa2d0652",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 80,
+          "at": 1794964750,
+          "from": "sara",
+          "to": "orchestrator",
+          "step": 8,
+          "msg": "935172286182d787b4034445b0c38645c0836ad593517cd3b0c380e8c0836e17",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 93,
+          "at": 1794970800,
+          "from": "mallory",
+          "to": "orchestrator",
+          "step": 9,
+          "msg": "3188ebe1e0cd539c76b5f282d8987194d6d9d2873188f6ccd8986c17d6d9d5dc",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 97,
+          "at": 1794971700,
+          "from": "gina",
+          "to": "orchestrator",
+          "step": 10,
+          "msg": "cfc0659b6017cfb13968a0c0006d5ce3ed303a38cfc070c5006d5746ed303da1",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 98,
+          "at": 1794971800,
+          "from": "gina",
+          "to": "orchestrator",
+          "step": 13,
+          "msg": "aa66d2c7ddf743f08180ab7777ec1ed03033714daa66deb077ec18d4303374f0",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 104,
+          "at": 1794975300,
+          "from": "quinn",
+          "to": "orchestrator",
+          "step": 11,
+          "msg": "6df7df54df624bc6fc1b4efd284248320386a1ea6df7eabe284242760386a566",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 105,
+          "at": 1794975800,
+          "from": "orchestrator",
+          "to": "quinn",
+          "step": 1,
+          "msg": "035e2aa2e7e47acadbbb241f4a47407ef779c597035e33124a473c40f779c82a",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 108,
+          "at": 1794976800,
+          "from": "mallory",
+          "to": "kyra",
+          "step": 2,
+          "msg": "a195a45c672ef6df9e6dd25c721c2bcd0dd02d48a195ad0b721c27700dd02fef",
+          "outcome": "ok",
+          "waiting": null
+        },
+        {
+          "index": 109,
+          "at": 1794977800,
+          "from": "orchestrator",
+          "to": "quinn",
+          "step": 14,
+          "msg": "489e4c815d41c005443359b49fc10a1f4689d8ff489e58a99fc104034689dcb5",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 110,
+          "at": 1794978800,
+          "from": "quinn",
+          "to": "quinn",
+          "step": 16,
+          "msg": "850d3ff45bd6b82fc998b62eef6ae0bd7336a862850d4c9bef6ada617336ac3f",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 111,
+          "at": 1794980300,
+          "from": "orchestrator",
+          "to": "kyra",
+          "step": 15,
+          "msg": "e6d5c63adc8c3c1a06e607f1c795f56e5ce040b0e6d5d2a2c795ef325ce0447a",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 113,
+          "at": 1794980800,
+          "from": "mallory",
+          "to": "mallory",
+          "step": 17,
+          "msg": "2344b9addb2134448c4b646c173fcc0c898d10142344c694173fc590898d1404",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 114,
+          "at": 1794981800,
+          "from": "rachel",
+          "to": "rachel",
+          "step": 18,
+          "msg": "c17c33675a6bb0594efe12a93f14b75b9fe377c5c17c408d3f14b0bf9fe37bc9",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        },
+        {
+          "index": 123,
+          "at": 1794989800,
+          "from": "quinn",
+          "to": "orchestrator",
+          "step": 12,
+          "msg": "0c2f590e5eacc7dbbecdfd3a5017338119dd099c0c2f64b750172da519dd0d2b",
+          "outcome": "ok",
+          "waiting": "undelivered"
+        }
+      ],
+      "over": 0
+    }
+  ],
+  "edges": [
+    {
+      "from": "gina",
+      "to": "kyle",
+      "count": 1
+    },
+    {
+      "from": "gina",
+      "to": "kyra",
+      "count": 2
+    },
+    {
+      "from": "gina",
+      "to": "orchestrator",
+      "count": 2
+    },
+    {
+      "from": "gina",
+      "to": "quinn",
+      "count": 1
+    },
+    {
+      "from": "kyle",
+      "to": "orchestrator",
+      "count": 2
+    },
+    {
+      "from": "kyle",
+      "to": "rachel",
+      "count": 2
+    },
+    {
+      "from": "kyle",
+      "to": "sara",
+      "count": 2
+    },
+    {
+      "from": "kyra",
+      "to": "orchestrator",
+      "count": 2
+    },
+    {
+      "from": "kyra",
+      "to": "rachel",
+      "count": 2
+    },
+    {
+      "from": "kyra",
+      "to": "sara",
+      "count": 1
+    },
+    {
+      "from": "mallory",
+      "to": "kyra",
+      "count": 1
+    },
+    {
+      "from": "mallory",
+      "to": "mallory",
+      "count": 1
+    },
+    {
+      "from": "mallory",
+      "to": "orchestrator",
+      "count": 1
+    },
+    {
+      "from": "mallory",
+      "to": "quinn",
+      "count": 2
+    },
+    {
+      "from": "orchestrator",
+      "to": "kyle",
+      "count": 1
+    },
+    {
+      "from": "orchestrator",
+      "to": "kyra",
+      "count": 2
+    },
+    {
+      "from": "orchestrator",
+      "to": "quinn",
+      "count": 3
+    },
+    {
+      "from": "quinn",
+      "to": "gina",
+      "count": 1
+    },
+    {
+      "from": "quinn",
+      "to": "mallory",
+      "count": 2
+    },
+    {
+      "from": "quinn",
+      "to": "orchestrator",
+      "count": 3
+    },
+    {
+      "from": "quinn",
+      "to": "quinn",
+      "count": 1
+    },
+    {
+      "from": "quinn",
+      "to": "rachel",
+      "count": 1
+    },
+    {
+      "from": "quinn",
+      "to": "sara",
+      "count": 1
+    },
+    {
+      "from": "rachel",
+      "to": "kyle",
+      "count": 2
+    },
+    {
+      "from": "rachel",
+      "to": "kyra",
+      "count": 2
+    },
+    {
+      "from": "rachel",
+      "to": "orchestrator",
+      "count": 1
+    },
+    {
+      "from": "rachel",
+      "to": "rachel",
+      "count": 1
+    },
+    {
+      "from": "sara",
+      "to": "kyle",
+      "count": 1
+    },
+    {
+      "from": "sara",
+      "to": "kyra",
+      "count": 1
+    },
+    {
+      "from": "sara",
+      "to": "orchestrator",
+      "count": 3
+    },
+    {
+      "from": "sara",
+      "to": "quinn",
+      "count": 1
+    }
+  ],
+  "waiting_on": [
+    {
+      "agent": "gina",
+      "messages": 1,
+      "since": 1794991320
+    },
+    {
+      "agent": "kyra",
+      "messages": 1,
+      "since": 1794980300
+    },
+    {
+      "agent": "mallory",
+      "messages": 2,
+      "since": 1794968600
+    },
+    {
+      "agent": "orchestrator",
+      "messages": 11,
+      "since": 1794946800
+    },
+    {
+      "agent": "quinn",
+      "messages": 2,
+      "since": 1794977800
+    },
+    {
+      "agent": "rachel",
+      "messages": 2,
+      "since": 1794981800
+    },
+    {
+      "agent": "sara",
+      "messages": 1,
+      "since": 1794972100
+    }
+  ],
+  "unseen_txns": [
+    "a13500000000000000000000000000ff"
+  ],
+  "measure": {
+    "ask": "A-135",
+    "total": {
+      "cell": null,
+      "messages": 32,
+      "held": 1,
+      "flagged": 2,
+      "bytes": 30364,
+      "bytes_measured": 33,
+      "first_sent": 1794943800,
+      "last_sent": 1794991320,
+      "to_pickup": {
+        "measured": 29,
+        "of": 32,
+        "median": 30,
+        "max": 300
+      },
+      "to_ack": {
+        "measured": 27,
+        "of": 32,
+        "median": 60,
+        "max": 1500
+      },
+      "rounds": 3,
+      "commits": [
+        "3a3a3a3a3a3a3a3a3a3a3a3a",
+        "1a1a1a1a1a1a1a1a1a1a1a1a",
+        "2b2b2b2b2b2b2b2b2b2b2b2b",
+        "3b3b3b3b3b3b3b3b3b3b3b3b",
+        "2a2a2a2a2a2a2a2a2a2a2a2a",
+        "1b1b1b1b1b1b1b1b1b1b1b1b",
+        "3c3c3c3c3c3c3c3c3c3c3c3c"
+      ],
+      "merged": {
+        "count": 3,
+        "first": 1794951500,
+        "last": 1794974800,
+        "after": 7700
+      },
+      "live": {
+        "count": 1,
+        "first": 1794953000,
+        "last": 1794953000,
+        "after": 9200
+      }
+    },
+    "cells": [
+      {
+        "cell": "1",
+        "messages": 10,
+        "held": 0,
+        "flagged": 1,
+        "bytes": 8657,
+        "bytes_measured": 10,
+        "first_sent": 1794943800,
+        "last_sent": 1794953000,
+        "to_pickup": {
+          "measured": 10,
+          "of": 10,
+          "median": 30,
+          "max": 200
+        },
+        "to_ack": {
+          "measured": 10,
+          "of": 10,
+          "median": 60,
+          "max": 610
+        },
+        "rounds": 2,
+        "commits": [
+          "1a1a1a1a1a1a1a1a1a1a1a1a",
+          "1b1b1b1b1b1b1b1b1b1b1b1b"
+        ],
+        "merged": {
+          "count": 1,
+          "first": 1794951500,
+          "last": 1794951500,
+          "after": 7700
+        },
+        "live": {
+          "count": 1,
+          "first": 1794953000,
+          "last": 1794953000,
+          "after": 9200
+        }
+      },
+      {
+        "cell": "2",
+        "messages": 10,
+        "held": 1,
+        "flagged": 1,
+        "bytes": 9558,
+        "bytes_measured": 11,
+        "first_sent": 1794943900,
+        "last_sent": 1794964600,
+        "to_pickup": {
+          "measured": 10,
+          "of": 10,
+          "median": 28,
+          "max": 300
+        },
+        "to_ack": {
+          "measured": 10,
+          "of": 10,
+          "median": 52,
+          "max": 1500
+        },
+        "rounds": 2,
+        "commits": [
+          "2b2b2b2b2b2b2b2b2b2b2b2b",
+          "2a2a2a2a2a2a2a2a2a2a2a2a"
+        ],
+        "merged": {
+          "count": 1,
+          "first": 1794963400,
+          "last": 1794963400,
+          "after": 19500
+        },
+        "live": {
+          "count": 0,
+          "first": null,
+          "last": null,
+          "after": null
+        }
+      },
+      {
+        "cell": "3",
+        "messages": 10,
+        "held": 0,
+        "flagged": 0,
+        "bytes": 11689,
+        "bytes_measured": 10,
+        "first_sent": 1794944000,
+        "last_sent": 1794991320,
+        "to_pickup": {
+          "measured": 8,
+          "of": 10,
+          "median": 21,
+          "max": 100
+        },
+        "to_ack": {
+          "measured": 6,
+          "of": 10,
+          "median": 47,
+          "max": 900
+        },
+        "rounds": 3,
+        "commits": [
+          "3a3a3a3a3a3a3a3a3a3a3a3a",
+          "3b3b3b3b3b3b3b3b3b3b3b3b",
+          "3c3c3c3c3c3c3c3c3c3c3c3c"
+        ],
+        "merged": {
+          "count": 1,
+          "first": 1794974800,
+          "last": 1794974800,
+          "after": 30800
+        },
+        "live": {
+          "count": 0,
+          "first": null,
+          "last": null,
+          "after": null
+        }
+      },
+      {
+        "cell": null,
+        "messages": 2,
+        "held": 0,
+        "flagged": 0,
+        "bytes": 460,
+        "bytes_measured": 2,
+        "first_sent": 1794975800,
+        "last_sent": 1794976800,
+        "to_pickup": {
+          "measured": 1,
+          "of": 2,
+          "median": 11,
+          "max": 11
+        },
+        "to_ack": {
+          "measured": 1,
+          "of": 2,
+          "median": 29,
+          "max": 29
+        },
+        "rounds": null,
+        "commits": [],
+        "merged": {
+          "count": 0,
+          "first": null,
+          "last": null,
+          "after": null
+        },
+        "live": {
+          "count": 0,
+          "first": null,
+          "last": null,
+          "after": null
+        }
+      }
+    ],
+    "tokens": {
+      "sources": 8,
+      "input": 1701000,
+      "output": 240390,
+      "cache_read": 11740000,
+      "cache_write": 786000,
+      "as_of": 1794989800,
+      "by_agent": [
+        {
+          "agent": "kyle",
+          "sources": 1,
+          "input": 412500,
+          "output": 61240,
+          "cache_read": 3180000,
+          "cache_write": 201000,
+          "as_of": 1794953100
+        },
+        {
+          "agent": "kyra",
+          "sources": 1,
+          "input": 388000,
+          "output": 54900,
+          "cache_read": 2750000,
+          "cache_write": 187400,
+          "as_of": 1794964700
+        },
+        {
+          "agent": "quinn",
+          "sources": 2,
+          "input": 369900,
+          "output": 56750,
+          "cache_read": 2662000,
+          "cache_write": 180600,
+          "as_of": 1794989800
+        },
+        {
+          "agent": "rachel",
+          "sources": 1,
+          "input": 233100,
+          "output": 28450,
+          "cache_read": 1420000,
+          "cache_write": 96300,
+          "as_of": 1794960800
+        },
+        {
+          "agent": "mallory",
+          "sources": 1,
+          "input": 146800,
+          "output": 19300,
+          "cache_read": 870000,
+          "cache_write": 58200,
+          "as_of": 1794970800
+        },
+        {
+          "agent": "gina",
+          "sources": 1,
+          "input": 98400,
+          "output": 12650,
+          "cache_read": 540000,
+          "cache_write": 37900,
+          "as_of": 1794971700
+        },
+        {
+          "agent": "sara",
+          "sources": 1,
+          "input": 52300,
+          "output": 7100,
+          "cache_read": 318000,
+          "cache_write": 24600,
+          "as_of": 1794964750
+        }
+      ],
+      "agents_more": 0
+    },
+    "stuck": [
+      {
+        "msg": "afd9d6906cdb163788d860733374d1555b1cefbbafd9dd433374cdf75b1cf1c7",
+        "snd": "quinn",
+        "rcp": "mallory",
+        "kind": "request",
+        "cell": "3",
+        "why": "read_unacked",
+        "since": 1794970400
+      },
+      {
+        "msg": "8a8043bceaba8a76d0f06b2aaaf393429e2026d08a804b2eaaf38f849e202916",
+        "snd": "quinn",
+        "rcp": "sara",
+        "kind": "request",
+        "cell": "3",
+        "why": "stuck",
+        "since": 1794973900
+      },
+      {
+        "msg": "a195a45c672ef6df9e6dd25c721c2bcd0dd02d48a195ad0b721c27700dd02fef",
+        "snd": "mallory",
+        "rcp": "kyra",
+        "kind": "fyi",
+        "cell": null,
+        "why": "dead",
+        "since": 1794980400
+      },
+      {
+        "msg": "c6ef372fe94f82a05655c7a4fa9d69e0caccf633c6ef3f20fa9d65e2caccf8a0",
+        "snd": "quinn",
+        "rcp": "rachel",
+        "kind": "request",
+        "cell": "3",
+        "why": "ack_overdue",
+        "since": 1794989600
+      }
+    ],
+    "results_measured": true,
+    "results_claimed": 1
+  },
+  "measure_left_out": 1,
+  "listed": true,
+  "index": {
+    "folded": 125,
+    "next": 125,
+    "size": 125,
+    "refused": 0,
+    "unknown": 0,
+    "unattributed": 0,
+    "owner_channel": 0,
+    "chain_ok": true,
+    "behind": 0
+  },
+  "refresh_error": null
+}

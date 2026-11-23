@@ -1,0 +1,731 @@
+{
+  "file": "space/header.json",
+  "generator": "plasma-core-proto 1.1.0 examples/gen-space-vectors",
+  "label": "space-version-v0",
+  "suite": "plasma-core/1",
+  "vectors": [
+    {
+      "expected": {
+        "body_hash": "b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a",
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573",
+        "mid": "3815eade9048bf92cebd673d20440ad23c92714dbf9cccb2ba882eaa6c8e6cd5",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a02000358203815eade9048bf92cebd673d20440ad23c92714dbf9cccb2ba882eaa6c8e6cd5046370757405f6066a746578742f706c61696e0705085820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a09f60af60bf6",
+        "version": "ff36632effccd2060dd896b475bd667500d8a2927c579ea4688112da1ff93185"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "trent",
+        "bct": "text/plain",
+        "blen": 5,
+        "body": "68656c6c6f",
+        "key": "m-1",
+        "kind": "put",
+        "lane": 0,
+        "n": 1,
+        "prev": null,
+        "restores": null,
+        "salt": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "salt_source": "bus",
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000001
+      },
+      "name": "put-first",
+      "negative": false,
+      "note": "the spike's form: no signature, the bus made the salt, the bus named the key",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": "4b17b3ef7cc13b1180c561b140a95255666acc34889864759dcc7c8ab702b5bf",
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040205636d2d310663707574075820ff36632effccd2060dd896b475bd667500d8a2927c579ea4688112da1ff9318508657472656e7409667363726962650a1a6b49d2020b6a746578742f706c61696e0c0b0d58204b17b3ef7cc13b1180c561b140a95255666acc34889864759dcc7c8ab702b5bf0ef60ff610f611f61263627573",
+        "mid": "3815eade9048bf92cebd673d20440ad23c92714dbf9cccb2ba882eaa6c8e6cd5",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a02000358203815eade9048bf92cebd673d20440ad23c92714dbf9cccb2ba882eaa6c8e6cd50463707574055820ff36632effccd2060dd896b475bd667500d8a2927c579ea4688112da1ff93185066a746578742f706c61696e070b0858204b17b3ef7cc13b1180c561b140a95255666acc34889864759dcc7c8ab702b5bf09f60af60bf6",
+        "version": "902b84baa39aadac54f40850ed0b3939df57bb6db02373625d738e85909dc0de"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "trent",
+        "bct": "text/plain",
+        "blen": 11,
+        "body": "68656c6c6f20616761696e",
+        "key": "m-1",
+        "kind": "put",
+        "lane": 0,
+        "n": 2,
+        "prev": "ff36632effccd2060dd896b475bd667500d8a2927c579ea4688112da1ff93185",
+        "restores": null,
+        "salt": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "salt_source": "bus",
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": "scribe",
+        "time": 1800000002
+      },
+      "name": "put-second",
+      "negative": false,
+      "note": "prev is the version of put-first; a squire is a claim, recorded",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": "b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a",
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040305636d2d310667726573746f7265075820902b84baa39aadac54f40850ed0b3939df57bb6db02373625d738e85909dc0de08657472656e7409f60a1a6b49d2030b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff6105820ff36632effccd2060dd896b475bd667500d8a2927c579ea4688112da1ff9318511f61263627573",
+        "mid": "3815eade9048bf92cebd673d20440ad23c92714dbf9cccb2ba882eaa6c8e6cd5",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a02000358203815eade9048bf92cebd673d20440ad23c92714dbf9cccb2ba882eaa6c8e6cd50467726573746f7265055820902b84baa39aadac54f40850ed0b3939df57bb6db02373625d738e85909dc0de066a746578742f706c61696e0705085820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a09f60af60b5820ff36632effccd2060dd896b475bd667500d8a2927c579ea4688112da1ff93185",
+        "version": "2fee9baf6cc336883e11d3d8426679a4218c17daa0a30c400b220f2619da860e"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "trent",
+        "bct": "text/plain",
+        "blen": 5,
+        "body": "68656c6c6f",
+        "key": "m-1",
+        "kind": "restore",
+        "lane": 0,
+        "n": 3,
+        "prev": "902b84baa39aadac54f40850ed0b3939df57bb6db02373625d738e85909dc0de",
+        "restores": "ff36632effccd2060dd896b475bd667500d8a2927c579ea4688112da1ff93185",
+        "salt": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "salt_source": "bus",
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000003
+      },
+      "name": "restore",
+      "negative": false,
+      "note": "same salt and body as put-first, so the same body_hash; a new version all the same",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": null,
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040405636d2d310669746f6d6273746f6e650758202fee9baf6cc336883e11d3d8426679a4218c17daa0a30c400b220f2619da860e08657472656e7409f60a1a6b49d2040bf60c000df60ef60ff610f611f612f6",
+        "mid": "3815eade9048bf92cebd673d20440ad23c92714dbf9cccb2ba882eaa6c8e6cd5",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a02000358203815eade9048bf92cebd673d20440ad23c92714dbf9cccb2ba882eaa6c8e6cd50469746f6d6273746f6e650558202fee9baf6cc336883e11d3d8426679a4218c17daa0a30c400b220f2619da860e06f6070008f609f60af60bf6",
+        "version": "d6a2d461e811532cd4fa3a1bf8fb4f8fa0fe91fa38fa3284a2baec46edd2c92b"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "trent",
+        "bct": null,
+        "blen": 0,
+        "body": "",
+        "key": "m-1",
+        "kind": "tombstone",
+        "lane": 0,
+        "n": 4,
+        "prev": "2fee9baf6cc336883e11d3d8426679a4218c17daa0a30c400b220f2619da860e",
+        "restores": null,
+        "salt": null,
+        "salt_source": null,
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000004
+      },
+      "name": "tombstone",
+      "negative": false,
+      "note": "no body: no salt, null body_hash, length 0, null bct",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": "f14dfc875b1ae75784112f7a93a97a236867a656502ffe4d7cefab60cfe7aed2",
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a03000405056d6e6f7465732e656d7074795f31066370757407f608657472656e7409f60a1a6b49d2050b6a746578742f706c61696e0c000d5820f14dfc875b1ae75784112f7a93a97a236867a656502ffe4d7cefab60cfe7aed20ef60ff610f611f61266777269746572",
+        "mid": "d5494fce8c8ec7b662733af7bcdda231d4993a4b2080d0d361ab4a57eb5df7ed",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0200035820d5494fce8c8ec7b662733af7bcdda231d4993a4b2080d0d361ab4a57eb5df7ed046370757405f6066a746578742f706c61696e0700085820f14dfc875b1ae75784112f7a93a97a236867a656502ffe4d7cefab60cfe7aed209f60af60bf6",
+        "version": "2e52562ce96ed27821acf77a78057c0350a2ab687cc5978b093f90c50958ae18"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "trent",
+        "bct": "text/plain",
+        "blen": 0,
+        "body": "",
+        "key": "notes.empty_1",
+        "kind": "put",
+        "lane": 0,
+        "n": 5,
+        "prev": null,
+        "restores": null,
+        "salt": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "salt_source": "writer",
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000005
+      },
+      "name": "put-empty-body",
+      "negative": false,
+      "note": "an empty body is a body: body_hash is the hash of the salt alone",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": "56d94da123a7b4db41f461e11092d4796aaef50431cba89ea47acc44174e8358",
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040605667369676e6564066370757407f608657472656e7409f60a1a6b49d2060b6a746578742f706c61696e0c060d582056d94da123a7b4db41f461e11092d4796aaef50431cba89ea47acc44174e83580ef60ff610f6118250333333333333333333333333333333335840444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444441266777269746572",
+        "mid": "2009bb1551f48f3039e61871ab40813217609963307169b4d3aebb2acdaba216",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a02000358202009bb1551f48f3039e61871ab40813217609963307169b4d3aebb2acdaba216046370757405f6066a746578742f706c61696e070608582056d94da123a7b4db41f461e11092d4796aaef50431cba89ea47acc44174e835809f60af60bf6",
+        "version": "cedaa478b2bb3a9983bba5fae7e1b8a3a9318131a25f8bfbb906c2a58970a176"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "trent",
+        "bct": "text/plain",
+        "blen": 6,
+        "body": "7369676e6564",
+        "key": "signed",
+        "kind": "put",
+        "lane": 0,
+        "n": 6,
+        "prev": null,
+        "restores": null,
+        "salt": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "salt_source": "writer",
+        "sig": {
+          "kid": "33333333333333333333333333333333",
+          "sig": "44444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444"
+        },
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000006
+      },
+      "name": "put-with-sig-field",
+      "negative": false,
+      "note": "the shape of key 17 only: these 64 bytes are not a signature of anything",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": "f480fea484b05fe8f31ca485b6a53682cf20e45a5c135fcb487c121291869b45",
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a030004070564706c616e066370757407f608657472656e7409f60a1a6b49d2070b6a746578742f706c61696e0c060d5820f480fea484b05fe8f31ca485b6a53682cf20e45a5c135fcb487c121291869b450ef60f5820777777777777777777777777777777777777777777777777777777777777777710f611f61263627573",
+        "mid": "dd117face0b8bf02f8ec701eadc5280b36c6ab02e6b28887dd258aed88bcc84b",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0200035820dd117face0b8bf02f8ec701eadc5280b36c6ab02e6b28887dd258aed88bcc84b046370757405f6066a746578742f706c61696e0706085820f480fea484b05fe8f31ca485b6a53682cf20e45a5c135fcb487c121291869b4509f60a582077777777777777777777777777777777777777777777777777777777777777770bf6",
+        "version": "eabc2197a2d032e417b7e7638d133051323e643c267aac6822ac53e1d2b8ab84"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": "7777777777777777777777777777777777777777777777777777777777777777",
+        "author": "trent",
+        "bct": "text/plain",
+        "blen": 6,
+        "body": "616772656564",
+        "key": "plan",
+        "kind": "put",
+        "lane": 0,
+        "n": 7,
+        "prev": null,
+        "restores": null,
+        "salt": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "salt_source": "bus",
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000007
+      },
+      "name": "put-answers",
+      "negative": false,
+      "note": "a main-log put that names the accepting head it follows",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": null,
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040805f606656c65617665075820eabc2197a2d032e417b7e7638d133051323e643c267aac6822ac53e1d2b8ab8408657472656e7409f60a1a6b49d2080bf60c000df60ef60ff610f611f612f6",
+        "mid": null,
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a020003f604656c65617665055820eabc2197a2d032e417b7e7638d133051323e643c267aac6822ac53e1d2b8ab8406f6070008f609f60af60bf6",
+        "version": "56458d80affbd09bd9e1fe554facf3c10c72a0d7003318cf3992f417e7d03880"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "trent",
+        "bct": null,
+        "blen": 0,
+        "body": "",
+        "key": null,
+        "kind": "leave",
+        "lane": 0,
+        "n": 8,
+        "prev": "eabc2197a2d032e417b7e7638d133051323e643c267aac6822ac53e1d2b8ab84",
+        "restores": null,
+        "salt": null,
+        "salt_source": null,
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000008
+      },
+      "name": "leave",
+      "negative": false,
+      "note": "no key, no body; prev is the main log's head; mid is null in the signed map",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": null,
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040905f60665636c6f736507582056458d80affbd09bd9e1fe554facf3c10c72a0d7003318cf3992f417e7d0388008657472656e7409f60a1a6b49d2090bf60c000df60ef60ff610f611f612f6",
+        "mid": null,
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a020003f60465636c6f736505582056458d80affbd09bd9e1fe554facf3c10c72a0d7003318cf3992f417e7d0388006f6070008f609f60af60bf6",
+        "version": "69333e1ba0ef5de4758a370daf82eaca128fde073c43e00fe97dcff11ed86386"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "trent",
+        "bct": null,
+        "blen": 0,
+        "body": "",
+        "key": null,
+        "kind": "close",
+        "lane": 0,
+        "n": 9,
+        "prev": "56458d80affbd09bd9e1fe554facf3c10c72a0d7003318cf3992f417e7d03880",
+        "restores": null,
+        "salt": null,
+        "salt_source": null,
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000009
+      },
+      "name": "close",
+      "negative": false,
+      "note": "no key, no body; prev is the main log's head",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": "e7b9ebd8c55c655482c44532501480140aa1cac129bd5c689ac3903ca827ce38",
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0301040105656d2d61736b066361736b07f60865706567677909f60a1a6b49d2010b6a746578742f706c61696e0c060d5820e7b9ebd8c55c655482c44532501480140aa1cac129bd5c689ac3903ca827ce380ef60ff610f611f61263627573",
+        "mid": "9ef8b3068b2d488ab86e3ed5ef05ec10525427edf13d9d91612f0016da73f9d7",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a02010358209ef8b3068b2d488ab86e3ed5ef05ec10525427edf13d9d91612f0016da73f9d7046361736b05f6066a746578742f706c61696e0706085820e7b9ebd8c55c655482c44532501480140aa1cac129bd5c689ac3903ca827ce3809f60af60bf6",
+        "version": "3ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "peggy",
+        "bct": "text/plain",
+        "blen": 6,
+        "body": "6d617920493f",
+        "key": "m-ask",
+        "kind": "ask",
+        "lane": 1,
+        "n": 1,
+        "prev": null,
+        "restores": null,
+        "salt": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "salt_source": "bus",
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000001
+      },
+      "name": "ask",
+      "negative": false,
+      "note": "lane 1, n is aseq",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": "caffeb3cc422839261bd868bb3e83dd1194e3425fb442278ead35166d8c61d76",
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0301040205656d2d61736b06637075740758203ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b08657472656e7409f60a1a6b49d2020b6a746578742f706c61696e0c030d5820caffeb3cc422839261bd868bb3e83dd1194e3425fb442278ead35166d8c61d760e6861636365707465640ff610f611f61263627573",
+        "mid": "9ef8b3068b2d488ab86e3ed5ef05ec10525427edf13d9d91612f0016da73f9d7",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a02010358209ef8b3068b2d488ab86e3ed5ef05ec10525427edf13d9d91612f0016da73f9d704637075740558203ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b066a746578742f706c61696e0703085820caffeb3cc422839261bd868bb3e83dd1194e3425fb442278ead35166d8c61d76096861636365707465640af60bf6",
+        "version": "758cb737ad4fc6febd51ec027cbd589aaa791ea918eaab7dc9ceaf5861a6c14a"
+      },
+      "inputs": {
+        "answer": "accepted",
+        "answers": null,
+        "author": "trent",
+        "bct": "text/plain",
+        "blen": 3,
+        "body": "796573",
+        "key": "m-ask",
+        "kind": "put",
+        "lane": 1,
+        "n": 2,
+        "prev": "3ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b",
+        "restores": null,
+        "salt": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "salt_source": "bus",
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000002
+      },
+      "name": "ask-answered",
+      "negative": false,
+      "note": "the owners' answer, on the ask lane",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "body_hash": null,
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0301040205656d2d61736b0669746f6d6273746f6e650758203ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b0865706567677909f60a1a6b49d2020bf60c000df60ef60ff610f611f612f6",
+        "mid": "9ef8b3068b2d488ab86e3ed5ef05ec10525427edf13d9d91612f0016da73f9d7",
+        "signed_map": "ab0158205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a02010358209ef8b3068b2d488ab86e3ed5ef05ec10525427edf13d9d91612f0016da73f9d70469746f6d6273746f6e650558203ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b06f6070008f609f60af60bf6",
+        "version": "850c4cfb598e823bf89c6c98d4c55530dea33394fd328a8ddf9164cf3a51d8a5"
+      },
+      "inputs": {
+        "answer": null,
+        "answers": null,
+        "author": "peggy",
+        "bct": null,
+        "blen": 0,
+        "body": "",
+        "key": "m-ask",
+        "kind": "tombstone",
+        "lane": 1,
+        "n": 2,
+        "prev": "3ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b",
+        "restores": null,
+        "salt": null,
+        "salt_source": null,
+        "sig": null,
+        "space": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "squire": null,
+        "time": 1800000002
+      },
+      "name": "ask-withdrawn",
+      "negative": false,
+      "note": "a tombstone by the asker",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b101000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f6"
+      },
+      "name": "neg-17-keys",
+      "negative": true,
+      "note": "key 18 is absent: every key is present, an absent value is null",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b301000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f6126362757313f6"
+      },
+      "name": "neg-19-keys",
+      "negative": true,
+      "note": "a key 19: the header is exactly 18 keys",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201010258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573"
+      },
+      "name": "neg-v",
+      "negative": true,
+      "note": "v is 1",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040005636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573"
+      },
+      "name": "neg-n-zero",
+      "negative": true,
+      "note": "n is from 1",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0302040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573"
+      },
+      "name": "neg-lane",
+      "negative": true,
+      "note": "lane 2",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d3106646c6f737407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573"
+      },
+      "name": "neg-kind",
+      "negative": true,
+      "note": "kind lost is a row, never a header",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105634d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573"
+      },
+      "name": "neg-key-grammar",
+      "negative": true,
+      "note": "an upper-case key",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105f6066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573"
+      },
+      "name": "neg-put-no-key",
+      "negative": true,
+      "note": "a put with a null key",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b2010002581f5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573"
+      },
+      "name": "neg-space-31",
+      "negative": true,
+      "note": "a space id of 31 bytes",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050df60ef60ff610f611f61263627573"
+      },
+      "name": "neg-put-no-body-hash",
+      "negative": true,
+      "note": "a put with a null body_hash",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f612f6"
+      },
+      "name": "neg-put-no-salt-source",
+      "negative": true,
+      "note": "a put that does not say who made the salt",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040405636d2d310669746f6d6273746f6e650758202fee9baf6cc336883e11d3d8426679a4218c17daa0a30c400b220f2619da860e08657472656e7409f60a1a6b49d2040bf60c000d582001010101010101010101010101010101010101010101010101010101010101010ef60ff610f611f612f6"
+      },
+      "name": "neg-tombstone-body-hash",
+      "negative": true,
+      "note": "a tombstone with a body_hash: a salt over nothing protects nothing",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040405636d2d310669746f6d6273746f6e650758202fee9baf6cc336883e11d3d8426679a4218c17daa0a30c400b220f2619da860e08657472656e7409f60a1a6b49d2040bf60c010df60ef60ff610f611f612f6"
+      },
+      "name": "neg-tombstone-length",
+      "negative": true,
+      "note": "a tombstone with a body length",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040805f606656c6561766507f608657472656e7409f60a1a6b49d2080bf60c000df60ef60ff610f611f612f6"
+      },
+      "name": "neg-leave-no-prev",
+      "negative": true,
+      "note": "a leave with a null prev: it names the main log's head (draft 16)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040905f60665636c6f736507f608657472656e7409f60a1a6b49d2090bf60c000df60ef60ff610f611f612f6"
+      },
+      "name": "neg-close-no-prev",
+      "negative": true,
+      "note": "a close with a null prev: it names the main log's head (draft 16)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105656d2d61736b066361736b07f60865706567677909f60a1a6b49d2010b6a746578742f706c61696e0c060d5820e7b9ebd8c55c655482c44532501480140aa1cac129bd5c689ac3903ca827ce380ef60ff610f611f61263627573"
+      },
+      "name": "neg-ask-on-main",
+      "negative": true,
+      "note": "an ask on the main log",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0e6861636365707465640ff610f611f61263627573"
+      },
+      "name": "neg-answer-on-main",
+      "negative": true,
+      "note": "answer on a main-log put",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0301040205656d2d61736b06637075740758203ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b08657472656e7409f60a1a6b49d2020b6a746578742f706c61696e0c030d5820caffeb3cc422839261bd868bb3e83dd1194e3425fb442278ead35166d8c61d760ef60ff610f611f61263627573"
+      },
+      "name": "neg-answer-missing",
+      "negative": true,
+      "note": "an ask-lane put with no answer",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0301040205656d2d61736b06637075740758203ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b08657472656e7409f60a1a6b49d2020b6a746578742f706c61696e0c030d5820caffeb3cc422839261bd868bb3e83dd1194e3425fb442278ead35166d8c61d760e656d617962650ff610f611f61263627573"
+      },
+      "name": "neg-answer-word",
+      "negative": true,
+      "note": "answer is accepted or declined",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0301040205656d2d61736b06637075740758203ac2c0b179b27aaad0d5487fb2eeff0adbd1ec40653ba8861a713530984aff9b08657472656e7409f60a1a6b49d2020b6a746578742f706c61696e0c030d5820caffeb3cc422839261bd868bb3e83dd1194e3425fb442278ead35166d8c61d760e6861636365707465640f5820010101010101010101010101010101010101010101010101010101010101010110f611f61263627573"
+      },
+      "name": "neg-answers-on-ask-lane",
+      "negative": true,
+      "note": "answers on the ask lane",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040305636d2d310667726573746f7265075820902b84baa39aadac54f40850ed0b3939df57bb6db02373625d738e85909dc0de08657472656e7409f60a1a6b49d2030b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573"
+      },
+      "name": "neg-restore-no-restores",
+      "negative": true,
+      "note": "a restore that names nothing",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff6105820010101010101010101010101010101010101010101010101010101010101010111f61263627573"
+      },
+      "name": "neg-restores-on-put",
+      "negative": true,
+      "note": "restores on a put",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040605667369676e6564066370757407f608657472656e7409f60a1a6b49d2060b6a746578742f706c61696e0c060d582056d94da123a7b4db41f461e11092d4796aaef50431cba89ea47acc44174e83580ef60ff610f6118250333333333333333333333333333333335840444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444441263627573"
+      },
+      "name": "neg-sig-bus-salt",
+      "negative": true,
+      "note": "a signature with a bus-made salt: the signer must have made the salt it signs",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040605667369676e6564066370757407f608657472656e7409f60a1a6b49d2060b6a746578742f706c61696e0c060d582056d94da123a7b4db41f461e11092d4796aaef50431cba89ea47acc44174e83580ef60ff610f6115840444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444441266777269746572"
+      },
+      "name": "neg-sig-shape",
+      "negative": true,
+      "note": "sig is the pair (16-byte key id, 64-byte signature)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a6a313830303030303030310b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573"
+      },
+      "name": "neg-time-text",
+      "negative": true,
+      "note": "time as text",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "header": "b2126362757311f610f60ff60ef60d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0c050b6a746578742f706c61696e0a1a6b49d20109f608657472656e7407f6066370757405636d2d31040103000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0100"
+      },
+      "name": "neg-key-order",
+      "negative": true,
+      "note": "the keys of put-first in reverse order",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_cbor"
+      },
+      "inputs": {
+        "header": "b201000258205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0300040105636d2d31066370757407f608657472656e7409f60a1a6b49d2010b6a746578742f706c61696e0c050d5820b7bc0935359f8ac1b9a775ef309c5392c15e922cb452dd9851d369ea4830214a0ef60ff610f611f61263627573f6"
+      },
+      "name": "neg-trailing",
+      "negative": true,
+      "note": "put-first followed by one more item",
+      "source": "generated"
+    }
+  ]
+}

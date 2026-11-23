@@ -1,0 +1,650 @@
+{
+ "suite": "plasma-core/1",
+ "file": "space/cases.json",
+ "generator": "spec/vectors/space/gen_cases.py",
+ "spec": "docs/spaces-spec.md section 6; gates R-G13 and R-G7",
+ "status": "PROPOSED",
+ "needs": [
+  "a test clock in the space handler (hour, day, 7 days)",
+  "a way to make one record unreadable"
+ ],
+ "limits_R_G13": [
+  {
+   "name": "versions-per-memory-hour",
+   "limit": "versions of one memory per hour, all authors",
+   "number": 60,
+   "unit": "versions",
+   "do": "two owners write 30 each to one key inside one hour, then one more",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": "shared by all authors: the 61st is refused whoever writes it"
+  },
+  {
+   "name": "versions-other-memory",
+   "limit": "the same",
+   "number": 60,
+   "unit": "versions",
+   "do": "after the 60, a write to ANOTHER key of the space",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "the count is per memory"
+  },
+  {
+   "name": "versions-next-hour",
+   "limit": "the same",
+   "number": 60,
+   "unit": "versions",
+   "do": "after the refusal, the test clock moves one hour; one more write",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "needs a test clock in the handler"
+  },
+  {
+   "name": "space-bytes",
+   "limit": "bytes of kept bodies in one space",
+   "number": 67108864,
+   "unit": "bytes",
+   "do": "fill to exactly 64 MiB with 256 KiB bodies (4 authors, so the per-author limit is not what refuses), then a 1-byte body",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": ""
+  },
+  {
+   "name": "space-bytes-tombstone",
+   "limit": "the same",
+   "number": 67108864,
+   "unit": "bytes",
+   "do": "at the limit: a tombstone",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "a tombstone has no body and is never refused by a byte limit"
+  },
+  {
+   "name": "space-bytes-answer",
+   "limit": "the same",
+   "number": 67108864,
+   "unit": "bytes",
+   "do": "at the limit: an owner answers an ask",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "an answer is a lane body; lane bodies do not count"
+  },
+  {
+   "name": "space-bytes-ask",
+   "limit": "the same",
+   "number": 67108864,
+   "unit": "bytes",
+   "do": "at the limit: an asker starts an ask of 16 KiB",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "main-log bytes do not bound the lane; the lane has its own byte limit (lane-bytes-*)"
+  },
+  {
+   "name": "author-bytes-day",
+   "limit": "bytes one author writes to one space per day",
+   "number": 16777216,
+   "unit": "bytes",
+   "do": "one author writes exactly 16 MiB in one day, then a 1-byte body",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": ""
+  },
+  {
+   "name": "author-bytes-other-author",
+   "limit": "the same",
+   "number": 16777216,
+   "unit": "bytes",
+   "do": "after that refusal, a second author writes 1 byte",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": ""
+  },
+  {
+   "name": "author-bytes-other-space",
+   "limit": "the same",
+   "number": 16777216,
+   "unit": "bytes",
+   "do": "after that refusal, the same author writes 1 byte to another space",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": ""
+  },
+  {
+   "name": "asks-started-hour",
+   "limit": "asks started by one identity on one space per hour, withdrawn counted",
+   "number": 32,
+   "unit": "asks",
+   "do": "ask then withdraw, 32 times inside one hour, then start one more",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": "withdrawn ones count; the 16-unanswered limit is never reached in this case"
+  },
+  {
+   "name": "asks-unanswered",
+   "limit": "unanswered asks of one identity on one space",
+   "number": 16,
+   "unit": "asks",
+   "do": "start 16 asks, answer none, start one more",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": ""
+  },
+  {
+   "name": "asks-unanswered-after-answer",
+   "limit": "the same",
+   "number": 16,
+   "unit": "asks",
+   "do": "after that refusal, an owner answers one; the asker starts one more",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": ""
+  },
+  {
+   "name": "asks-unanswered-other-identity",
+   "limit": "the same",
+   "number": 16,
+   "unit": "asks",
+   "do": "identity A holds 16 unanswered; identity B starts its first",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "no COUNT limit on asks per space (ruled 11-13): B's answer MUST NOT depend on A's asks"
+  },
+  {
+   "name": "asks-unanswered-200-others",
+   "limit": "the same",
+   "number": 16,
+   "unit": "asks",
+   "do": "200 other identities hold 16 unanswered each; a new identity starts one",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "small bodies, far under the lane byte limit: the same bytes and the same time class as on an empty lane"
+  },
+  {
+   "name": "lane-bytes-unanswered",
+   "limit": "bytes of UNANSWERED ask bodies in one space",
+   "number": 16777216,
+   "unit": "bytes",
+   "do": "64 identities hold 16 unanswered asks of 16 KiB each (exactly 16 MiB), then a new identity starts an ask of 1 byte",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": "the refusal body is byte-identical to the per-identity refusal (asks-unanswered): it does not say which limit"
+  },
+  {
+   "name": "lane-bytes-no-count-limit",
+   "limit": "the same",
+   "number": 16777216,
+   "unit": "bytes",
+   "do": "300 identities hold one unanswered ask of 1 KiB each; one more identity starts one",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "more than 256 unanswered asks and under 16 MiB: no count limit in v0"
+  },
+  {
+   "name": "lane-bytes-answer-frees",
+   "limit": "the same",
+   "number": 16777216,
+   "unit": "bytes",
+   "do": "after the refusal of lane-bytes-unanswered an owner DECLINES one 16 KiB ask; the new identity starts its ask",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "an answered ask's body stops counting, whatever the answer; else a keep-everything topic locks for good"
+  },
+  {
+   "name": "lane-bytes-withdraw-frees",
+   "limit": "the same",
+   "number": 16777216,
+   "unit": "bytes",
+   "do": "at the limit an asker withdraws one 16 KiB ask; the new identity starts its ask",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "a withdrawn ask's body stops counting"
+  },
+  {
+   "name": "lane-bytes-answer-and-withdraw-served",
+   "limit": "the same",
+   "number": 16777216,
+   "unit": "bytes",
+   "do": "at the limit: an owner answers one ask with an accept; an asker withdraws another",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "answers and withdrawals are always served, also with a body"
+  },
+  {
+   "name": "lane-bytes-extend",
+   "limit": "the same",
+   "number": 16777216,
+   "unit": "bytes",
+   "do": "at the limit an asker extends its own unanswered ask by 1 byte",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": "`at number` = the extension that reaches exactly 16 MiB; ASSUMED: every version body of an unanswered ask counts, not the head alone: say if wrong"
+  },
+  {
+   "name": "lane-identity-bytes-day",
+   "limit": "lane bytes one identity writes to one space per day",
+   "number": 1048576,
+   "unit": "bytes",
+   "do": "one identity starts and withdraws asks of 16 KiB, 64 times over three clock hours of one day (exactly 1 MiB), then starts an ask of 1 byte",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": "withdrawn bodies count here: it is what the identity wrote that day; needs the test clock (32 starts an hour)"
+  },
+  {
+   "name": "lane-identity-bytes-next-day",
+   "limit": "the same",
+   "number": 1048576,
+   "unit": "bytes",
+   "do": "after that refusal the test clock moves one day; the ask of 1 byte",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": ""
+  },
+  {
+   "name": "lane-identity-bytes-other",
+   "limit": "the same",
+   "number": 1048576,
+   "unit": "bytes",
+   "do": "after that refusal a second identity starts an ask of 1 byte; the first identity withdraws one of its asks",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "per identity, and a withdrawal is always served"
+  },
+  {
+   "name": "lane-warning-80",
+   "limit": "the owner is warned at 80 percent of the lane byte limit",
+   "number": 13421773,
+   "unit": "bytes",
+   "do": "unanswered bodies reach 80 percent less one ask, then pass 80 percent",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "both asks are served; after the second the holders of `write` see the warning (console C-G13 form) and no asker, reader or non-party sees anything change"
+  },
+  {
+   "name": "inbox-7-days",
+   "limit": "on an inbox an ask stops counting 7 days after its last version",
+   "number": 16,
+   "unit": "asks",
+   "do": "16 unanswered on an inbox; the test clock moves 7 days less 1 second: the 17th; then 2 seconds more: the 17th",
+   "expected_at_number": {
+    "allow": false,
+    "code": "limit"
+   },
+   "expected_at_number_plus_one": {
+    "allow": true,
+    "code": null
+   },
+   "note": "here `at number` = before 7 days, `plus one` = after; the owner reading with `asks` does not end the count"
+  },
+  {
+   "name": "ask-body",
+   "limit": "an ask body",
+   "number": 16384,
+   "unit": "bytes",
+   "do": "an ask of exactly 16 KiB, then one of 16 KiB + 1",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "too_large"
+   },
+   "note": "ASSUMED code too_large, not limit: say if wrong"
+  },
+  {
+   "name": "body",
+   "limit": "a body",
+   "number": 262144,
+   "unit": "bytes",
+   "do": "an append of exactly 256 KiB, then one of 256 KiB + 1",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "too_large"
+   },
+   "note": "ASSUMED code too_large"
+  },
+  {
+   "name": "parties",
+   "limit": "entries in `parties`",
+   "number": 16,
+   "unit": "entries",
+   "do": "create with 16 entries, then with 17",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "bad_record"
+   },
+   "note": "ASSUMED code bad_record"
+  },
+  {
+   "name": "record-lowers",
+   "limit": "a record MAY lower a limit",
+   "number": 10,
+   "unit": "versions",
+   "do": "a space whose record says 10 versions per memory per hour: the 10th and the 11th",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": ""
+  },
+  {
+   "name": "record-raises",
+   "limit": "a record MUST NOT raise a limit",
+   "number": 61,
+   "unit": "versions",
+   "do": "create a space whose record says 61 versions per memory per hour",
+   "expected_at_number": null,
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "bad_record"
+   },
+   "note": "refused when the record is written; one case per limit, 5 in all"
+  },
+  {
+   "name": "record-zero",
+   "limit": "a limit of 0 is refused",
+   "number": 0,
+   "unit": "any",
+   "do": "create a space whose record sets a limit to 0; one case per limit, 5 in all",
+   "expected_at_number": null,
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "bad_record"
+   },
+   "note": ""
+  },
+  {
+   "name": "options-other",
+   "limit": "`options` about another identity (R5.2)",
+   "number": null,
+   "unit": "calls",
+   "do": "an inspector asks `options` about another identity up to the number of R5.2, then once more",
+   "expected_at_number": {
+    "allow": true,
+    "code": null
+   },
+   "expected_at_number_plus_one": {
+    "allow": false,
+    "code": "limit"
+   },
+   "note": "the number is read from R5.2 at run time; not copied here"
+  }
+ ],
+ "nonparty_R_G7": {
+  "three_spaces": [
+   "exists (a topic with 50 versions, 5 asks, one accepted and named by a main-log version)",
+   "does not exist",
+   "its record cannot be read"
+  ],
+  "calls": [
+   {
+    "tool": "read",
+    "scope": "space"
+   },
+   {
+    "tool": "get",
+    "scope": "space"
+   },
+   {
+    "tool": "list",
+    "scope": "space"
+   },
+   {
+    "tool": "mark",
+    "scope": "space"
+   },
+   {
+    "tool": "subscribe",
+    "scope": "space"
+   },
+   {
+    "tool": "unsubscribe",
+    "scope": "space"
+   },
+   {
+    "tool": "recall",
+    "scope": "space"
+   },
+   {
+    "tool": "ask",
+    "scope": "space"
+   },
+   {
+    "tool": "asked",
+    "scope": "space"
+   },
+   {
+    "tool": "append",
+    "scope": "space"
+   },
+   {
+    "tool": "asks",
+    "scope": "space"
+   },
+   {
+    "tool": "audit",
+    "scope": "space"
+   },
+   {
+    "tool": "info",
+    "scope": "space"
+   },
+   {
+    "tool": "leave",
+    "scope": "space"
+   },
+   {
+    "tool": "unindexed",
+    "scope": "space"
+   },
+   {
+    "tool": "index",
+    "scope": "space"
+   },
+   {
+    "tool": "mine",
+    "scope": "noscope"
+   },
+   {
+    "tool": "recall",
+    "scope": "noscope",
+    "args": {
+     "query": "<a marker that is in the existing space only>"
+    }
+   },
+   {
+    "tool": "options",
+    "scope": "bus"
+   },
+   {
+    "listen": "notice stream",
+    "for_seconds": 30,
+    "while": "an owner writes 5 versions and answers an ask"
+   }
+  ],
+  "pass": [
+   "status, body and headers (the date apart) are byte-identical across the three spaces, per call",
+   "0 notices arrive",
+   "`mine` and `recall` at noscope do not name the space and carry no count that changes"
+  ],
+  "also": [
+   {
+    "name": "reader-get-ask-keys",
+    "do": "a holder of read alone calls get on ask-1 to ask-N in a space with N asks and in a space with none",
+    "pass": "byte-identical, not_found"
+   },
+   {
+    "name": "reader-recall-accepted-ask",
+    "do": "one ask accepted and named by a main-log version; that reader recalls a marker that is in the ask's text only",
+    "pass": "0 hits; get on the ask still answers not_found"
+   },
+   {
+    "name": "time-class",
+    "do": "each call of `calls` 200 times per space, in mixed order",
+    "pass": "the medians of the three spaces are within the run-to-run spread of one space (report the numbers); ADDED by QA, not in the gate text: a byte-identical answer that takes ten times longer still tells"
+   }
+  ]
+ }
+}

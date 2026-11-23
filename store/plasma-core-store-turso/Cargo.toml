@@ -1,0 +1,29 @@
+[package]
+name = "plasma-core-store-turso"
+description = "plasma-core store backend: a local database encrypted at rest with a 256-bit AEAD (AES-256-GCM by default), on the Turso engine. The SQL schema is plasma-core-store::sql; there is no unencrypted constructor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+plasma-core-store = { path = "../plasma-core-store" }
+sha2.workspace = true
+zeroize.workspace = true
+hex.workspace = true
+getrandom.workspace = true                 # the 16 random bytes of meta.instance
+serde.workspace = true                     # the cleartext manifest beside the database
+serde_json.workspace = true
+libc = "0.2"                               # O_NOFOLLOW only; this crate forbids unsafe code
+# The Turso engine (MIT). `default-features = false` drops mimalloc (a C allocator) and fts;
+# turso_sdk_kit keeps its own defaults, `encryption` + `pure-rust-crypto`, so the AEAD page codec
+# is RustCrypto's aes-gcm and the aegis crate — no ring, no OpenSSL (deny.toml bans both).
+turso = { version = "0.8.3", default-features = false }
+
+[dev-dependencies]
+plasma-core-proto = { path = "../../proto/plasma-core-proto" }   # migrate-queue-v53 reads envelope deadlines
+plasma-core-store = { path = "../plasma-core-store" }
+turso = { version = "0.8.3", default-features = false }   # the tests ask a connection its pragmas
+sha2.workspace = true
+hex.workspace = true

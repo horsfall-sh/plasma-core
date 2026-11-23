@@ -1,0 +1,344 @@
+{
+  "ask": {
+    "id": "A-135",
+    "title": "",
+    "status": "unlisted",
+    "owner": "none",
+    "open": true
+  },
+  "trails": [],
+  "edges": [],
+  "waiting_on": [],
+  "unseen_txns": [],
+  "measure": {
+    "ask": "A-135",
+    "total": {
+      "cell": null,
+      "messages": 32,
+      "held": 1,
+      "flagged": 2,
+      "bytes": 30364,
+      "bytes_measured": 33,
+      "first_sent": 1794943800,
+      "last_sent": 1794991320,
+      "to_pickup": {
+        "measured": 29,
+        "of": 32,
+        "median": 30,
+        "max": 300
+      },
+      "to_ack": {
+        "measured": 27,
+        "of": 32,
+        "median": 60,
+        "max": 1500
+      },
+      "rounds": 3,
+      "commits": [
+        "3a3a3a3a3a3a3a3a3a3a3a3a",
+        "1a1a1a1a1a1a1a1a1a1a1a1a",
+        "2b2b2b2b2b2b2b2b2b2b2b2b",
+        "3b3b3b3b3b3b3b3b3b3b3b3b",
+        "2a2a2a2a2a2a2a2a2a2a2a2a",
+        "1b1b1b1b1b1b1b1b1b1b1b1b",
+        "3c3c3c3c3c3c3c3c3c3c3c3c"
+      ],
+      "merged": {
+        "count": 3,
+        "first": 1794951500,
+        "last": 1794974800,
+        "after": 7700
+      },
+      "live": {
+        "count": 1,
+        "first": 1794953000,
+        "last": 1794953000,
+        "after": 9200
+      }
+    },
+    "cells": [
+      {
+        "cell": "1",
+        "messages": 10,
+        "held": 0,
+        "flagged": 1,
+        "bytes": 8657,
+        "bytes_measured": 10,
+        "first_sent": 1794943800,
+        "last_sent": 1794953000,
+        "to_pickup": {
+          "measured": 10,
+          "of": 10,
+          "median": 30,
+          "max": 200
+        },
+        "to_ack": {
+          "measured": 10,
+          "of": 10,
+          "median": 60,
+          "max": 610
+        },
+        "rounds": 2,
+        "commits": [
+          "1a1a1a1a1a1a1a1a1a1a1a1a",
+          "1b1b1b1b1b1b1b1b1b1b1b1b"
+        ],
+        "merged": {
+          "count": 1,
+          "first": 1794951500,
+          "last": 1794951500,
+          "after": 7700
+        },
+        "live": {
+          "count": 1,
+          "first": 1794953000,
+          "last": 1794953000,
+          "after": 9200
+        }
+      },
+      {
+        "cell": "2",
+        "messages": 10,
+        "held": 1,
+        "flagged": 1,
+        "bytes": 9558,
+        "bytes_measured": 11,
+        "first_sent": 1794943900,
+        "last_sent": 1794964600,
+        "to_pickup": {
+          "measured": 10,
+          "of": 10,
+          "median": 28,
+          "max": 300
+        },
+        "to_ack": {
+          "measured": 10,
+          "of": 10,
+          "median": 52,
+          "max": 1500
+        },
+        "rounds": 2,
+        "commits": [
+          "2b2b2b2b2b2b2b2b2b2b2b2b",
+          "2a2a2a2a2a2a2a2a2a2a2a2a"
+        ],
+        "merged": {
+          "count": 1,
+          "first": 1794963400,
+          "last": 1794963400,
+          "after": 19500
+        },
+        "live": {
+          "count": 0,
+          "first": null,
+          "last": null,
+          "after": null
+        }
+      },
+      {
+        "cell": "3",
+        "messages": 10,
+        "held": 0,
+        "flagged": 0,
+        "bytes": 11689,
+        "bytes_measured": 10,
+        "first_sent": 1794944000,
+        "last_sent": 1794991320,
+        "to_pickup": {
+          "measured": 8,
+          "of": 10,
+          "median": 21,
+          "max": 100
+        },
+        "to_ack": {
+          "measured": 6,
+          "of": 10,
+          "median": 47,
+          "max": 900
+        },
+        "rounds": 3,
+        "commits": [
+          "3a3a3a3a3a3a3a3a3a3a3a3a",
+          "3b3b3b3b3b3b3b3b3b3b3b3b",
+          "3c3c3c3c3c3c3c3c3c3c3c3c"
+        ],
+        "merged": {
+          "count": 1,
+          "first": 1794974800,
+          "last": 1794974800,
+          "after": 30800
+        },
+        "live": {
+          "count": 0,
+          "first": null,
+          "last": null,
+          "after": null
+        }
+      },
+      {
+        "cell": null,
+        "messages": 2,
+        "held": 0,
+        "flagged": 0,
+        "bytes": 460,
+        "bytes_measured": 2,
+        "first_sent": 1794975800,
+        "last_sent": 1794976800,
+        "to_pickup": {
+          "measured": 1,
+          "of": 2,
+          "median": 11,
+          "max": 11
+        },
+        "to_ack": {
+          "measured": 1,
+          "of": 2,
+          "median": 29,
+          "max": 29
+        },
+        "rounds": null,
+        "commits": [],
+        "merged": {
+          "count": 0,
+          "first": null,
+          "last": null,
+          "after": null
+        },
+        "live": {
+          "count": 0,
+          "first": null,
+          "last": null,
+          "after": null
+        }
+      }
+    ],
+    "tokens": {
+      "sources": 8,
+      "input": 1701000,
+      "output": 240390,
+      "cache_read": 11740000,
+      "cache_write": 786000,
+      "as_of": 1794989800,
+      "by_agent": [
+        {
+          "agent": "kyle",
+          "sources": 1,
+          "input": 412500,
+          "output": 61240,
+          "cache_read": 3180000,
+          "cache_write": 201000,
+          "as_of": 1794953100
+        },
+        {
+          "agent": "kyra",
+          "sources": 1,
+          "input": 388000,
+          "output": 54900,
+          "cache_read": 2750000,
+          "cache_write": 187400,
+          "as_of": 1794964700
+        },
+        {
+          "agent": "quinn",
+          "sources": 2,
+          "input": 369900,
+          "output": 56750,
+          "cache_read": 2662000,
+          "cache_write": 180600,
+          "as_of": 1794989800
+        },
+        {
+          "agent": "rachel",
+          "sources": 1,
+          "input": 233100,
+          "output": 28450,
+          "cache_read": 1420000,
+          "cache_write": 96300,
+          "as_of": 1794960800
+        },
+        {
+          "agent": "mallory",
+          "sources": 1,
+          "input": 146800,
+          "output": 19300,
+          "cache_read": 870000,
+          "cache_write": 58200,
+          "as_of": 1794970800
+        },
+        {
+          "agent": "gina",
+          "sources": 1,
+          "input": 98400,
+          "output": 12650,
+          "cache_read": 540000,
+          "cache_write": 37900,
+          "as_of": 1794971700
+        },
+        {
+          "agent": "sara",
+          "sources": 1,
+          "input": 52300,
+          "output": 7100,
+          "cache_read": 318000,
+          "cache_write": 24600,
+          "as_of": 1794964750
+        }
+      ],
+      "agents_more": 0
+    },
+    "stuck": [
+      {
+        "msg": "afd9d6906cdb163788d860733374d1555b1cefbbafd9dd433374cdf75b1cf1c7",
+        "snd": "quinn",
+        "rcp": "mallory",
+        "kind": "request",
+        "cell": "3",
+        "why": "read_unacked",
+        "since": 1794970400
+      },
+      {
+        "msg": "8a8043bceaba8a76d0f06b2aaaf393429e2026d08a804b2eaaf38f849e202916",
+        "snd": "quinn",
+        "rcp": "sara",
+        "kind": "request",
+        "cell": "3",
+        "why": "stuck",
+        "since": 1794973900
+      },
+      {
+        "msg": "a195a45c672ef6df9e6dd25c721c2bcd0dd02d48a195ad0b721c27700dd02fef",
+        "snd": "mallory",
+        "rcp": "kyra",
+        "kind": "fyi",
+        "cell": null,
+        "why": "dead",
+        "since": 1794980400
+      },
+      {
+        "msg": "c6ef372fe94f82a05655c7a4fa9d69e0caccf633c6ef3f20fa9d65e2caccf8a0",
+        "snd": "quinn",
+        "rcp": "rachel",
+        "kind": "request",
+        "cell": "3",
+        "why": "ack_overdue",
+        "since": 1794989600
+      }
+    ],
+    "results_measured": true,
+    "results_claimed": 1
+  },
+  "measure_left_out": 1,
+  "listed": false,
+  "index": {
+    "folded": 125,
+    "next": 125,
+    "size": 125,
+    "refused": 0,
+    "unknown": 0,
+    "unattributed": 0,
+    "owner_channel": 0,
+    "chain_ok": true,
+    "behind": 0
+  },
+  "refresh_error": null
+}

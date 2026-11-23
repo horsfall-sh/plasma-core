@@ -1,0 +1,15 @@
+[package]
+name = "wasm32-probe"
+description = "Conformance: runs plasma-core-proto's integer paths on the bus target (wasm32, usize = 32 bits) under node. Not shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+plasma-core-proto = { path = "../../proto/plasma-core-proto" }
+ed25519-dalek.workspace = true

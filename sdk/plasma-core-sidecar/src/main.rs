@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The signer sidecar (spec/client-api.md §4.3). M4 steps 5b and 5c: the transports and the
+//! command line.
+//!
+//! `run` serves the MCP wrapper on stdio, a `0600` Unix socket, or both. Both speak the same
+//! newline-delimited JSON-RPC 2.0 and reach the same [`Service`], and the signer stays on one
+//! thread: the transport threads carry *lines*, never the state machine, so there is one
+//! writer to the journal however many callers there are.
+//!
+//! The other six subcommands live in [`plasma_core_sidecar::admin`]; this file is only the
+//! dispatcher, because argument parsing is where an exit code is decided and §4.3 fixes three:
+//! `0` done, `1` a refusal or a failed verdict, `2` a usage error.
+//!
+//! Step 6c added the ticker: one thread wakes every `TICK_PERIOD_S` and submits `Job::Tick` to
+//! this same queue, so the periods are predicates over one clock and the maintenance pass runs
+//! on the signer thread like everything else (D31). Still owed: the `on_item` hook (step 7).
+//!
+//! Who decides when this process ends (D32): if `--mcp-stdio` was asked for, stdin does. EOF on
+//! it is the host that launched us leaving, and `Job::Stop` carries that fact to the signer
+//! thread; a `--socket` opened alongside does not outlive it, because an orphaned sidecar
+//! holding a `0600` socket and the journal with no supervisor is worse than one that exits. A
+//! socket-only run has no such owner and serves until it is killed. The ticker is maintenance
+//! and never a reason to stay alive -- which is the bug this rule exists to prevent, since a
+//! ticker holding a `Sender` made "every sender dropped" stop meaning "every caller gone".
+
+use std::io::{BufReader, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use plasma_core_client::health::{TASK_CLASS_NONE, TICK_PERIOD_S};
+use plasma_core_client::signer::Upkeep;
+use plasma_core_proto::request::Status;
+use plasma_core_sidecar::admin::{self, Fail};
+use plasma_core_sidecar::rpc::{Dispatch, INTERNAL_ERROR, RpcError};
+use plasma_core_sidecar::settings::{self, Argv, Flags, Settings};
+use plasma_core_sidecar::{Service, socket};
+
+const USAGE: &str = "\
+plasma-core-sidecar init    [--home DIR] [--id NAME] [--bus URL] [--bus-id ID] [--bootstrap HEX]
+                       [--checkpoint-key K] [--witness-keys K[,K...]]
+plasma-core-sidecar enrol   request [--att FILE] [--out FILE] [--ts UNIX]
+plasma-core-sidecar enrol   submit  <entry.cbor>
+plasma-core-sidecar run     [--id NAME] [--bus URL] [--bus-id ID] [--bootstrap HEX]
+                       [--checkpoint-key K] [--witness-keys K[,K...]]
+                       [--mcp-stdio] [--socket PATH]
+plasma-core-sidecar decode  <message.cbor> [--body]
+plasma-core-sidecar verify  <message.cbor>
+plasma-core-sidecar clear-halt --by NAME   (the operator's clear of a §9.6 halt; sidecar stopped)
+plasma-core-sidecar version | help
+
+Every subcommand takes --home (default $HOME/.plasma-core). Flags override config.toml, which
+overrides the environment (PLASMA_CORE_HOME, PLASMA_CORE_ID, PLASMA_CORE_BUS_URL, PLASMA_CORE_BUS_ID,
+PLASMA_CORE_BOOTSTRAP, PLASMA_CORE_CHECKPOINT_KEY,
+PLASMA_CORE_WITNESS_KEYS), which overrides the defaults. `run` needs --mcp-stdio, --socket, or both.";
+
+/// One unit of work for the signer thread. Both arms travel the same channel, so a tick
+/// serialises against tool calls exactly as two tool calls serialise against each other and
+/// nothing has to lock the signer or the journal (D31).
+enum Job {
+    /// A call from a transport, with the channel to answer on.
+    Call {
+        method: String,
+        params: serde_json::Value,
+        /// The connection's client said it is the doorbell at `initialize`: its calls are not
+        /// the agent using its bus tools, so they do not move `last_tool_call_at` (S0.1).
+        quiet: bool,
+        reply: Sender<Result<serde_json::Value, RpcError>>,
+    },
+    /// The ticker's maintenance pass. No reply channel: a tick cannot fail its caller, and
+    /// there is no RPC method that reaches it (D31).
+    Tick,
+    /// The last transport that owns this process's lifetime has ended: stop serving.
+    ///
+    /// This has to be an explicit message rather than the channel closing, because the ticker
+    /// holds a [`Sender`] for as long as the process lives: once a maintenance thread exists,
+    /// "every sender has dropped" stops meaning "every caller has gone" (D32).
+    Stop,
+}
+
+/// A [`Dispatch`] that forwards to the signer thread and waits. Each transport thread owns
+/// one; the framing, the parse errors and the writing stay local to the transport.
+struct Proxy {
+    jobs: Sender<Job>,
+    tx: Sender<Result<serde_json::Value, RpcError>>,
+    rx: Receiver<Result<serde_json::Value, RpcError>>,
+    /// Set when this connection's `initialize` named the doorbell as its client.
+    quiet: bool,
+}
+
+impl Proxy {
+    fn new(jobs: Sender<Job>) -> Proxy {
+        let (tx, rx) = mpsc::channel();
+        Proxy {
+            jobs,
+            tx,
+            rx,
+            quiet: false,
+        }
+    }
+}
+
+impl Dispatch for Proxy {
+    fn call(&mut self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+        if method == "initialize" {
+            // Not trusted for anything that matters: a client lying about being the doorbell
+            // only hides its own calls from the `last_tool_call_at` hint.
+            self.quiet = plasma_core_sidecar::mcp::is_doorbell(&params);
+        }
+        let job = Job::Call {
+            method: method.to_string(),
+            params,
+            quiet: self.quiet,
+            reply: self.tx.clone(),
+        };
+        // A closed channel means the signer thread is gone. Say so instead of hanging.
+        self.jobs
+            .send(job)
+            .map_err(|_| RpcError::new(INTERNAL_ERROR, "sidecar is shutting down"))?;
+        self.rx
+            .recv()
+            .map_err(|_| RpcError::new(INTERNAL_ERROR, "sidecar is shutting down"))?
+    }
+}
+
+/// `run`'s own two settings, beside the shared ones.
+struct Transports {
+    socket: Option<PathBuf>,
+    stdio: bool,
+}
+
+fn transports(a: &Argv) -> Result<Transports, Fail> {
+    let t = Transports {
+        socket: a.flag("socket").map(PathBuf::from),
+        stdio: a.has("mcp-stdio"),
+    };
+    if !t.stdio && t.socket.is_none() {
+        return Err(Fail::Usage("give --mcp-stdio, --socket <path>, or both".into()));
+    }
+    Ok(t)
+}
+
+fn run(set: Settings, t: Transports) -> Result<(), Fail> {
+    let mut signer = set.open_signer().map_err(Fail::Usage)?;
+    // Core's values until Stage 1a returns them in the pickup response (S0.4).
+    signer.lease_s = set.config.lease_s.unwrap_or(signer.lease_s);
+    signer.max_deliveries = set.config.max_deliveries.unwrap_or(signer.max_deliveries);
+
+    // The class every check-in carries until the agent declares another (client-api §3, D31).
+    // A config string that is not a class token costs the class, not the start-up: `Health`
+    // already holds `none`, so the complaint is logged and the sidecar runs.
+    match settings::task_class(&set.config.classes) {
+        Ok(c) => signer.set_task_class(c),
+        Err(why) => eprintln!("plasma-core-sidecar: {why}"),
+    }
+    // Said at every start, not only at `init`: a sidecar whose pins are missing verifies
+    // checkpoints against nothing, and every entry it stores stays provisional (§4.3.1, D33).
+    eprintln!("plasma-core-sidecar: {}", set.finality_note());
+    eprintln!(
+        "plasma-core-sidecar: identity {}, class {}",
+        set.id,
+        if signer.health().task_class.is_empty() {
+            TASK_CLASS_NONE
+        } else {
+            &signer.health().task_class
+        }
+    );
+
+    // client-api §4.2: a restart reconciles what the last one left. A bus that will not answer
+    // must not stop the sidecar from serving the journal (A4.7), so this is logged, not fatal.
+    match signer.recover() {
+        Ok(r) => {
+            eprintln!(
+                "plasma-core-sidecar: recovered (abandoned {}, flushed {}, refused {}, acks pending {})",
+                r.abandoned.len(),
+                r.flushed,
+                r.refused.len(),
+                r.acks_pending
+            );
+            if let Some(b) = &r.bus_behind {
+                eprintln!(
+                    "plasma-core-sidecar: warning: txn {} the bus counts {} of our envelopes, the journal {}, and nothing is pending",
+                    hex::encode(b.txn),
+                    b.bus_seq,
+                    b.journal_seq
+                );
+            }
+            if let Some(a) = &r.bus_ahead {
+                plasma_core_sidecar::tools::warn_ahead(a);
+            }
+            if let Some(n) = r.bus_ahead_unreadable {
+                plasma_core_sidecar::tools::warn_ahead_unreadable(n);
+            }
+            if r.bad_note_removed {
+                eprintln!("plasma-core-sidecar: warning: a resync_bus_behind note that names no txn was removed");
+            }
+        }
+        Err(e) => eprintln!("plasma-core-sidecar: recover deferred: {e}"),
+    }
+
+    let listener = match &t.socket {
+        Some(p) => Some(socket::bind(p).map_err(|e| Fail::Refused(format!("socket {}: {e}", p.display())))?),
+        None => None,
+    };
+    // What the path pointed at when we bound it, so shutdown cannot unlink a successor's live
+    // socket (R4 finding 8).
+    let bound = t.socket.as_ref().and_then(|p| socket::ident(p).ok());
+
+    let mut service = Service::new(signer);
+    let (jobs, rx) = mpsc::channel::<Job>();
+
+    if t.stdio {
+        let jobs = jobs.clone();
+        std::thread::spawn(move || {
+            // Whoever launched us on stdio owns our lifetime, so EOF on stdin is the shutdown
+            // signal and it is sent, not inferred (D32). `serve` returns on EOF as well as on
+            // error, and both mean the same thing here: there is no MCP client any more.
+            let stop = jobs.clone();
+            let mut proxy = Proxy::new(jobs);
+            let out = std::io::stdout();
+            if let Err(e) = plasma_core_sidecar::serve(&mut proxy, BufReader::new(std::io::stdin()), out.lock()) {
+                eprintln!("plasma-core-sidecar: stdio ended: {e}");
+            }
+            let _ = stop.send(Job::Stop);
+        });
+        eprintln!("plasma-core-sidecar: MCP on stdio");
+    }
+    if let Some(l) = listener {
+        let jobs = jobs.clone();
+        std::thread::spawn(move || {
+            // Bounded concurrency (R4 finding 7). A thread per connection with no ceiling is
+            // several megabytes of stack per caller for anything able to open the socket, and
+            // the calls serialise at the signer thread anyway, so concurrency past a handful
+            // buys nothing. Over the cap the connection is closed at once rather than queued:
+            // a caller that is told no can retry, one left hanging cannot tell.
+            const MAX_CONNS: usize = 16;
+            let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            for conn in l.incoming() {
+                match conn {
+                    Ok(stream) => {
+                        use std::sync::atomic::Ordering;
+                        if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNS {
+                            live.fetch_sub(1, Ordering::SeqCst);
+                            eprintln!("plasma-core-sidecar: {MAX_CONNS} connections already open; refusing one");
+                            drop(stream);
+                            continue;
+                        }
+                        let jobs = jobs.clone();
+                        let live = live.clone();
+                        std::thread::spawn(move || {
+                            let mut proxy = Proxy::new(jobs);
+                            if let Err(e) = socket::serve_conn(&mut proxy, stream) {
+                                eprintln!("plasma-core-sidecar: socket connection ended: {e}");
+                            }
+                            live.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                    Err(e) => eprintln!("plasma-core-sidecar: accept failed: {e}"),
+                }
+            }
+        });
+        eprintln!("plasma-core-sidecar: socket at {}", t.socket.as_ref().unwrap().display());
+    }
+    // One ticker for every period: `tick` asks each one whether it is due, so the check-in's
+    // 60 s and the refresh's 10 min cannot drift apart and a tick with nothing due makes no bus
+    // call at all (D29, D31). It ends when the signer thread does, because the send fails.
+    {
+        let jobs = jobs.clone();
+        std::thread::spawn(move || {
+            let period = std::time::Duration::from_secs(TICK_PERIOD_S as u64);
+            loop {
+                std::thread::sleep(period);
+                if jobs.send(Job::Tick).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    // This thread, and only this thread, touches the signer.
+    drop(jobs);
+    let mut said: Option<Status> = None;
+    while let Ok(job) = rx.recv() {
+        match job {
+            Job::Call {
+                method,
+                params,
+                quiet,
+                reply,
+            } => {
+                let answer = service.call_from(&method, params, quiet);
+                let _ = reply.send(answer);
+            }
+            Job::Tick => said = report(service.tick(), said),
+            Job::Stop => break,
+        }
+    }
+    if let (Some(p), Some(bound)) = (&t.socket, bound) {
+        socket::remove_if_ours(p, bound);
+    }
+    Ok(())
+}
+
+/// Log what a tick did, and return the status to compare the next one against.
+///
+/// Trouble is always logged — it is the only place a failed check-in or self-watch is visible,
+/// since a tick has no caller to fail. Success is logged only when it is news: the status it
+/// checked in with when that changed, and the housekeeping counts when they are not zero. A
+/// line a minute saying "still idle" would bury the lines that matter.
+fn report(up: Upkeep, said: Option<Status>) -> Option<Status> {
+    for t in &up.trouble {
+        eprintln!("plasma-core-sidecar: tick: {t}");
+    }
+    if up.flushed > 0 || up.acks_settled > 0 {
+        eprintln!(
+            "plasma-core-sidecar: tick: flushed {}, acks settled {}",
+            up.flushed, up.acks_settled
+        );
+    }
+    // §9.6: an admin has acted on our own chain. `tick` has already halted the signer; this is
+    // the only line that says why, so it is logged every tick that sees it, not once.
+    match &up.self_watch {
+        Some(plasma_core_client::registry_view::SelfWatch::StopSigning(op)) => {
+            eprintln!("plasma-core-sidecar: self-watch says stop signing: an admin {op:?} is on our chain");
+        }
+        // F-238: not sticky; signing resumes on the tick that sees an admin reactivate
+        Some(plasma_core_client::registry_view::SelfWatch::Paused) => {
+            eprintln!("plasma-core-sidecar: self-watch says paused: an admin suspend is on our chain");
+        }
+        _ => {}
+    }
+    match up.checked_in {
+        Some(s) if Some(s) != said => {
+            eprintln!("plasma-core-sidecar: checked in as {}", s.as_str());
+            Some(s)
+        }
+        Some(s) => Some(s),
+        None => said,
+    }
+}
+
+/// Exactly `n` positional arguments, or a usage error naming what was expected.
+fn only(a: &Argv, n: usize, want: &str) -> Result<(), Fail> {
+    if a.positional.len() == n {
+        return Ok(());
+    }
+    Err(Fail::Usage(format!("expected {want}")))
+}
+
+fn split(args: Vec<String>, extra_values: &[&str], switches: &[&str]) -> Result<Argv, Fail> {
+    let mut values: Vec<&str> = Flags::VALUE_FLAGS.to_vec();
+    values.extend_from_slice(extra_values);
+    settings::split(args.into_iter(), &values, switches).map_err(Fail::Usage)
+}
+
+/// The settings every bus-facing command needs, resolved once.
+fn resolved(a: &Argv) -> Result<Settings, Fail> {
+    let home = settings::home_of(a).map_err(Fail::Usage)?;
+    Settings::resolve(home, &Flags::of(a).map_err(Fail::Usage)?).map_err(Fail::Usage)
+}
+
+fn dispatch(cmd: &str, args: Vec<String>) -> Result<(), Fail> {
+    match cmd {
+        "init" => {
+            let a = split(args, &[], &[])?;
+            only(&a, 0, "no arguments beside the flags")?;
+            admin::init(&a)
+        }
+        "enrol" => {
+            let which = args.first().cloned().unwrap_or_default();
+            let rest = args.into_iter().skip(1).collect::<Vec<_>>();
+            match which.as_str() {
+                "request" => {
+                    let a = split(rest, &["att", "out", "ts"], &[])?;
+                    only(&a, 0, "enrol request [--att FILE] [--out FILE] [--ts UNIX]")?;
+                    admin::enrol_request(&a)
+                }
+                "submit" => {
+                    let a = split(rest, &[], &[])?;
+                    only(&a, 1, "enrol submit <entry.cbor>")?;
+                    admin::enrol_submit(&a, &a.positional[0].clone())
+                }
+                other => Err(Fail::Usage(format!("enrol {other:?}: say request or submit"))),
+            }
+        }
+        "run" => {
+            let a = split(args, &["socket"], &["mcp-stdio"])?;
+            only(&a, 0, "no arguments beside the flags")?;
+            let t = transports(&a)?;
+            run(resolved(&a)?, t)
+        }
+        "decode" => {
+            let a = split(args, &[], &["body"])?;
+            only(&a, 1, "decode <message.cbor> [--body]")?;
+            admin::decode(&a, &a.positional[0].clone())
+        }
+        "verify" => {
+            let a = split(args, &[], &[])?;
+            only(&a, 1, "verify <message.cbor>")?;
+            admin::verify(&a, &a.positional[0].clone())
+        }
+        "clear-halt" => {
+            let a = split(args, &["by"], &[])?;
+            only(&a, 0, "clear-halt --by NAME")?;
+            admin::clear_halt(&a)
+        }
+        other => Err(Fail::Usage(format!("unknown command {other:?}"))),
+    }
+}
+
+fn main() {
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = if argv.is_empty() { String::new() } else { argv.remove(0) };
+    match cmd.as_str() {
+        "version" => println!(
+            "plasma-core-sidecar {} (MCP {})",
+            env!("CARGO_PKG_VERSION"),
+            plasma_core_sidecar::PROTOCOL_VERSION
+        ),
+        "help" | "--help" | "-h" => println!("{USAGE}"),
+        _ => match dispatch(&cmd, argv) {
+            Ok(()) => {}
+            // §4.3: a refusal or a failed verdict is `1` and says why; a usage error is `2` and
+            // shows the usage. Nothing else exits non-zero, so a caller can tell "I asked
+            // wrongly" from "the answer is no".
+            Err(Fail::Refused(m)) => {
+                let _ = std::io::stderr().write_all(format!("refused: {m}\n").as_bytes());
+                std::process::exit(1);
+            }
+            Err(Fail::Usage(m)) => {
+                let _ = std::io::stderr().write_all(format!("plasma-core-sidecar: {m}\n\n{USAGE}\n").as_bytes());
+                std::process::exit(2);
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line a minute saying "still idle" would bury the lines that matter, so `report` only
+    /// hands back a status when it has changed — and never swallows a status it did not print.
+    #[test]
+    fn a_tick_remembers_the_status_it_last_announced() {
+        let idle = Upkeep {
+            checked_in: Some(Status::Idle),
+            ..Upkeep::default()
+        };
+        let said = report(idle, None);
+        assert_eq!(said, Some(Status::Idle));
+
+        let working = Upkeep {
+            checked_in: Some(Status::Working),
+            ..Upkeep::default()
+        };
+        assert_eq!(report(working, said), Some(Status::Working));
+
+        // A tick with nothing due does not forget what the last one said.
+        assert_eq!(report(Upkeep::default(), Some(Status::Working)), Some(Status::Working));
+    }
+}

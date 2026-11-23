@@ -1,0 +1,252 @@
+{
+  "file": "envelope/cose.json",
+  "generator": "plasma-core-crypto 1.1.0 examples/gen-vectors",
+  "suite": "plasma-core/1",
+  "vectors": [
+    {
+      "expected": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a101015840a7db1c726f40752265c7706cb1a1d28eae979932b6240f5ad979be41f2436cf2504a5a42ff0f67c3d006315ace1c6b020762351aaba51cd6dfe11994cb6e9c09",
+        "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "protected": "a4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001",
+        "verify": true
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "payload": "a10101",
+        "purpose": "msg",
+        "sk": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "valid-envelope",
+      "negative": false,
+      "note": "protected = {1: -8, 3: content type, 4: kid, -70001: 1}; verifies under its own bus id and purpose",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_alg"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012603781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a101015840f29f0258c3c20d9d641f7bed1abb9dd7312fdb4c4f55b5ea9d70c3b00512a7170e7ad902de68a4052d00923b97ed7d866eb3c0095671f7a3f76d144d4b25400f",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "alg-es256",
+      "negative": true,
+      "note": "alg -7 (ES256) instead of -8",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_alg"
+      },
+      "inputs": {
+        "envelope": "d2845840a40165456444534103781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a1010158408884ec326dec2d2b15ebb55048aa94df35c8493b89b0f90efca2b445c99438957940eca54478aec55f2210378503624508efda94787f57acd9b561f5c796fe0f",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "alg-eddsa-as-text",
+      "negative": true,
+      "note": "alg as a text string",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "envelope": "d2845849a5012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab054c0000000000000000000000003a0001117001a043a1010158405ded41c8cff614d99a9c818ab31b1f75aea2459ddf50e503ddc9e468c3f98cde6f31a49951ad37828d2303d8b6dbcc6e064f2e01fe2c8d26abb7a1239063e605",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "unknown-protected-label",
+      "negative": true,
+      "note": "an extra label 5 (IV)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "envelope": "d2845835a3012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74aba043a1010158409497f3fd2979513006382816019579aeb6dc9e3bfb081b88b7722cabd78a6bd5cf438f337c1d4d9653c041c5edb4d43a0c3684e10cb0b47e3dd67e5d95587906",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "missing-wver",
+      "negative": true,
+      "note": "three labels only",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117002a043a10101584056b320718c2186d0114fb41eb0a6b22efe685bc7868d30147a08346e6e28b88e891061b201dfc793bdd1275b7406fa4f6475de7f6195528fa956c26ba1e11403",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "wver-2",
+      "negative": true,
+      "note": "wver 2",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "envelope": "d284583aa4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f72044f866eefbd6718c8846cd7ddfe43fc743a0001117001a043a101015840c5dc763b6948bcf9d10c911e477e919ac6a914ce8a352c9012a988a9e721e376f6217d4678a1530711b84eee68ab21cb830c4fc4fb3019e192fe6245ef762a03",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "kid-15-bytes",
+      "negative": true,
+      "note": "kid of 15 bytes",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "envelope": "d284584ca4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204782038363665656662643637313863383834366364376464666534336663373461623a0001117001a043a101015840b73dc5dc589f8c2213d24a3a70860ea8a93910e36e73381fd059ea71f40ab91fffff445a04f2e158393213b494a4f43d3f50a7c61e8e66aaf7c0cf9e20f7a100",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "kid-as-text",
+      "negative": true,
+      "note": "kid as hex text",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "envelope": "d284581ea4012703183c0450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a101015840b0a86b9e58f1008bcee30f5bd7eede4359a45d1cb92fcb0eefae80f550252b9c83e3cfc3ea57927d11a6cc0e046d80796ed24c19af8be41be2ba253f4667900b",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "content-type-as-int",
+      "negative": true,
+      "note": "content type as a CoAP number",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_signature"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a101015840d5e68541a2ece580145f55cadf0fbad0da0819619ba4ae6725fb4b0276ea4f26fe965c61145b1f4bccd75137c371abe524427989ce33cfda57d441330b13f60c",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "wrong-bus-id",
+      "negative": true,
+      "note": "signed for bus other-bus, verified for this bus",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_signature"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a101015840b01275a605da7bb8881e364968ff29c33677d30e2d2c72e9659aeeb941b055a6e0767908b43491873b3168960ced7d480589aa5c18b2e900e37260f2e47dda06",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "wrong-purpose",
+      "negative": true,
+      "note": "signed with purpose req, verified as msg",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_header"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a101015840b0197b61993a9535baddf93e038c2f4a23c556b7190b959847495990e55605075f5ddad1075c3ceb41b65f0c3124a1c6d550b13d0bd86020b424d285fa8b520f",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "content-type-of-another-purpose",
+      "negative": true,
+      "note": "content type says req inside an envelope; the envelope parser demands msg",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_signature"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a100015840a7db1c726f40752265c7706cb1a1d28eae979932b6240f5ad979be41f2436cf2504a5a42ff0f67c3d006315ace1c6b020762351aaba51cd6dfe11994cb6e9c09",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "payload-tampered",
+      "negative": true,
+      "note": "one payload byte changed; the signature no longer covers it",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_signature"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a101015840a7db1c726f40752265c7706cb1a1d28eae979932b6240f5ad979be41f2436cf2504a5a42ff0f67c3d006315ace1c6b020762351aaba51cd6dfe11994cb6e9c08",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "signature-bit-flipped",
+      "negative": true,
+      "note": "last signature byte changed",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_signature"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a101015840a7db1c726f40752265c7706cb1a1d28eae979932b6240f5ad979be41f2436cf2504a5a42ff0f67c3d006315ace1c6b020762351aaba51cd6dfe11994cb6e9c19",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "signature-s-not-reduced",
+      "negative": true,
+      "note": "S >= L (§4 rule), rejected before the library call",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_signature"
+      },
+      "inputs": {
+        "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a043a10101583fa7db1c726f40752265c7706cb1a1d28eae979932b6240f5ad979be41f2436cf2504a5a42ff0f67c3d006315ace1c6b020762351aaba51cd6dfe11994cb6e9c",
+        "expect_content_type": "application/plasma-core-msg+cbor",
+        "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "verify_aad": "7761626269746d712f312f766563746f72732f6d7367"
+      },
+      "name": "signature-63-bytes",
+      "negative": true,
+      "note": "a 63-byte signature",
+      "source": "generated"
+    }
+  ]
+}

@@ -1,0 +1,210 @@
+/* The console is read-only, and it should look like it: no buttons that write, no affordance that
+   suggests the operator can change the bus from here. Everything is either a measurement or a
+   verdict, and a verdict is only green when this page verified it itself. */
+:root {
+  --bg: #0e1116;
+  --panel: #161b22;
+  --panel-2: #1c232c;
+  --line: #2b3440;
+  --ink: #d7dee7;
+  --ink-dim: #8b97a6;
+  --ink-faint: #5d6977;
+  --ok: #3fb950;
+  --warn: #d6a327;
+  --bad: #f05c5c;
+  --info: #58a6ff;
+  --derived: #a371f7;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.5 var(--mono);
+}
+a { color: var(--info); }
+header {
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  padding: 12px 16px 0;
+}
+.title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.title h1 { font-size: 15px; margin: 0; letter-spacing: .04em; text-transform: uppercase; }
+.title .sub { color: var(--ink-faint); font-size: 12px; }
+.pills { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+.pill {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--ink-dim);
+  background: var(--panel-2);
+  white-space: nowrap;
+}
+.pill b { color: var(--ink); font-weight: 600; }
+.pill.ok { border-color: #1f6f32; color: var(--ok); }
+.pill.warn { border-color: #6b5410; color: var(--warn); }
+.pill.bad { border-color: #7a2727; color: var(--bad); }
+.pill.derived { border-color: #4c3a72; color: var(--derived); }
+nav { display: flex; gap: 2px; margin-top: 4px; }
+nav button {
+  background: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  color: var(--ink-dim);
+  font: inherit;
+  padding: 7px 14px;
+  cursor: pointer;
+  border-radius: 6px 6px 0 0;
+}
+nav button:hover { color: var(--ink); }
+nav button[aria-selected="true"] {
+  background: var(--bg);
+  border-color: var(--line);
+  color: var(--ink);
+  margin-bottom: -1px;
+  padding-bottom: 8px;
+}
+main { padding: 16px; max-width: 1200px; }
+section[hidden] { display: none; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-dim); margin: 0 0 10px; }
+.note {
+  border-left: 2px solid var(--line);
+  padding: 2px 0 2px 10px;
+  color: var(--ink-dim);
+  font-size: 12.5px;
+  margin: 0 0 14px;
+}
+.controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+input[type="text"], input[type="number"], textarea {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--ink);
+  font: inherit;
+  padding: 5px 8px;
+}
+textarea { width: 100%; min-height: 96px; resize: vertical; }
+button.act {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--ink);
+  font: inherit;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+button.act:hover { border-color: var(--info); color: var(--info); }
+button.act:disabled { opacity: .45; cursor: default; }
+label.chk { color: var(--ink-dim); display: flex; gap: 6px; align-items: center; }
+.banner {
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: 5px;
+  background: var(--panel);
+  padding: 9px 12px;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+.banner.ok { border-left-color: var(--ok); }
+.banner.warn { border-left-color: var(--warn); }
+.banner.bad { border-left-color: var(--bad); }
+.banner.info { border-left-color: var(--info); }
+.banner .hd { font-weight: 600; }
+.banner .hd.ok { color: var(--ok); }
+.banner .hd.warn { color: var(--warn); }
+.banner .hd.bad { color: var(--bad); }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th {
+  text-align: left;
+  color: var(--ink-faint);
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: .05em;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 8px;
+}
+td { border-bottom: 1px solid #1d242d; padding: 6px 8px; vertical-align: top; }
+tr:hover td { background: #141a21; }
+.hash { color: var(--ink-faint); }
+.ev { padding: 1px 7px; border-radius: 4px; font-size: 11.5px; border: 1px solid var(--line); white-space: nowrap; }
+/* One class per ledger event kind. There are thirteen and no more: `ev` is a token the protocol
+   enumerates, and plasma-core-proto rejects an entry whose kind it does not know, so a fourteenth kind
+   would arrive here as a parse error rather than as an unstyled badge (decision O20). */
+.ev-send, .ev-deliver, .ev-ack { color: var(--info); border-color: #1f4f82; }
+.ev-nack, .ev-lease_expired, .ev-dead { color: var(--warn); border-color: #6b5410; }
+.ev-deny, .ev-deny_summary, .ev-security { color: var(--bad); border-color: #7a2727; }
+.ev-registry { color: var(--derived); border-color: #4c3a72; }
+.ev-checkpoint { color: var(--ok); border-color: #1f6f32; }
+.ev-failover, .ev-checkin { color: var(--ink-faint); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.v-ok { color: var(--ok); }
+.ticks { display: flex; gap: 6px; flex-wrap: wrap; font-family: inherit; font-size: 11.5px; margin-top: 2px; }
+.v-bad { color: var(--bad); }
+.v-unknown { color: var(--warn); }
+.dim { color: var(--ink-faint); }
+.mono-wrap { word-break: break-all; }
+.checks { list-style: none; padding: 0; margin: 0; }
+.checks li { padding: 5px 0; border-bottom: 1px solid #1d242d; display: flex; gap: 10px; }
+.checks .mark { width: 1.2em; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.card { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 10px 12px; }
+.card h3 { margin: 0 0 6px; font-size: 13px; }
+.card h4 { margin: 10px 0 4px; font-size: 12px; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 12.5px; }
+.kv dt { color: var(--ink-faint); }
+.kv dd { margin: 0; word-break: break-all; }
+footer { color: var(--ink-faint); font-size: 11.5px; padding: 8px 16px 24px; max-width: 1200px; }
+
+/* Overview. The bars are decoration: each one's number is in its tooltip and in the cards. */
+.ov-big { font-size: 22px; font-variant-numeric: tabular-nums; }
+.ov-tables { margin-top: 10px; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+.ov-tables table { width: 100%; }
+.ov-more { color: var(--ink-faint); font-size: 12px; margin-top: 4px; }
+.ov-bars { display: flex; align-items: flex-end; gap: 2px; height: 36px; margin-top: 8px; }
+.ov-bars span { flex: 1; background: var(--info); min-height: 1px; opacity: .75; }
+.ov-list { margin: 2px 0 0; padding-left: 18px; font-size: 12.5px; }
+.linkish { background: none; border: 0; padding: 0; color: var(--info); cursor: pointer; text-decoration: underline; font: inherit; }
+
+/* Reels: a body is untrusted text, fenced off from the page's own words. */
+.reel { margin-bottom: 12px; }
+.reel .hd { font-weight: 600; margin-bottom: 6px; }
+.reel-msg { border-top: 1px solid var(--line); padding: 6px 0; }
+.reel-meta { font-size: 12px; }
+.reel-fence-label { font-size: 11px; margin-top: 4px; }
+.reel-body {
+  margin: 2px 0 0; padding: 6px 8px; border-left: 3px solid var(--warn); background: var(--bg);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24em; overflow: auto; font-size: 12px;
+}
+.reel-sealed { font-style: italic; font-size: 12px; margin-top: 4px; }
+
+/* A-132: two levels of navigation. The places are the views; the tabs below are the screens in one. */
+#places button { font-weight: 600; }
+#tabs { margin-top: 0; }
+#tabs button { padding: 4px 12px; font-size: 12px; }
+#tabs button[hidden] { display: none; }
+.ask-list { max-height: 320px; overflow-y: auto; margin: 8px 0 12px; }
+.ask-list tr.pick { cursor: pointer; }
+.ask-list tr.pick:hover td { color: var(--ink); }
+.ask-list tr.picked td { background: var(--panel-2); }
+#ask-search { min-width: 360px; }
+#ask-body .card { margin-bottom: 10px; }
+.ask-diagram { width: 100%; max-width: 520px; height: auto; display: block; }
+.ask-diagram .edge { stroke: var(--info); stroke-opacity: .7; }
+.ask-diagram marker path { fill: var(--info); }
+.ask-diagram .node { fill: var(--ink); }
+.ask-diagram .node-name { fill: var(--ink); font-size: 11px; text-anchor: middle; }
+.ask-diagram .edge-n { fill: var(--ink-dim); font-size: 10px; text-anchor: middle; }
+@media (max-width: 640px) { #ask-search { min-width: 0; width: 100%; } }
+
+#leakage .card { margin: 10px 0; }
+#leakage tr.sum td { font-weight: 600; }
+
+/* Input widths. They were style= attributes in index.html; the Content-Security-Policy the server
+   sends (http.rs) has no 'unsafe-inline' for styles, so a style attribute would be ignored. */
+#from { width: 7em; }
+#count { width: 6em; }
+#subject, #perm-path { min-width: 22em; }
+#perm-identity { min-width: 16em; }

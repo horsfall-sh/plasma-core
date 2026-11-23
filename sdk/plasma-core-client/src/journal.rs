@@ -1,0 +1,1584 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The journal (client-api §4.1, design D17): the sidecar's single source of truth for
+//! messages and transactions. SQLite, WAL, `synchronous=FULL`. Every ordered write of §8.4
+//! and §8.7 is its own function and its own committed transaction, so a crash between any two
+//! of them is a testable state, not a race.
+//!
+//! §8.7 rule 1 in journal terms: `reserve` commits `(txn, step)` and raises `my_hwm` before
+//! any signature exists; `persist_outbox` stores the exact envelope bytes before they leave.
+//! A `reserved` row without bytes that survives a restart is **burned**: this process cannot
+//! know whether a signature was released before the crash, so it refuses to sign that step
+//! (`ResignRefused`) and reports the transaction for abandonment (rule 3 style). Only the
+//! process that reserved a step may persist its bytes. [`Journal::burn`] makes that terminal:
+//! the row becomes `failed` with error `burned` as its transaction is abandoned, so it leaves
+//! `queued_out` and `all_acked` and is reported once.
+//!
+//! The journal holds decrypted bodies (`inbox.body_plain`), so on Unix it is created `0600`
+//! before SQLite touches it (SQLite gives `-wal` and `-shm` the main file's mode), and `open`
+//! converges an existing one (and its `-wal`, `-shm`, `-journal`) to `0600`, refusing it only
+//! when it cannot be tightened (client-api §2). A symlink (dangling or not) or any other
+//! non-regular file at any of those four paths is refused, never followed.
+//!
+//! One writer per journal. The state machine above assumes a single process: `fresh` is
+//! per-process memory, and a reservation another live process made looks exactly like a burned
+//! one. So [`Journal::open`] takes an exclusive advisory lock on a sibling `-lock` file before
+//! SQLite opens anything, holds it for the life of the [`Journal`], and refuses a second writer
+//! with [`Error::Locked`]. The kernel drops the lock when the holder exits, however it exits
+//! (an OOM kill included), so there is never a stale lock to clear. Tools that only look, such
+//! as `decode` and `verify`, use [`Journal::open_inspect`]: no lock, so they work beside a live
+//! sidecar, and every write refuses on it with [`Error::Inspecting`], so nothing opened that
+//! way can sign or move inbox state.
+//!
+//! The lock is advisory, and it holds only among `Journal`s. Two limits: a process that opens
+//! the SQLite file directly (the `sqlite3` shell, say) is not stopped; and `flock` is not
+//! guaranteed across hosts on a network filesystem, so two pods on two nodes sharing one RWX
+//! volume could both take it. One home per pod is what makes it hold.
+
+use core::fmt;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
+use std::path::Path;
+use plasma_core_proto::message::parse_envelope;
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// The schema of client-api §4.1, idempotent.
+pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS outbox (
+  txn BLOB NOT NULL, step INTEGER NOT NULL, msg_id BLOB, seq INTEGER,
+  envelope BLOB, body BLOB,
+  state TEXT NOT NULL CHECK (state IN ('reserved','pending','acked_by_bus','failed')),
+  receipt BLOB, idx INTEGER, error TEXT,
+  created INTEGER NOT NULL, updated INTEGER NOT NULL,
+  PRIMARY KEY (txn, step)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS outbox_msg ON outbox(msg_id) WHERE msg_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS inbox (
+  channel TEXT NOT NULL, msg_id BLOB NOT NULL, txn BLOB, step INTEGER, sender TEXT NOT NULL,
+  kind TEXT NOT NULL, delivery INTEGER NOT NULL, lease_until INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('new','read','in_flight','done','deferred','dead')),
+  envelope BLOB NOT NULL, body_plain BLOB, received INTEGER NOT NULL, done_at INTEGER,
+  ack_state TEXT NOT NULL DEFAULT 'none' CHECK (ack_state IN ('none','pending','ok','unknown_msg','failed')),
+  idx INTEGER, proof BLOB,
+  PRIMARY KEY (channel, msg_id)
+);
+CREATE TABLE IF NOT EXISTS txn (
+  txn BLOB PRIMARY KEY, last_step INTEGER NOT NULL DEFAULT 0, last_step_hash BLOB,
+  my_last_seq INTEGER NOT NULL DEFAULT 0, my_hwm INTEGER NOT NULL DEFAULT 0,
+  parties TEXT NOT NULL DEFAULT '', kind TEXT, refs TEXT, opened INTEGER NOT NULL,
+  abandoned INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS registry (
+  subject TEXT PRIMARY KEY, chain BLOB NOT NULL, last_hash BLOB NOT NULL,
+  last_checked INTEGER NOT NULL, provisional_from INTEGER
+);
+CREATE TABLE IF NOT EXISTS nonces (nonce BLOB PRIMARY KEY, ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS checkins (ts INTEGER NOT NULL, status TEXT NOT NULL, task_class TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value NOT NULL);
+"#;
+
+#[derive(Debug)]
+pub enum Error {
+    Db(String),
+    /// §8.7 rule 1: the step is at or below the high-water mark, or its reservation is burned.
+    ResignRefused {
+        txn: [u8; 16],
+        step: u64,
+    },
+    /// A step at or below the high-water mark was asked for while this signer's own step of
+    /// that transaction is signed and still queued in the outbox: the send came before the
+    /// flush, not a re-signature (client-api §8 `step_queued`).
+    StepQueued {
+        txn: [u8; 16],
+        step: u64,
+    },
+    /// `persist_outbox` without a reservation by this process.
+    NotReserved {
+        txn: [u8; 16],
+        step: u64,
+    },
+    /// The on-disk schema is newer than this build.
+    SchemaVersion(i64),
+    /// A journal file (or its `-wal` / `-shm` / `-journal`) is accessible by group or others and
+    /// could not be tightened to `0600` (not ours to chmod).
+    Permissions(String),
+    /// A journal path (or its `-wal` / `-shm` / `-journal`) is a symlink, dangling or not, or
+    /// another non-regular file. It is refused rather than followed: following it would let
+    /// the decrypted bodies land wherever it points, under that file's mode.
+    NotAFile(String),
+    /// Another live [`Journal`] (in this process or another) holds the journal's writer lock.
+    /// Two writers would each take the other's fresh reservations for burned ones.
+    Locked(String),
+    /// A write (any `&mut self` method: [`Journal::reserve`], the inbox and outbox marks,
+    /// `set_meta`, `abandon_txn` and the rest) on a journal opened with [`Journal::open_inspect`].
+    Inspecting,
+    /// The journal's directory is not a private directory: not a directory at all, or one with a
+    /// group/other write bit.
+    /// Whoever can write there can plant a symlink at `-wal` or `-shm` after [`Journal::open`]
+    /// checked them and before SQLite creates them, so the decrypted bodies would follow it.
+    LooseDirectory(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Db(m) => write!(f, "journal: {m}"),
+            Error::ResignRefused { txn, step } => {
+                write!(f, "resign_refused: txn {} step {step}", hex::encode(txn))
+            }
+            Error::StepQueued { txn, step } => {
+                write!(
+                    f,
+                    "step_queued: txn {} step {step}: our previous step is still queued",
+                    hex::encode(txn)
+                )
+            }
+            Error::NotReserved { txn, step } => {
+                write!(f, "not reserved by this process: txn {} step {step}", hex::encode(txn))
+            }
+            Error::SchemaVersion(v) => write!(f, "journal schema version {v} is newer than this build"),
+            Error::Permissions(p) => write!(f, "journal: {p} is accessible by group or others (want 0600)"),
+            Error::NotAFile(p) => write!(
+                f,
+                "journal: {p} is a symlink or not a regular file (refused, not followed)"
+            ),
+            Error::Locked(p) => write!(
+                f,
+                "journal: {p} already has a writer (another sidecar on this home is running)"
+            ),
+            Error::Inspecting => write!(f, "journal: opened for inspection only; it cannot write"),
+            Error::LooseDirectory(p) => write!(
+                f,
+                "journal: {p} is not a private directory (it must be a directory with no group/other write)"
+            ),
+        }
+    }
+}
+impl std::error::Error for Error {}
+
+fn db(e: rusqlite::Error) -> Error {
+    Error::Db(e.to_string())
+}
+
+/// Create the journal `0600` if it is new, then converge it and its `-wal`, `-shm` and
+/// `-journal` to `0600`: a file with any group/other bit is tightened (journals made before this
+/// rule were created under the umask, typically `0644`, and refusing them would stop every
+/// existing sidecar at upgrade). Tightening never widens anything. Only the file's owner (or a
+/// privileged process) can chmod it, so a file this process does not own fails the chmod and is
+/// refused with [`Error::Permissions`], as is one still loose after the chmod.
+///
+/// Every path is examined with `symlink_metadata`, so nothing is followed: a symlink (dangling
+/// or not) or any other non-regular file there is refused with [`Error::NotAFile`] before the
+/// chmod (which would follow it) and before SQLite opens it (which would too). `create_new`
+/// does not follow a symlink either: a dangling one makes it fail `AlreadyExists`, so the
+/// check below still sees it.
+///
+/// That check is only as good as the directory. SQLite creates `-wal` and `-shm` later, at its
+/// own open, so a swap or a planted link between this check and then needs write access to
+/// the journal's directory. So the directory is checked first, before anything is created in
+/// it: it must have no group/other write bit, else [`Error::LooseDirectory`] (a sticky bit does
+/// not help, since a planted name is a new name). It is refused, never tightened: the
+/// directory is the operator's, and a sidecar home is created `0700` anyway. Not checked: the
+/// directory's owner (that needs the effective uid, which std does not expose) and its
+/// ancestors.
+#[cfg(unix)]
+fn guard_mode(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let io = |p: &Path, e: std::io::Error| Error::Db(format!("{}: {e}", p.display()));
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let dir_md = std::fs::metadata(dir).map_err(|e| io(dir, e))?;
+    if !dir_md.is_dir() || dir_md.permissions().mode() & 0o022 != 0 {
+        return Err(Error::LooseDirectory(dir.display().to_string()));
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(io(path, e)),
+    }
+    // Some(true): has a group/other bit; None: absent. Never follows a symlink.
+    let loose = |p: &Path| -> Result<Option<bool>, Error> {
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if !m.file_type().is_file() => Err(Error::NotAFile(p.display().to_string())),
+            Ok(m) => Ok(Some(m.permissions().mode() & 0o077 != 0)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io(p, e)),
+        }
+    };
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let p = Path::new(&name);
+        if loose(p)? == Some(true) {
+            let refuse = || Error::Permissions(p.display().to_string());
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).map_err(|_| refuse())?;
+            if loose(p)? != Some(false) {
+                return Err(refuse());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxnRow {
+    pub txn: [u8; 16],
+    pub last_step: u64,
+    pub last_step_hash: Option<[u8; 32]>,
+    pub my_last_seq: u64,
+    pub my_hwm: u64,
+    pub parties: Vec<String>,
+    pub abandoned: bool,
+}
+
+/// `Debug` prints body and envelope lengths, never their bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OutboxRow {
+    pub txn: [u8; 16],
+    pub step: u64,
+    pub msg_id: Option<[u8; 32]>,
+    pub seq: Option<u64>,
+    pub envelope: Option<Vec<u8>>,
+    pub body: Option<Vec<u8>>,
+    pub state: String,
+    pub receipt: Option<Vec<u8>>,
+    pub index: Option<u64>,
+}
+
+/// The signed envelope (and body) for a reserved step, as persisted before it leaves.
+pub struct Outbound<'a> {
+    pub msg_id: [u8; 32],
+    pub seq: u64,
+    pub envelope: &'a [u8],
+    pub body: Option<&'a [u8]>,
+}
+
+/// `(chain blob, last hash, provisional_from)` as stored for a subject.
+pub type RegistryRow = (Vec<u8>, [u8; 32], Option<i64>);
+
+/// A step this signer already holds from one sender: its `msg_id` and the envelope bytes.
+pub type HeldStep = ([u8; 32], Vec<u8>);
+
+/// What `record_inbox` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    New,
+    /// The same `msg_id` is already in the journal (on this or another channel): the agent
+    /// never sees it twice (§8.5 exactly-once processing).
+    Duplicate,
+}
+
+pub struct InboxItem<'a> {
+    pub channel: &'a str,
+    pub msg_id: [u8; 32],
+    pub txn: Option<[u8; 16]>,
+    pub step: Option<u64>,
+    pub sender: &'a str,
+    pub kind: &'a str,
+    pub delivery: u64,
+    pub lease_until: i64,
+    pub envelope: &'a [u8],
+    pub body_plain: Option<&'a [u8]>,
+    pub index: Option<u64>,
+    pub proof: Option<&'a [u8]>,
+}
+
+/// A held message's place in its transaction (what `reply` needs) and the delivery it arrived
+/// on (what an `ack` or a `nack` has to name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxRef {
+    pub channel: String,
+    pub msg_id: [u8; 32],
+    pub txn: Option<[u8; 16]>,
+    pub step: Option<u64>,
+    pub sender: String,
+    pub kind: String,
+    pub delivery: u64,
+}
+
+/// A full inbox row (what `inbox_rows` returns). `Debug` prints body and envelope lengths,
+/// never their bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InboxRow {
+    pub channel: String,
+    pub msg_id: [u8; 32],
+    pub txn: Option<[u8; 16]>,
+    pub step: Option<u64>,
+    pub sender: String,
+    pub kind: String,
+    pub delivery: u64,
+    pub state: String,
+    pub received: i64,
+    pub lease_until: i64,
+    pub envelope: Vec<u8>,
+    pub body_plain: Option<Vec<u8>>,
+    /// `bus_defer`'s until, when the row is deferred with one (S0.1).
+    pub defer_until: Option<i64>,
+}
+
+impl fmt::Debug for OutboxRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutboxRow")
+            .field("txn", &hex::encode(self.txn))
+            .field("step", &self.step)
+            .field("msg_id", &self.msg_id.map(hex::encode))
+            .field("seq", &self.seq)
+            .field("envelope_len", &self.envelope.as_ref().map(Vec::len))
+            .field("body_len", &self.body.as_ref().map(Vec::len))
+            .field("state", &self.state)
+            .field("receipt_len", &self.receipt.as_ref().map(Vec::len))
+            .field("index", &self.index)
+            .finish()
+    }
+}
+
+impl fmt::Debug for InboxRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboxRow")
+            .field("channel", &self.channel)
+            .field("msg_id", &hex::encode(self.msg_id))
+            .field("txn", &self.txn.map(hex::encode))
+            .field("step", &self.step)
+            .field("sender", &self.sender)
+            .field("kind", &self.kind)
+            .field("delivery", &self.delivery)
+            .field("state", &self.state)
+            .field("received", &self.received)
+            .field("lease_until", &self.lease_until)
+            .field("envelope_len", &self.envelope.len())
+            .field("body_plain_len", &self.body_plain.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAck {
+    pub channel: String,
+    pub msg_id: [u8; 32],
+    pub delivery: u64,
+}
+
+pub struct Journal {
+    conn: Connection,
+    /// Reservations made by this process: the only ones whose bytes may still be persisted.
+    fresh: HashSet<([u8; 16], u64)>,
+    /// The writer lock, held until drop. Declared after `conn` so the connection closes first.
+    /// `None` for an in-memory journal (nothing to share) and for an inspector.
+    _writer: Option<std::fs::File>,
+    /// Opened with [`Journal::open_inspect`]: `reserve` refuses.
+    inspect: bool,
+}
+
+/// The writer lock's path: the journal's name with `-lock`, beside it.
+fn lock_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push("-lock");
+    path.with_file_name(name)
+}
+
+/// Take the journal's writer lock, or say who has it. The lock file holds nothing; it exists so
+/// that the lock never touches the file SQLite locks (its own locks are `fcntl` ones, and
+/// closing any other descriptor on the database would drop them). It is refused like the
+/// journal's own files if it is a symlink or not a regular file, and created `0600`.
+fn claim_writer(path: &Path) -> Result<std::fs::File, Error> {
+    let lp = lock_path(path);
+    let shown = || lp.display().to_string();
+    if let Ok(m) = std::fs::symlink_metadata(&lp)
+        && !m.file_type().is_file()
+    {
+        return Err(Error::NotAFile(shown()));
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let f = o.open(&lp).map_err(|e| Error::Db(format!("{}: {e}", shown())))?;
+    // `mode` applies on create only; a lock file left at 0644 is narrowed through the fd.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::Db(format!("{}: {e}", shown())))?;
+    }
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked(path.display().to_string())),
+        Err(std::fs::TryLockError::Error(e)) => Err(Error::Db(format!("{}: lock: {e}", shown()))),
+    }
+}
+
+fn h32(v: Vec<u8>) -> Result<[u8; 32], Error> {
+    v.try_into().map_err(|_| Error::Db("hash width".into()))
+}
+fn h16(v: Vec<u8>) -> Result<[u8; 16], Error> {
+    v.try_into().map_err(|_| Error::Db("txn width".into()))
+}
+
+/// Additive column migrations, each idempotent and each guarded by `PRAGMA table_info`, so
+/// re-opening is a no-op. They do not bump [`SCHEMA_VERSION`]: an older build opening a
+/// migrated journal ignores the extra column, so rolling the sidecar back stays possible.
+fn migrate(conn: &Connection) -> Result<(), Error> {
+    // S0.1: `bus_defer`'s optional until (unix seconds, bus-corrected). NULL is "no until",
+    // which counts as owed.
+    if !has_column(conn, "inbox", "defer_until")? {
+        conn.execute_batch("ALTER TABLE inbox ADD COLUMN defer_until INTEGER")
+            .map_err(db)?;
+    }
+    Ok(())
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Error> {
+    let mut st = conn.prepare(&format!("PRAGMA table_info({table})")).map_err(db)?;
+    let names = st.query_map([], |r| r.get::<_, String>(1)).map_err(db)?;
+    for n in names {
+        if n.map_err(db)? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// One inbox row's identity and envelope, for the S0.4 `newer` facts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelatedRow {
+    pub msg_id: [u8; 32],
+    pub sender: String,
+    pub txn: Option<[u8; 16]>,
+    pub envelope: Vec<u8>,
+}
+
+/// One of this identity's sends that nothing later in its txn has followed (S0.1 `awaiting:`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwaitRow {
+    pub txn: [u8; 16],
+    pub step: u64,
+    pub msg_id: [u8; 32],
+    pub envelope: Vec<u8>,
+    pub created: i64,
+}
+
+impl Journal {
+    /// Open the journal as its one writer: the sidecar that signs, picks up and acks. A second
+    /// writer while this one lives is refused with [`Error::Locked`] before SQLite opens the
+    /// file. See the module doc.
+    pub fn open(path: &Path) -> Result<Journal, Error> {
+        Self::open_as(path, false)
+    }
+
+    /// Open the journal to look at it beside a live writer: no lock, and every write (including
+    /// [`Journal::reserve`]) refuses with [`Error::Inspecting`], so nothing opened this way can sign. For `decode`, `verify` and `init`, which
+    /// read (or only create the schema) and must not be stopped by a running sidecar.
+    pub fn open_inspect(path: &Path) -> Result<Journal, Error> {
+        Self::open_as(path, true)
+    }
+
+    fn open_as(path: &Path, inspect: bool) -> Result<Journal, Error> {
+        let memory = path == Path::new(":memory:");
+        #[cfg(unix)]
+        if !memory {
+            guard_mode(path)?;
+        }
+        let writer = if memory || inspect {
+            None
+        } else {
+            Some(claim_writer(path)?)
+        };
+        let conn = Connection::open(path).map_err(db)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+            .map_err(db)?;
+        conn.execute_batch(SCHEMA).map_err(db)?;
+        migrate(&conn)?;
+        // the value may have been written as an integer or as text/blob digits
+        let version: Option<i64> = conn
+            .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
+                r.get::<_, rusqlite::types::Value>(0)
+            })
+            .optional()
+            .map_err(db)?
+            .map(|v| match v {
+                rusqlite::types::Value::Integer(i) => Ok(i),
+                rusqlite::types::Value::Text(t) => t.parse::<i64>().map_err(|_| Error::Db("schema_version".into())),
+                rusqlite::types::Value::Blob(b) => String::from_utf8_lossy(&b)
+                    .parse::<i64>()
+                    .map_err(|_| Error::Db("schema_version".into())),
+                _ => Err(Error::Db("schema_version".into())),
+            })
+            .transpose()?;
+        match version {
+            None => {
+                conn.execute(
+                    "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)",
+                    params![SCHEMA_VERSION],
+                )
+                .map_err(db)?;
+            }
+            Some(v) if v > SCHEMA_VERSION => return Err(Error::SchemaVersion(v)),
+            // The day a version gets a real migration step, that step must require the writer
+            // lock (refuse when `inspect`): otherwise a newer `decode` would migrate the schema
+            // under an older running sidecar.
+            Some(_) => {}
+        }
+        Ok(Journal {
+            conn,
+            fresh: HashSet::new(),
+            _writer: writer,
+            inspect,
+        })
+    }
+
+    /// In-memory journal for tests of the state machine.
+    pub fn in_memory() -> Result<Journal, Error> {
+        Self::open(Path::new(":memory:"))
+    }
+
+    /// Every `&mut self` method starts here: an inspector journal refuses all writes, not just
+    /// [`Journal::reserve`], so a future inspect caller cannot become a second writer beside a
+    /// live sidecar (Q4-13 review). No `&self` method writes.
+    fn writable(&self) -> Result<(), Error> {
+        if self.inspect { Err(Error::Inspecting) } else { Ok(()) }
+    }
+
+    pub fn journal_mode(&self) -> Result<String, Error> {
+        self.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(db)
+    }
+
+    // ---- meta ------------------------------------------------------------------------
+
+    pub fn meta(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get::<_, rusqlite::types::Value>(0)
+            })
+            .optional()
+            .map_err(db)
+            .map(|o| {
+                o.map(|v| match v {
+                    rusqlite::types::Value::Blob(b) => b,
+                    rusqlite::types::Value::Text(t) => t.into_bytes(),
+                    rusqlite::types::Value::Integer(i) => i.to_string().into_bytes(),
+                    rusqlite::types::Value::Real(f) => f.to_string().into_bytes(),
+                    rusqlite::types::Value::Null => vec![],
+                })
+            })
+    }
+
+    pub fn set_meta(&mut self, key: &str, value: &[u8]) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    pub fn delete_meta(&mut self, key: &str) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", params![key])
+            .map_err(db)?;
+        Ok(())
+    }
+
+    // ---- transactions and the outbox (§8.4, §8.7) --------------------------------------
+
+    pub fn txn(&self, txn: &[u8; 16]) -> Result<Option<TxnRow>, Error> {
+        self.conn
+            .query_row(
+                "SELECT last_step, last_step_hash, my_last_seq, my_hwm, parties, abandoned FROM txn WHERE txn = ?1",
+                params![txn.as_slice()],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<Vec<u8>>>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db)?
+            .map(|(ls, lsh, seq, hwm, parties, ab)| {
+                Ok(TxnRow {
+                    txn: *txn,
+                    last_step: ls as u64,
+                    last_step_hash: lsh.map(h32).transpose()?,
+                    my_last_seq: seq as u64,
+                    my_hwm: hwm as u64,
+                    parties: parties
+                        .split(',')
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    abandoned: ab != 0,
+                })
+            })
+            .transpose()
+    }
+
+    /// Open (or touch) a transaction row with its parties.
+    pub fn open_txn(&mut self, txn: &[u8; 16], parties: &[&str], kind: Option<&str>, now: i64) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "INSERT INTO txn(txn, parties, kind, opened) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(txn) DO NOTHING",
+                params![txn.as_slice(), parties.join(","), kind, now],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Add one party to a transaction row (a hand-off brings one in). Idempotent.
+    pub fn add_party(&mut self, txn: &[u8; 16], who: &str) -> Result<(), Error> {
+        self.writable()?;
+        let Some(row) = self.txn(txn)? else {
+            return Ok(());
+        };
+        if row.parties.iter().any(|p| p == who) {
+            return Ok(());
+        }
+        let mut parties = row.parties;
+        parties.push(who.to_string());
+        self.conn
+            .execute(
+                "UPDATE txn SET parties = ?2 WHERE txn = ?1",
+                params![txn.as_slice(), parties.join(",")],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Learn the chain head from an accepted step or a verified pickup: never lowers `my_hwm`
+    /// or `my_last_seq` (§8.7 rule 2); `last_step` only moves forward.
+    pub fn observe_head(
+        &mut self,
+        txn: &[u8; 16],
+        last_step: u64,
+        last_step_hash: &[u8; 32],
+        now: i64,
+    ) -> Result<(), Error> {
+        self.open_txn(txn, &[], None, now)?;
+        self.conn
+            .execute(
+                "UPDATE txn SET last_step = ?2, last_step_hash = ?3 WHERE txn = ?1 AND last_step < ?2",
+                params![txn.as_slice(), last_step as i64, last_step_hash.as_slice()],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Whether a step of ours at or above `step` of `txn` is signed and still queued
+    /// (`pending` in the outbox): a send for `step` now is early, not a re-signature.
+    pub fn step_queued(&self, txn: &[u8; 16], step: u64) -> Result<bool, Error> {
+        Self::queued_from(&self.conn, txn, step)
+    }
+
+    fn queued_from(conn: &Connection, txn: &[u8; 16], step: u64) -> Result<bool, Error> {
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE txn = ?1 AND step >= ?2 AND state = 'pending'",
+                params![txn.as_slice(), step as i64],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        Ok(n > 0)
+    }
+
+    /// §8.7 rule 1, first half: reserve `(txn, step)` and raise the high-water mark, committed
+    /// before any signature exists. Refused for `step <= my_hwm` and for an abandoned txn:
+    /// `StepQueued` when a step of ours at or above it is signed and still queued, otherwise
+    /// `ResignRefused`; and with [`Error::Inspecting`] on a journal opened by
+    /// [`Journal::open_inspect`].
+    pub fn reserve(&mut self, txn: &[u8; 16], step: u64, now: i64) -> Result<(), Error> {
+        self.writable()?;
+        let tx = self.conn.unchecked_transaction().map_err(db)?;
+        tx.execute(
+            "INSERT INTO txn(txn, opened) VALUES (?1, ?2) ON CONFLICT(txn) DO NOTHING",
+            params![txn.as_slice(), now],
+        )
+        .map_err(db)?;
+        let (hwm, abandoned): (i64, i64) = tx
+            .query_row(
+                "SELECT my_hwm, abandoned FROM txn WHERE txn = ?1",
+                params![txn.as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db)?;
+        if abandoned == 0 && step as i64 <= hwm && Self::queued_from(&tx, txn, step)? {
+            return Err(Error::StepQueued { txn: *txn, step });
+        }
+        if abandoned != 0 || step as i64 <= hwm {
+            return Err(Error::ResignRefused { txn: *txn, step });
+        }
+        tx.execute(
+            "UPDATE txn SET my_hwm = ?2 WHERE txn = ?1",
+            params![txn.as_slice(), step as i64],
+        )
+        .map_err(db)?;
+        tx.execute(
+            "INSERT INTO outbox(txn, step, state, created, updated) VALUES (?1, ?2, 'reserved', ?3, ?3)",
+            params![txn.as_slice(), step as i64, now],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)?;
+        self.fresh.insert((*txn, step));
+        Ok(())
+    }
+
+    /// §8.7 rule 1, second half: the exact envelope bytes (and body) for a step this process
+    /// reserved, committed before the request leaves. A reservation from before a restart is
+    /// burned: `ResignRefused`.
+    pub fn persist_outbox(&mut self, txn: &[u8; 16], step: u64, out: &Outbound<'_>, now: i64) -> Result<(), Error> {
+        self.writable()?;
+        let (msg_id, seq, envelope, body) = (&out.msg_id, out.seq, out.envelope, out.body);
+        let state: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT state FROM outbox WHERE txn = ?1 AND step = ?2",
+                params![txn.as_slice(), step as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db)?;
+        match state.as_deref() {
+            None => return Err(Error::NotReserved { txn: *txn, step }),
+            Some("reserved") if self.fresh.contains(&(*txn, step)) => {}
+            Some(_) => return Err(Error::ResignRefused { txn: *txn, step }),
+        }
+        let tx = self.conn.unchecked_transaction().map_err(db)?;
+        tx.execute(
+            "UPDATE outbox SET msg_id = ?3, seq = ?4, envelope = ?5, body = ?6, state = 'pending', updated = ?7 WHERE txn = ?1 AND step = ?2",
+            params![txn.as_slice(), step as i64, msg_id.as_slice(), seq as i64, envelope, body, now],
+        )
+        .map_err(db)?;
+        tx.execute(
+            "UPDATE txn SET my_last_seq = MAX(my_last_seq, ?2) WHERE txn = ?1",
+            params![txn.as_slice(), seq as i64],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)?;
+        self.fresh.remove(&(*txn, step));
+        Ok(())
+    }
+
+    /// §8.4 "Refresh after `stale_ts`" (design D23 P2, D24): replace a `pending` row's bytes
+    /// with a re-signed envelope for the same step. The one exception to rule 1 is enforced
+    /// here, on the bytes themselves: the new header must differ from the persisted one in
+    /// nothing but `nonce` and `ts`, and carry the same `(txn, step, seq)`. Anything else is a
+    /// re-signature of a different statement and is refused (`ResignRefused`), as is a row
+    /// that is not `pending`.
+    pub fn refresh_outbox(&mut self, txn: &[u8; 16], step: u64, out: &Outbound<'_>, now: i64) -> Result<(), Error> {
+        self.writable()?;
+        let refused = || Error::ResignRefused { txn: *txn, step };
+        let row: Option<(String, Option<Vec<u8>>, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT state, envelope, seq FROM outbox WHERE txn = ?1 AND step = ?2",
+                params![txn.as_slice(), step as i64],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db)?;
+        let (state, old_envelope, seq) = row.ok_or(Error::NotReserved { txn: *txn, step })?;
+        if state != "pending" {
+            return Err(refused());
+        }
+        let (old_bytes, seq) = (old_envelope.ok_or_else(refused)?, seq.ok_or_else(refused)?);
+        let old = parse_envelope(&old_bytes).map_err(|_| refused())?.header;
+        let new = parse_envelope(out.envelope).map_err(|_| refused())?.header;
+        if old.differs_except_nonce_ts(&new) {
+            return Err(refused());
+        }
+        if new.txn != *txn || new.step != step || new.seq != seq as u64 || out.seq != seq as u64 {
+            return Err(refused());
+        }
+        self.conn
+            .execute(
+                "UPDATE outbox SET msg_id = ?3, envelope = ?4, body = ?5, updated = ?6 WHERE txn = ?1 AND step = ?2 AND state = 'pending'",
+                params![
+                    txn.as_slice(),
+                    step as i64,
+                    out.msg_id.as_slice(),
+                    out.envelope,
+                    out.body,
+                    now
+                ],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// The bus accepted the send: receipt and ledger index, state `acked_by_bus`.
+    pub fn mark_acked_by_bus(&mut self, msg_id: &[u8; 32], receipt: &[u8], index: u64, now: i64) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "UPDATE outbox SET state = 'acked_by_bus', receipt = ?2, idx = ?3, updated = ?4 WHERE msg_id = ?1 AND state = 'pending'",
+                params![msg_id.as_slice(), receipt, index as i64, now],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// A typed, final error from the bus for this envelope (never retried as-is).
+    ///
+    /// The row's sequence number is **not** handed back here. A refusal is the bus's word, and
+    /// the bus's word alone never lowers this signer's counter (§8.7 rule 2): see
+    /// [`Journal::seq_give_back`].
+    pub fn mark_failed(&mut self, msg_id: &[u8; 32], code: &str, now: i64) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "UPDATE outbox SET state = 'failed', error = ?2, updated = ?3 WHERE msg_id = ?1",
+                params![msg_id.as_slice(), code, now],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// The step whose sequence number is in doubt, if any: a row the bus refused `step_taken`,
+    /// whose number the counter still stands on, and for which nothing has yet shown whose
+    /// statement holds the step. `(step, seq)`.
+    ///
+    /// `step_taken` has two meanings (§8.4): another sender won the step, or this signer's own
+    /// statement is already stored there. In the first the number was never used; in the second
+    /// it was. Until one of them is shown, no new step is signed in the transaction.
+    pub fn seq_in_doubt(&self, txn: &[u8; 16]) -> Result<Option<(u64, u64)>, Error> {
+        self.conn
+            .query_row(
+                "SELECT o.step, o.seq FROM outbox o JOIN txn t ON t.txn = o.txn
+                 WHERE o.txn = ?1 AND o.state = 'failed' AND o.error = 'step_taken'
+                   AND o.seq IS NOT NULL AND o.seq > 0 AND o.seq = t.my_last_seq
+                 ORDER BY o.step DESC LIMIT 1",
+                params![txn.as_slice()],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(db)
+            .map(|o| o.map(|(step, seq)| (step as u64, seq as u64)))
+    }
+
+    /// Give the doubted number back, **only** on proof: the journal holds a verified envelope
+    /// for that `(txn, step)` signed by a sender other than `me`. An inbox row exists only
+    /// after its signature was checked against the registry view, and the bus cannot make one.
+    /// The row becomes `step_lost` and the counter steps back by one, once: a second call
+    /// finds no row in doubt. Returns whether a number came back.
+    pub fn seq_give_back(&mut self, txn: &[u8; 16], me: &str) -> Result<bool, Error> {
+        self.writable()?;
+        let Some((step, seq)) = self.seq_in_doubt(txn)? else {
+            return Ok(false);
+        };
+        let tx = self.conn.unchecked_transaction().map_err(db)?;
+        let shown: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM inbox WHERE txn = ?1 AND step = ?2 AND sender <> ?3",
+                params![txn.as_slice(), step as i64, me],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        if shown == 0 {
+            return Ok(false);
+        }
+        let marked = tx
+            .execute(
+                "UPDATE outbox SET error = 'step_lost' WHERE txn = ?1 AND step = ?2 AND state = 'failed' AND error = 'step_taken'",
+                params![txn.as_slice(), step as i64],
+            )
+            .map_err(db)?;
+        if marked == 1 {
+            tx.execute(
+                "UPDATE txn SET my_last_seq = my_last_seq - 1 WHERE txn = ?1 AND my_last_seq = ?2",
+                params![txn.as_slice(), seq as i64],
+            )
+            .map_err(db)?;
+        }
+        tx.commit().map_err(db)?;
+        Ok(marked == 1)
+    }
+
+    /// The bus itself counts the doubted number among this signer's stored envelopes: the
+    /// refused bytes were a second signing of a statement already in the chain. The number
+    /// stays used and the row is `step_stored`. Believing the bus here can only cost a gap,
+    /// never a second envelope with one number.
+    pub fn seq_keep(&mut self, txn: &[u8; 16], step: u64) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "UPDATE outbox SET error = 'step_stored' WHERE txn = ?1 AND step = ?2 AND state = 'failed' AND error = 'step_taken'",
+                params![txn.as_slice(), step as i64],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Every `pending` row, oldest first: what a restart resends byte-identically (§8.4).
+    pub fn pending_outbox(&self) -> Result<Vec<OutboxRow>, Error> {
+        self.outbox_where("state = 'pending'")
+    }
+
+    /// Reservations without bytes that did not come from this process: burned steps whose
+    /// transactions the state machine abandons (§8.7 rules 1 and 3).
+    pub fn burned(&self) -> Result<Vec<([u8; 16], u64)>, Error> {
+        Ok(self
+            .outbox_where("state = 'reserved'")?
+            .into_iter()
+            .filter(|r| !self.fresh.contains(&(r.txn, r.step)))
+            .map(|r| (r.txn, r.step))
+            .collect())
+    }
+
+    /// A burned step, made terminal: its transaction is abandoned and its row moves from
+    /// `reserved` to `failed` (error `burned`) in one committed transaction, so it is never again
+    /// counted as owed (`queued_out`, `all_acked`) nor reported by [`Journal::burned`]. A row that
+    /// already holds bytes is not `reserved`: it is left alone and the transaction is **not**
+    /// abandoned, since its pending step is still due for flush (the ambiguous-commit edge of
+    /// `persist_outbox`). Returns whether the step was burned.
+    pub fn burn(&mut self, txn: &[u8; 16], step: u64, now: i64) -> Result<bool, Error> {
+        self.open_txn(txn, &[], None, now)?;
+        let tx = self.conn.unchecked_transaction().map_err(db)?;
+        let burned = tx
+            .execute(
+                "UPDATE outbox SET state = 'failed', error = 'burned', updated = ?3 WHERE txn = ?1 AND step = ?2 AND state = 'reserved'",
+                params![txn.as_slice(), step as i64, now],
+            )
+            .map_err(db)?
+            == 1;
+        if burned {
+            tx.execute("UPDATE txn SET abandoned = 1 WHERE txn = ?1", params![txn.as_slice()])
+                .map_err(db)?;
+        }
+        tx.commit().map_err(db)?;
+        self.fresh.remove(&(*txn, step));
+        Ok(burned)
+    }
+
+    /// Mark a transaction abandoned: no step of it is ever signed again by this signer.
+    pub fn abandon_txn(&mut self, txn: &[u8; 16], now: i64) -> Result<(), Error> {
+        self.writable()?;
+        self.open_txn(txn, &[], None, now)?;
+        self.conn
+            .execute("UPDATE txn SET abandoned = 1 WHERE txn = ?1", params![txn.as_slice()])
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Is every outbox row acknowledged by the bus (§8.7 rule 4, first condition)?
+    pub fn all_acked(&self) -> Result<bool, Error> {
+        let n: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE state IN ('reserved', 'pending')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        Ok(n == 0)
+    }
+
+    fn outbox_where(&self, cond: &str) -> Result<Vec<OutboxRow>, Error> {
+        let sql = format!(
+            "SELECT txn, step, msg_id, seq, envelope, body, state, receipt, idx FROM outbox WHERE {cond} ORDER BY created, step"
+        );
+        let mut st = self.conn.prepare(&sql).map_err(db)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<Vec<u8>>>(4)?,
+                    r.get::<_, Option<Vec<u8>>>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, Option<Vec<u8>>>(7)?,
+                    r.get::<_, Option<i64>>(8)?,
+                ))
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (txn, step, msg_id, seq, envelope, body, state, receipt, idx) = r.map_err(db)?;
+            out.push(OutboxRow {
+                txn: h16(txn)?,
+                step: step as u64,
+                msg_id: msg_id.map(h32).transpose()?,
+                seq: seq.map(|s| s as u64),
+                envelope,
+                body,
+                state,
+                receipt,
+                index: idx.map(|i| i as u64),
+            });
+        }
+        Ok(out)
+    }
+
+    // ---- registry view (§9.6) -------------------------------------------------------------
+
+    /// Store a subject's verified chain blob (the view's own encoding) and its last hash.
+    pub fn put_registry(
+        &mut self,
+        subject: &str,
+        chain: &[u8],
+        last_hash: &[u8; 32],
+        now: i64,
+        provisional_from: Option<i64>,
+    ) -> Result<(), Error> {
+        self.conn
+            .execute(
+                "INSERT INTO registry(subject, chain, last_hash, last_checked, provisional_from) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(subject) DO UPDATE SET chain = excluded.chain, last_hash = excluded.last_hash, last_checked = excluded.last_checked, provisional_from = excluded.provisional_from",
+                params![subject, chain, last_hash.as_slice(), now, provisional_from],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// `(chain blob, last hash, provisional_from)` for a subject.
+    pub fn registry(&self, subject: &str) -> Result<Option<RegistryRow>, Error> {
+        self.conn
+            .query_row(
+                "SELECT chain, last_hash, provisional_from FROM registry WHERE subject = ?1",
+                params![subject],
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db)?
+            .map(|(c, h, p)| Ok((c, h32(h)?, p)))
+            .transpose()
+    }
+
+    /// When `subject`'s chain was last confirmed against the registry (D29's staleness clock).
+    pub fn registry_checked(&self, subject: &str) -> Result<Option<i64>, Error> {
+        self.conn
+            .query_row(
+                "SELECT last_checked FROM registry WHERE subject = ?1",
+                params![subject],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    /// The newest confirmation of any subject: when this view last heard from the registry at
+    /// all. `None` with a non-empty registry cannot happen — `last_checked` is NOT NULL.
+    pub fn registry_last_checked(&self) -> Result<Option<i64>, Error> {
+        self.conn
+            .query_row("SELECT MAX(last_checked) FROM registry", [], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .map_err(db)
+    }
+
+    // ---- presence (A4.6, D29) ------------------------------------------------------------
+
+    /// Record a check-in locally, **whatever the bus made of it** (D29). The bus answers
+    /// `not_implemented` until the M5 evaluator exists; the local row is the presence history
+    /// that survives that, and the one the agent's own `summary` can read back. Rows older
+    /// than a day are dropped on the way past (client-api §6: `checkins` keeps the last 24 h);
+    /// this is a working record, not an audit log.
+    pub fn record_checkin(&mut self, now: i64, status: &str, task_class: &str) -> Result<(), Error> {
+        self.writable()?;
+        let tx = self.conn.transaction().map_err(db)?;
+        tx.execute(
+            "INSERT INTO checkins(ts, status, task_class) VALUES (?1, ?2, ?3)",
+            params![now, status, task_class],
+        )
+        .map_err(db)?;
+        tx.execute(
+            "DELETE FROM checkins WHERE ts < ?1",
+            params![now - crate::health::CHECKIN_RETENTION_S],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)
+    }
+
+    /// The last check-in this host recorded: `(ts, status, task_class)`.
+    pub fn last_checkin(&self) -> Result<Option<(i64, String, String)>, Error> {
+        self.conn
+            .query_row(
+                "SELECT ts, status, task_class FROM checkins ORDER BY ts DESC LIMIT 1",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    pub fn registry_subjects(&self) -> Result<Vec<String>, Error> {
+        let mut st = self
+            .conn
+            .prepare("SELECT subject FROM registry ORDER BY subject")
+            .map_err(db)?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+        rows.map(|r| r.map_err(db)).collect()
+    }
+
+    // ---- inbox (§8.5) --------------------------------------------------------------------
+
+    /// Record a picked-up item before it is returned to the agent. The same `msg_id` on any
+    /// channel is a duplicate: it is recorded (so its own ack can be sent) but never shown.
+    pub fn record_inbox(&mut self, item: &InboxItem<'_>, now: i64) -> Result<Seen, Error> {
+        self.writable()?;
+        let tx = self.conn.unchecked_transaction().map_err(db)?;
+        let already: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM inbox WHERE msg_id = ?1",
+                params![item.msg_id.as_slice()],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        let seen = if already > 0 { Seen::Duplicate } else { Seen::New };
+        // a duplicate copy is marked done at once: the agent processed (or will process) the first
+        let state = if seen == Seen::New { "new" } else { "done" };
+        let ack_state = if seen == Seen::New { "none" } else { "pending" };
+        tx.execute(
+            "INSERT INTO inbox(channel, msg_id, txn, step, sender, kind, delivery, lease_until, state, envelope, body_plain, received, done_at, ack_state, idx, proof)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT(channel, msg_id) DO UPDATE SET delivery = excluded.delivery, lease_until = excluded.lease_until",
+            params![
+                item.channel,
+                item.msg_id.as_slice(),
+                item.txn.as_ref().map(|t| t.as_slice()),
+                item.step.map(|s| s as i64),
+                item.sender,
+                item.kind,
+                item.delivery as i64,
+                item.lease_until,
+                state,
+                item.envelope,
+                item.body_plain,
+                now,
+                if seen == Seen::Duplicate { Some(now) } else { None },
+                ack_state,
+                item.index.map(|i| i as i64),
+                item.proof,
+            ],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(seen)
+    }
+
+    /// `done`: committed before the ack is attempted; survives a crash before the ack lands.
+    pub fn mark_done(&mut self, msg_id: &[u8; 32], now: i64) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "UPDATE inbox SET state = 'done', done_at = ?2, ack_state = 'pending' WHERE msg_id = ?1 AND state != 'done'",
+                params![msg_id.as_slice(), now],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// A `new` item whose body has now been handed to the agent: `new` -> `read` (client-api §2).
+    ///
+    /// Only `new` moves, so `read` means "some session has seen this body" and stays true; it is
+    /// what lets a fresh session tell an item nobody has looked at from one its predecessor read
+    /// and left unanswered (A4.3).
+    pub fn mark_read(&mut self, msg_id: &[u8; 32]) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "UPDATE inbox SET state = 'read' WHERE msg_id = ?1 AND state = 'new'",
+                params![msg_id.as_slice()],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// A held item the agent has started answering: `new`/`read` -> `in_flight` (client-api §2).
+    ///
+    /// Only those two states move. A `done`, `deferred` or `dead` row is left alone, so a late
+    /// or replayed `reply` can never resurrect work the agent has already closed out.
+    pub fn mark_in_flight(&mut self, msg_id: &[u8; 32]) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "UPDATE inbox SET state = 'in_flight' WHERE msg_id = ?1 AND state IN ('new','read')",
+                params![msg_id.as_slice()],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// A held item handed back for a later delivery: `new`/`read`/`in_flight`/`deferred` ->
+    /// `deferred` (client-api §3 `defer`), with an optional until (S0.1). A later defer
+    /// replaces the until, so deferring again without one makes the item owed again. Returns
+    /// whether the row is now `deferred`.
+    ///
+    /// A `done` item stays done, so a late `defer` cannot turn closed work back into an open
+    /// item, and a `dead` row is left as it is. An already `deferred` row is accepted again: the
+    /// decision is recorded before the nack is sent, so when that nack fails the caller's retry
+    /// has to be able to send it once more.
+    pub fn mark_deferred(&mut self, channel: &str, msg_id: &[u8; 32], until: Option<i64>) -> Result<bool, Error> {
+        self.writable()?;
+        let n = self
+            .conn
+            .execute(
+                "UPDATE inbox SET state = 'deferred', defer_until = ?3 WHERE channel = ?1 AND msg_id = ?2 \
+                 AND state IN ('new','read','in_flight','deferred')",
+                params![channel, msg_id.as_slice(), until],
+            )
+            .map_err(db)?;
+        Ok(n > 0)
+    }
+
+    /// When this `msg_id` was first journaled: its first pickup (S0.4 `first_collected`).
+    pub fn first_received(&self, msg_id: &[u8; 32]) -> Result<Option<i64>, Error> {
+        self.conn
+            .query_row(
+                "SELECT MIN(received) FROM inbox WHERE msg_id = ?1",
+                params![msg_id.as_slice()],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .map_err(db)
+    }
+
+    /// Inbox rows journaled since `since` from any of `senders` or in any of `txns`, in any
+    /// state, one per `msg_id`: what the S0.4 `newer` facts are counted from.
+    pub fn related(&self, senders: &[&str], txns: &[[u8; 16]], since: i64) -> Result<Vec<RelatedRow>, Error> {
+        if senders.is_empty() && txns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conds = Vec::new();
+        let mut args: Vec<rusqlite::types::Value> = vec![since.into()];
+        if !senders.is_empty() {
+            conds.push(format!("sender IN ({})", vec!["?"; senders.len()].join(",")));
+            args.extend(senders.iter().map(|s| rusqlite::types::Value::from(s.to_string())));
+        }
+        if !txns.is_empty() {
+            conds.push(format!("txn IN ({})", vec!["?"; txns.len()].join(",")));
+            args.extend(txns.iter().map(|t| rusqlite::types::Value::from(t.to_vec())));
+        }
+        let sql = format!(
+            "SELECT msg_id, sender, txn, envelope FROM inbox WHERE received >= ? AND ({}) \
+             GROUP BY msg_id",
+            conds.join(" OR ")
+        );
+        let mut st = self.conn.prepare(&sql).map_err(db)?;
+        let rows = st
+            .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                ))
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (msg_id, sender, txn, envelope) = r.map_err(db)?;
+            out.push(RelatedRow {
+                msg_id: h32(msg_id)?,
+                sender,
+                txn: txn.map(h16).transpose()?,
+                envelope,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Sends created in `[since, before]` that the bus has (or may yet) accept, with no later
+    /// step in their txn from either side, newest first, at most `limit` (S0.1 `awaiting:`).
+    /// The caller keeps the requests; kind is in the envelope header.
+    pub fn unanswered_sends(&self, since: i64, before: i64, limit: usize) -> Result<Vec<AwaitRow>, Error> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT o.txn, o.step, o.msg_id, o.envelope, o.created FROM outbox o
+                 WHERE o.state IN ('pending','acked_by_bus') AND o.msg_id IS NOT NULL
+                   AND o.envelope IS NOT NULL AND o.created >= ?1 AND o.created <= ?2
+                   AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.txn = o.txn AND i.step > o.step)
+                   AND NOT EXISTS (SELECT 1 FROM outbox p WHERE p.txn = o.txn AND p.step > o.step)
+                   AND NOT EXISTS (SELECT 1 FROM txn t WHERE t.txn = o.txn
+                                   AND (t.last_step > o.step OR t.abandoned != 0))
+                 ORDER BY o.created DESC LIMIT ?3",
+            )
+            .map_err(db)?;
+        let rows = st
+            .query_map(params![since, before, limit as i64], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (txn, step, msg_id, envelope, created) = r.map_err(db)?;
+            out.push(AwaitRow {
+                txn: h16(txn)?,
+                step: step as u64,
+                msg_id: h32(msg_id)?,
+                envelope,
+                created,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Every done item whose ack has not reached the bus, per channel and delivery.
+    pub fn pending_acks(&self) -> Result<Vec<PendingAck>, Error> {
+        let mut st = self
+            .conn
+            .prepare("SELECT channel, msg_id, delivery FROM inbox WHERE ack_state = 'pending' ORDER BY done_at")
+            .map_err(db)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?))
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (channel, msg_id, delivery) = r.map_err(db)?;
+            out.push(PendingAck {
+                channel,
+                msg_id: h32(msg_id)?,
+                delivery: delivery as u64,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The bus answered the ack: `ok` or `unknown_msg` end the retries, anything else keeps it pending.
+    pub fn mark_ack(&mut self, channel: &str, msg_id: &[u8; 32], outcome: &str) -> Result<(), Error> {
+        self.writable()?;
+        let state = match outcome {
+            "ok" => "ok",
+            "unknown_msg" => "unknown_msg",
+            _ => "pending",
+        };
+        self.conn
+            .execute(
+                "UPDATE inbox SET ack_state = ?3 WHERE channel = ?1 AND msg_id = ?2",
+                params![channel, msg_id.as_slice(), state],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    pub fn inbox_state(&self, channel: &str, msg_id: &[u8; 32]) -> Result<Option<(String, String)>, Error> {
+        self.conn
+            .query_row(
+                "SELECT state, ack_state FROM inbox WHERE channel = ?1 AND msg_id = ?2",
+                params![channel, msg_id.as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    /// Where a held message sits in its transaction: what `reply` needs to build the next step
+    /// (the sender becomes the recipient, the transaction and `reply_to` are the original's).
+    pub fn inbox_ref(&self, msg_id: &[u8; 32]) -> Result<Option<InboxRef>, Error> {
+        self.conn
+            .query_row(
+                "SELECT channel, txn, step, sender, kind, delivery FROM inbox WHERE msg_id = ?1 ORDER BY received LIMIT 1",
+                params![msg_id.as_slice()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<Vec<u8>>>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db)?
+            .map(|(channel, txn, step, sender, kind, delivery)| {
+                Ok(InboxRef {
+                    channel,
+                    msg_id: *msg_id,
+                    txn: txn.map(h16).transpose()?,
+                    step: step.map(|s| s as u64),
+                    sender,
+                    kind,
+                    delivery: delivery as u64,
+                })
+            })
+            .transpose()
+    }
+
+    /// The envelope of a step already held from one sender, if any.
+    ///
+    ///
+    /// This is what tells a refresh (§8.4: the same statement, new `nonce` and `ts`) apart from a
+    /// fork (§8.6: two different statements for one step) when a second envelope arrives for a
+    /// `(txn, step)` the journal already holds — D23 P3. The comparison is on the bytes, as
+    /// `refresh_outbox` does for the sending half: the two halves of that rule are the same rule.
+    pub fn held_step(&self, txn: &[u8; 16], step: u64, sender: &str) -> Result<Option<HeldStep>, Error> {
+        self.conn
+            .query_row(
+                "SELECT msg_id, envelope FROM inbox WHERE txn = ?1 AND step = ?2 AND sender = ?3 ORDER BY received LIMIT 1",
+                params![txn.as_slice(), step as i64, sender],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()
+            .map_err(db)?
+            .map(|(id, envelope)| Ok((h32(id)?, envelope)))
+            .transpose()
+    }
+
+    /// Open inbox rows in full, oldest first — what `summary` and `inbox` are built from.
+    ///
+    /// `states` is the state filter (`&[]` means every state). The envelope comes back with the
+    /// row because the deadline and the content type live in its header, not in a column.
+    /// Held rows, oldest first. `limit` caps the number returned **in SQL** — a cap applied
+    /// after the fact is not a cap on what the database had to build (D30, R4 finding 3).
+    ///
+    /// The state list is **bound**, not interpolated: it is a `&'static` vocabulary today
+    /// (`filter_of` maps the caller's strings onto it), so interpolating it was safe, but a
+    /// query whose safety rests on where its inputs came from is one refactor from not being
+    /// safe (R4 finding 13). The `LIMIT` is interpolated and that is injection-free by type:
+    /// a `usize` cannot carry SQL.
+    pub fn inbox_rows(&self, states: &[&str], limit: Option<usize>) -> Result<Vec<InboxRow>, Error> {
+        let mut sql = String::from(
+            "SELECT channel, msg_id, txn, step, sender, kind, delivery, state, received, \
+             lease_until, envelope, body_plain, defer_until FROM inbox",
+        );
+        if !states.is_empty() {
+            let marks = vec!["?"; states.len()].join(",");
+            sql.push_str(&format!(" WHERE state IN ({marks})"));
+        }
+        sql.push_str(" ORDER BY received");
+        if let Some(n) = limit {
+            sql.push_str(&format!(" LIMIT {n}"));
+        }
+        let mut st = self.conn.prepare(&sql).map_err(db)?;
+        let rows = st
+            .query_map(rusqlite::params_from_iter(states.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, Vec<u8>>(10)?,
+                    r.get::<_, Option<Vec<u8>>>(11)?,
+                    r.get::<_, Option<i64>>(12)?,
+                ))
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (
+                channel,
+                msg_id,
+                txn,
+                step,
+                sender,
+                kind,
+                delivery,
+                state,
+                received,
+                lease_until,
+                envelope,
+                body_plain,
+                defer_until,
+            ) = r.map_err(db)?;
+            out.push(InboxRow {
+                channel,
+                msg_id: h32(msg_id)?,
+                txn: txn.map(h16).transpose()?,
+                step: step.map(|s| s as u64),
+                sender,
+                kind,
+                delivery: delivery as u64,
+                state,
+                received,
+                lease_until,
+                envelope,
+                body_plain,
+                defer_until,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Transactions that are neither abandoned nor complete, for the hand-off question.
+    pub fn open_txns(&self) -> Result<Vec<TxnRow>, Error> {
+        let mut st = self
+            .conn
+            .prepare("SELECT txn FROM txn WHERE abandoned = 0 ORDER BY opened")
+            .map_err(db)?;
+        let ids = st
+            .query_map([], |r| r.get::<_, Vec<u8>>(0))
+            .map_err(db)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for id in ids {
+            let txn = h16(id)?;
+            if let Some(row) = self.txn(&txn)? {
+                out.push(row);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Sends persisted but not yet accepted by the bus (`reserved` or `pending`): client-api §7's
+    /// degraded queue, which `summary` reports as `queued_out`.
+    pub fn queued_out(&self) -> Result<u32, Error> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE state IN ('reserved','pending')",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(db)
+            .map(|n| n as u32)
+    }
+
+    /// Items the agent has not finished, oldest first: `(channel, msg_id, state)`.
+    pub fn open_items(&self) -> Result<Vec<(String, [u8; 32], String)>, Error> {
+        let mut st = self
+            .conn
+            .prepare("SELECT channel, msg_id, state FROM inbox WHERE state IN ('new','read','in_flight','deferred') ORDER BY received")
+            .map_err(db)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, String>(2)?))
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (c, m, s) = r.map_err(db)?;
+            out.push((c, h32(m)?, s));
+        }
+        Ok(out)
+    }
+}

@@ -1,0 +1,34 @@
+[package]
+name = "plasma-core-core"
+description = "plasma-core bus functions as Spin (Wasm) components: registry, send/pickup/ack/reply, topics, ledger, read API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]   # cdylib: the Spin component (--target wasm32-wasip2); rlib: the bus as a library for native tests and tools (plasma-core-checkpoint)
+
+[dependencies]
+plasma-core-crypto = { path = "../../crypto/plasma-core-crypto", default-features = false, features = ["kem-libcrux"] } # the bus never seals or opens
+plasma-core-store = { path = "../../store/plasma-core-store" }
+plasma-core-proto = { path = "../../proto/plasma-core-proto" }
+ed25519-dalek.workspace = true   # the ledger key
+spin-sdk.workspace = true
+ciborium.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+hex.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true   # the space handler's arguments and answers (A-120)
+http = "1"
+bytes = "1"
+http-body-util = "0.1"   # the bounded read of an adaptor's answer (already in the tree through spin-sdk)
+
+[features]
+# shared test fixtures (identities, admin set, in-process bus) for clients' tests; never a deployment feature
+testkit = []
+
+[dev-dependencies]
+serde_json.workspace = true # the call vectors

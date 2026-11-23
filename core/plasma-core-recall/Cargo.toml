@@ -1,0 +1,10 @@
+[package]
+name = "plasma-core-recall"
+description = "Recall over shared spaces (A-120): the term function, the text score, rank fusion and the live-against-shadow comparison. Pure functions, no I/O, no dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

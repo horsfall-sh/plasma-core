@@ -1,0 +1,16 @@
+/target
+**/*.sqlite
+**/*.sqlite-*
+/.plasma-core/
+/deploy/single-box/dev/
+/deploy/single-box/.spin/
+
+# built by console/build.sh; a committed binary nobody rebuilds is one nobody checks
+console/web/verify.wasm
+# built by console/build-ui.sh (trunk); same rule -- the artifact is rebuilt, not reviewed in git
+console/web-ui/
+# the UI is its own cargo workspace (D55), so /target above does not cover its build dir
+console/plasma-core-console-ui/target/
+
+# python bytecode: a tracked build artifact nobody rebuilds is one nobody checks
+__pycache__/

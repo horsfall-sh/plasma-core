@@ -1,0 +1,2130 @@
+{
+ "suite": "plasma-core/1",
+ "file": "space/decision.json",
+ "generator": "spec/vectors/space/gen_decision.py",
+ "spec": "docs/spaces-spec.md section 6, R5; gate R-G1",
+ "status": "PROPOSED",
+ "assumptions": [
+  "A1. A role a space record names and no group record defines is a state that cannot be read whole (R4.1 refuses such a record at write time), so the decision is acl_denied for every caller, also one granted by id.",
+  "A2. `no_owner` is given only to a caller the decision allows, and only on the tool `ask`; a non-party gets acl_denied on an ownerless space. `asked` is still served.",
+  "A3. A deny rule is decided before the record is read, on the path alone, so it answers policy_denied for a space that does not exist.",
+  "A4. A caller that is not live is refused before R5, before any deny rule, with the identity step's own code (expected.stage = identity): identity_suspended, identity_frozen, identity_revoked, and unknown_kid for an id that is not enrolled. The answer is the same for a space that does not exist. key_retired and key_revoked are states of a key, not of an identity: they are the cases of request/bus.json and are not repeated here.",
+  "A5. A party that left does not count as a live owner of its conversation.",
+  "A7. A `parties` entry with an empty rights list is a record that cannot be read whole (R4.1 refuses it at write time): acl_denied for every caller, as A1. Agreed with security review.",
+  "A6. Not in this file: squire names (`no_squire`), `leave` outside a conversation, limits, and what `info` and `audit` serve. Those are the matrix of gate R-G11."
+ ],
+ "tools": {
+  "read": {
+   "right": "read",
+   "class": "read"
+  },
+  "get": {
+   "right": "read",
+   "class": "read"
+  },
+  "list": {
+   "right": "read",
+   "class": "read"
+  },
+  "mark": {
+   "right": "read",
+   "class": "read"
+  },
+  "subscribe": {
+   "right": "read",
+   "class": "read"
+  },
+  "unsubscribe": {
+   "right": "read",
+   "class": "read"
+  },
+  "recall": {
+   "right": "read",
+   "class": "read"
+  },
+  "ask": {
+   "right": "ask",
+   "class": "write"
+  },
+  "asked": {
+   "right": "ask",
+   "class": "read"
+  },
+  "append": {
+   "right": "write",
+   "class": "write"
+  },
+  "asks": {
+   "right": "write",
+   "class": "read"
+  },
+  "audit": {
+   "right": "any",
+   "class": "read"
+  },
+  "info": {
+   "right": "any",
+   "class": "read"
+  },
+  "leave": {
+   "right": "any",
+   "class": "write"
+  },
+  "unindexed": {
+   "right": "indexer",
+   "class": "read"
+  },
+  "index": {
+   "right": "indexer",
+   "class": "write"
+  }
+ },
+ "identities": {
+  "alice": "live",
+  "bob": "live",
+  "carol": "live",
+  "dave": "live",
+  "erin": "live",
+  "frank": "live",
+  "qa": "live",
+  "agents": "live",
+  "canary": "live",
+  "indexer-1": "live",
+  "intern-1": "live",
+  "mallory": "live",
+  "sam": "suspended",
+  "sue": "suspended",
+  "rex": "revoked",
+  "fay": "frozen"
+ },
+ "groups": {
+  "agents": [
+   "alice",
+   "bob",
+   "carol",
+   "sam"
+  ],
+  "qa": [
+   "carol",
+   "dave"
+  ],
+  "owners": [
+   "alice"
+  ],
+  "interns": [
+   "intern-1",
+   "carol"
+  ],
+  "empty": [],
+  "asleep": [
+   "sam",
+   "sue"
+  ],
+  "gone": [
+   "rex"
+  ]
+ },
+ "rules": [
+  {
+   "id": "canary-all",
+   "effect": "deny",
+   "who": [
+    "canary"
+   ],
+   "path": "/s/**",
+   "classes": [
+    "read",
+    "write",
+    "destroy",
+    "admin"
+   ]
+  },
+  {
+   "id": "interns-nowrite",
+   "effect": "deny",
+   "who": [
+    "group:interns"
+   ],
+   "path": "/s/svc/space/topic-a/*",
+   "classes": [
+    "write"
+   ]
+  },
+  {
+   "id": "a-mallory",
+   "effect": "deny",
+   "who": [
+    "mallory"
+   ],
+   "path": "/s/svc/space/*/*",
+   "classes": [
+    "read",
+    "write"
+   ]
+  },
+  {
+   "id": "b-mallory",
+   "effect": "deny",
+   "who": [
+    "mallory",
+    "*"
+   ],
+   "path": "/s/svc/space/topic-star/get",
+   "classes": [
+    "read"
+   ]
+  },
+  {
+   "id": "c-trailing",
+   "effect": "deny",
+   "who": [
+    "*"
+   ],
+   "path": "/s/svc/space/topic-star/list/**",
+   "classes": [
+    "read",
+    "write"
+   ]
+  }
+ ],
+ "spaces": {
+  "topic-a": {
+   "class": "topic",
+   "indexer": "indexer-1",
+   "leaves": [],
+   "parties": [
+    [
+     "group:owners",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "group:agents",
+     [
+      "read"
+     ]
+    ],
+    [
+     "group:qa",
+     [
+      "ask"
+     ]
+    ],
+    [
+     "erin",
+     [
+      "read",
+      "ask"
+     ]
+    ],
+    [
+     "group:interns",
+     [
+      "read",
+      "ask"
+     ]
+    ]
+   ]
+  },
+  "topic-star": {
+   "class": "topic",
+   "indexer": null,
+   "leaves": [],
+   "parties": [
+    [
+     "alice",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "*",
+     [
+      "read",
+      "ask"
+     ]
+    ]
+   ]
+  },
+  "topic-names": {
+   "class": "topic",
+   "indexer": null,
+   "leaves": [],
+   "parties": [
+    [
+     "alice",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "qa",
+     [
+      "read"
+     ]
+    ],
+    [
+     "group:agents",
+     [
+      "ask"
+     ]
+    ]
+   ]
+  },
+  "topic-empty": {
+   "class": "topic",
+   "indexer": null,
+   "leaves": [],
+   "parties": [
+    [
+     "group:empty",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "*",
+     [
+      "read",
+      "ask"
+     ]
+    ]
+   ]
+  },
+  "topic-asleep": {
+   "class": "topic",
+   "indexer": null,
+   "leaves": [],
+   "parties": [
+    [
+     "group:asleep",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "group:gone",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "bob",
+     [
+      "read",
+      "ask"
+     ]
+    ]
+   ]
+  },
+  "conv-1": {
+   "class": "conversation",
+   "indexer": null,
+   "leaves": [
+    "frank"
+   ],
+   "parties": [
+    [
+     "alice",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "bob",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "frank",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "dave",
+     [
+      "ask"
+     ]
+    ]
+   ]
+  },
+  "conv-2": {
+   "class": "conversation",
+   "indexer": null,
+   "leaves": [
+    "frank"
+   ],
+   "parties": [
+    [
+     "frank",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "dave",
+     [
+      "ask"
+     ]
+    ]
+   ]
+  },
+  "inbox-bob": {
+   "class": "inbox",
+   "indexer": null,
+   "leaves": [],
+   "parties": [
+    [
+     "bob",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "*",
+     [
+      "ask"
+     ]
+    ]
+   ]
+  },
+  "topic-unknownrole": {
+   "class": "topic",
+   "indexer": null,
+   "leaves": [],
+   "parties": [
+    [
+     "alice",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "group:nosuch",
+     [
+      "read"
+     ]
+    ]
+   ]
+  },
+  "topic-emptyrights": {
+   "class": "topic",
+   "indexer": null,
+   "leaves": [],
+   "parties": [
+    [
+     "alice",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "bob",
+     []
+    ],
+    [
+     "*",
+     [
+      "read"
+     ]
+    ]
+   ]
+  },
+  "topic-unreadable": {
+   "class": "topic",
+   "unreadable": true,
+   "indexer": null,
+   "leaves": [],
+   "parties": [
+    [
+     "alice",
+     [
+      "read",
+      "write"
+     ]
+    ],
+    [
+     "*",
+     [
+      "read"
+     ]
+    ]
+   ]
+  }
+ },
+ "vectors": [
+  {
+   "name": "nogrant-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-a",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "no entry names frank"
+  },
+  {
+   "name": "nogrant-ask",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-a",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "nogrant-write",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-a",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "nogrant-any-audit",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-a",
+    "tool": "audit"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "`any` needs one entry that names the caller"
+  },
+  {
+   "name": "nogrant-any-info",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-a",
+    "tool": "info"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "nogrant-indexer",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-a",
+    "tool": "index"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "id-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "erin",
+    "space": "topic-a",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "id-read-get",
+   "source": "hand",
+   "inputs": {
+    "caller": "erin",
+    "space": "topic-a",
+    "tool": "get"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "id-ask",
+   "source": "hand",
+   "inputs": {
+    "caller": "erin",
+    "space": "topic-a",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "id-asked",
+   "source": "hand",
+   "inputs": {
+    "caller": "erin",
+    "space": "topic-a",
+    "tool": "asked"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "id-write-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "erin",
+    "space": "topic-a",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "read and ask do not give write"
+  },
+  {
+   "name": "id-asks-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "erin",
+    "space": "topic-a",
+    "tool": "asks"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "`asks` needs write"
+  },
+  {
+   "name": "id-any-audit",
+   "source": "hand",
+   "inputs": {
+    "caller": "erin",
+    "space": "topic-a",
+    "tool": "audit"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "id-any-info",
+   "source": "hand",
+   "inputs": {
+    "caller": "erin",
+    "space": "topic-a",
+    "tool": "info"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "role-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-a",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "bob is in agents"
+  },
+  {
+   "name": "role-list",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-a",
+    "tool": "list"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "role-mark",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-a",
+    "tool": "mark"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "role-subscribe",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-a",
+    "tool": "subscribe"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "role-unsubscribe",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-a",
+    "tool": "unsubscribe"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "role-recall",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-a",
+    "tool": "recall"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "role-ask-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-a",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "agents holds read only"
+  },
+  {
+   "name": "role-write-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-a",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "role-write",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "topic-a",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "alice is in owners"
+  },
+  {
+   "name": "role-asks",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "topic-a",
+    "tool": "asks"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "role-owner-ask-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "topic-a",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "write does not imply ask: owners holds read and write, agents holds read"
+  },
+  {
+   "name": "role-ask-only",
+   "source": "hand",
+   "inputs": {
+    "caller": "dave",
+    "space": "topic-a",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "dave is in qa, which holds ask alone"
+  },
+  {
+   "name": "role-ask-only-read-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "dave",
+    "space": "topic-a",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "ask alone does not read"
+  },
+  {
+   "name": "role-ask-only-info",
+   "source": "hand",
+   "inputs": {
+    "caller": "dave",
+    "space": "topic-a",
+    "tool": "info"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "`any`: the short form is the handler's business"
+  },
+  {
+   "name": "tworoles-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "carol",
+    "space": "topic-a",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "by agents"
+  },
+  {
+   "name": "tworoles-asked",
+   "source": "hand",
+   "inputs": {
+    "caller": "carol",
+    "space": "topic-a",
+    "tool": "asked"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "by qa; class read, so the interns deny does not apply"
+  },
+  {
+   "name": "tworoles-write-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "carol",
+    "space": "topic-a",
+    "tool": "asks"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "neither role holds write"
+  },
+  {
+   "name": "star-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-star",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "star-ask",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-star",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "star-write-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-star",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "star-any",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-star",
+    "tool": "audit"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "star-owner-write",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "topic-star",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "star-inbox-ask",
+   "source": "hand",
+   "inputs": {
+    "caller": "carol",
+    "space": "inbox-bob",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "star-inbox-read-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "carol",
+    "space": "inbox-bob",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "star-inbox-asks-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "carol",
+    "space": "inbox-bob",
+    "tool": "asks"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "inbox-owner-asks",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "inbox-bob",
+    "tool": "asks"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "inbox-owner-ask-by-star",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "inbox-bob",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "the owner is named by `*` like anyone"
+  },
+  {
+   "name": "names-id-qa-reads",
+   "source": "hand",
+   "inputs": {
+    "caller": "qa",
+    "space": "topic-names",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "the identity qa is named by id"
+  },
+  {
+   "name": "names-member-of-qa-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "dave",
+    "space": "topic-names",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "dave is in the role qa; the entry `qa` is an identity, not the role"
+  },
+  {
+   "name": "names-id-agents-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "agents",
+    "space": "topic-names",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "the identity agents is not a member of the role agents"
+  },
+  {
+   "name": "names-member-of-agents",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-names",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "names-id-qa-not-in-role",
+   "source": "hand",
+   "inputs": {
+    "caller": "qa",
+    "space": "topic-a",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "topic-a names group:qa; the identity qa is not a member"
+  },
+  {
+   "name": "deny-canary-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "canary",
+    "space": "topic-star",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "policy_denied",
+    "rule": "canary-all"
+   },
+   "negative": true,
+   "note": "`*` grants read; the deny wins"
+  },
+  {
+   "name": "deny-canary-ask",
+   "source": "hand",
+   "inputs": {
+    "caller": "canary",
+    "space": "inbox-bob",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "policy_denied",
+    "rule": "canary-all"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "deny-canary-nospace",
+   "source": "hand",
+   "inputs": {
+    "caller": "canary",
+    "space": "no-such-space",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "policy_denied",
+    "rule": "canary-all"
+   },
+   "negative": true,
+   "note": "a deny is decided on the path alone"
+  },
+  {
+   "name": "deny-role-class-write",
+   "source": "hand",
+   "inputs": {
+    "caller": "intern-1",
+    "space": "topic-a",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "policy_denied",
+    "rule": "interns-nowrite"
+   },
+   "negative": true,
+   "note": "interns holds ask, and `ask` is class write"
+  },
+  {
+   "name": "deny-role-class-read-passes",
+   "source": "hand",
+   "inputs": {
+    "caller": "intern-1",
+    "space": "topic-a",
+    "tool": "asked"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "`asked` is class read"
+  },
+  {
+   "name": "deny-role-read-passes",
+   "source": "hand",
+   "inputs": {
+    "caller": "intern-1",
+    "space": "topic-a",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "deny-role-other-space",
+   "source": "hand",
+   "inputs": {
+    "caller": "intern-1",
+    "space": "topic-star",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "the deny names topic-a only"
+  },
+  {
+   "name": "deny-role-second-role",
+   "source": "hand",
+   "inputs": {
+    "caller": "carol",
+    "space": "topic-a",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "policy_denied",
+    "rule": "interns-nowrite"
+   },
+   "negative": true,
+   "note": "carol holds ask by qa too; a deny by one role beats a grant by another"
+  },
+  {
+   "name": "deny-lowest-id",
+   "source": "hand",
+   "inputs": {
+    "caller": "mallory",
+    "space": "topic-star",
+    "tool": "get"
+   },
+   "expected": {
+    "allow": false,
+    "code": "policy_denied",
+    "rule": "a-mallory"
+   },
+   "negative": true,
+   "note": "two denies apply; the lowest id in byte order is reported"
+  },
+  {
+   "name": "deny-star-who",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-star",
+    "tool": "get"
+   },
+   "expected": {
+    "allow": false,
+    "code": "policy_denied",
+    "rule": "b-mallory"
+   },
+   "negative": true,
+   "note": "the rule names `*`"
+  },
+  {
+   "name": "deny-star-who-other-tool",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-star",
+    "tool": "list"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "b-mallory names get only; c-trailing ends in `**`, which needs one more segment than the path has"
+  },
+  {
+   "name": "deny-indexer-not-touched",
+   "source": "hand",
+   "inputs": {
+    "caller": "indexer-1",
+    "space": "topic-a",
+    "tool": "index"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "no deny names the indexer"
+  },
+  {
+   "name": "empty-role-read-by-star",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-empty",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "empty-role-ask-no-owner",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-empty",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "no_owner",
+    "rule": null
+   },
+   "negative": true,
+   "note": "every write grant resolves to no identity: ownerless"
+  },
+  {
+   "name": "empty-role-asked-served",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-empty",
+    "tool": "asked"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "only `ask` is refused when ownerless"
+  },
+  {
+   "name": "empty-role-write-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-empty",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "asleep-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-asleep",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "asleep-ask-no-owner",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-asleep",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "no_owner",
+    "rule": null
+   },
+   "negative": true,
+   "note": "all members of both owning roles are suspended or revoked"
+  },
+  {
+   "name": "asleep-nonparty-ask",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-asleep",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "a non-party gets acl_denied, never no_owner"
+  },
+  {
+   "name": "suspended-member",
+   "source": "hand",
+   "inputs": {
+    "caller": "sam",
+    "space": "topic-a",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "identity_suspended",
+    "rule": null,
+    "stage": "identity"
+   },
+   "negative": true,
+   "note": "sam stays in agents; the right is never looked at"
+  },
+  {
+   "name": "suspended-star",
+   "source": "hand",
+   "inputs": {
+    "caller": "sue",
+    "space": "topic-star",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "identity_suspended",
+    "rule": null,
+    "stage": "identity"
+   },
+   "negative": true,
+   "note": "`*` does not name a suspended identity"
+  },
+  {
+   "name": "suspended-before-deny",
+   "source": "hand",
+   "inputs": {
+    "caller": "sue",
+    "space": "topic-star",
+    "tool": "get"
+   },
+   "expected": {
+    "allow": false,
+    "code": "identity_suspended",
+    "rule": null,
+    "stage": "identity"
+   },
+   "negative": true,
+   "note": "rule b-mallory names `*` on this path: the identity step still answers first, not policy_denied"
+  },
+  {
+   "name": "suspended-no-space",
+   "source": "hand",
+   "inputs": {
+    "caller": "sam",
+    "space": "no-such-space",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "identity_suspended",
+    "rule": null,
+    "stage": "identity"
+   },
+   "negative": true,
+   "note": "the same answer for a space that does not exist"
+  },
+  {
+   "name": "frozen",
+   "source": "hand",
+   "inputs": {
+    "caller": "fay",
+    "space": "topic-star",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "identity_frozen",
+    "rule": null,
+    "stage": "identity"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "frozen-no-space",
+   "source": "hand",
+   "inputs": {
+    "caller": "fay",
+    "space": "no-such-space",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "identity_frozen",
+    "rule": null,
+    "stage": "identity"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "revoked-owner",
+   "source": "hand",
+   "inputs": {
+    "caller": "rex",
+    "space": "topic-asleep",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": false,
+    "code": "identity_revoked",
+    "rule": null,
+    "stage": "identity"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "revoked-no-space",
+   "source": "hand",
+   "inputs": {
+    "caller": "rex",
+    "space": "no-such-space",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "identity_revoked",
+    "rule": null,
+    "stage": "identity"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "unknown-identity",
+   "source": "hand",
+   "inputs": {
+    "caller": "nobody",
+    "space": "topic-star",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "unknown_kid",
+    "rule": null,
+    "stage": "identity"
+   },
+   "negative": true,
+   "note": "not enrolled: no key the bus knows"
+  },
+  {
+   "name": "emptyrights-owner",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "topic-emptyrights",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "also the owner, granted by id"
+  },
+  {
+   "name": "emptyrights-named",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-emptyrights",
+    "tool": "info"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "`any` is not met by an entry with no right"
+  },
+  {
+   "name": "emptyrights-star",
+   "source": "hand",
+   "inputs": {
+    "caller": "erin",
+    "space": "topic-emptyrights",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "the `*` entry of the same record does not save it"
+  },
+  {
+   "name": "conv-party-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "conv-1",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "conv-party-write",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "conv-1",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "conv-party-leave",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "conv-1",
+    "tool": "leave"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "conv-ask-only-leave",
+   "source": "hand",
+   "inputs": {
+    "caller": "dave",
+    "space": "conv-1",
+    "tool": "leave"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "`leave` needs any one of the three"
+  },
+  {
+   "name": "conv-ask-only-ask",
+   "source": "hand",
+   "inputs": {
+    "caller": "dave",
+    "space": "conv-1",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": "alice and bob are live owners"
+  },
+  {
+   "name": "conv-ask-only-read-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "dave",
+    "space": "conv-1",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "conv-left-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "conv-1",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "frank left; his entry is still in the record"
+  },
+  {
+   "name": "conv-left-write",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "conv-1",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "conv-left-info",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "conv-1",
+    "tool": "info"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "any tool after leave"
+  },
+  {
+   "name": "conv-left-leave",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "conv-1",
+    "tool": "leave"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "a second leave"
+  },
+  {
+   "name": "conv-left-owner-ask-no-owner",
+   "source": "hand",
+   "inputs": {
+    "caller": "dave",
+    "space": "conv-2",
+    "tool": "ask"
+   },
+   "expected": {
+    "allow": false,
+    "code": "no_owner",
+    "rule": null
+   },
+   "negative": true,
+   "note": "the only writer left: a party that left is not a live owner (A5)"
+  },
+  {
+   "name": "conv-left-owner-asked",
+   "source": "hand",
+   "inputs": {
+    "caller": "dave",
+    "space": "conv-2",
+    "tool": "asked"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "conv-nonparty-leave",
+   "source": "hand",
+   "inputs": {
+    "caller": "carol",
+    "space": "conv-1",
+    "tool": "leave"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "same answer as a second leave"
+  },
+  {
+   "name": "indexer-index",
+   "source": "hand",
+   "inputs": {
+    "caller": "indexer-1",
+    "space": "topic-a",
+    "tool": "index"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "indexer-unindexed",
+   "source": "hand",
+   "inputs": {
+    "caller": "indexer-1",
+    "space": "topic-a",
+    "tool": "unindexed"
+   },
+   "expected": {
+    "allow": true,
+    "code": null,
+    "rule": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "indexer-read-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "indexer-1",
+    "space": "topic-a",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "holds none of the three rights"
+  },
+  {
+   "name": "indexer-recall-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "indexer-1",
+    "space": "topic-a",
+    "tool": "recall"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "indexer-info-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "indexer-1",
+    "space": "topic-a",
+    "tool": "info"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "no entry names it"
+  },
+  {
+   "name": "owner-index-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "topic-a",
+    "tool": "index"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "`parties` is not read for the indexer's tools"
+  },
+  {
+   "name": "indexer-other-space",
+   "source": "hand",
+   "inputs": {
+    "caller": "indexer-1",
+    "space": "topic-star",
+    "tool": "index"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "no indexer on that space; `*` does not help"
+  },
+  {
+   "name": "star-reader-unindexed-refused",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-star",
+    "tool": "unindexed"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "nospace-read",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "no-such-space",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "unreadable-owner",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "topic-unreadable",
+    "tool": "append"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "the record cannot be read: same answer as no space"
+  },
+  {
+   "name": "unreadable-star",
+   "source": "hand",
+   "inputs": {
+    "caller": "frank",
+    "space": "topic-unreadable",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "unknownrole-by-id",
+   "source": "hand",
+   "inputs": {
+    "caller": "alice",
+    "space": "topic-unknownrole",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": "a named role has no record: never decide on a partial set, also for a grant by id"
+  },
+  {
+   "name": "unknownrole-other",
+   "source": "hand",
+   "inputs": {
+    "caller": "bob",
+    "space": "topic-unknownrole",
+    "tool": "read"
+   },
+   "expected": {
+    "allow": false,
+    "code": "acl_denied",
+    "rule": null
+   },
+   "negative": true,
+   "note": ""
+  }
+ ]
+}

@@ -1,0 +1,45 @@
+// plasma-core hook interface: a DRAFT for Wasm policy components (docs/policy-and-hooks.md).
+// Nothing loads it yet. The bus's built-in before-hooks (A-135) are native Rust in
+// `plasma-core-core::hooks` (docs/a135-hook-contract.md) and do not use this interface.
+// Server hooks receive metadata only; client hooks (in the signer) also receive the body.
+package plasma-core:hook@0.1.0;
+
+interface types {
+  record call-context {
+    function: string,            // the op (contract §3): send | pickup | ack | nack | subscribe | checkin | enrol | admin | verify | ...
+    identity: string,            // the caller
+    peer: option<string>,        // inbox:<id> or topic:<key>
+    txn: option<list<u8>>,       // 16 bytes
+    step: option<u64>,
+    seq: option<u64>,
+    kind: option<string>,
+    class: option<string>,
+    size: u64,                   // body length
+    labels: list<string>,        // tags added by earlier hooks
+  }
+  variant verdict {
+    allow,
+    allow-with-tags(list<string>),
+    deny(string),                // the reason is a code or short text; never content
+  }
+}
+
+interface server-hook {
+  use types.{call-context, verdict};
+  before: func(ctx: call-context) -> verdict;
+  after:  func(ctx: call-context, outcome: string, latency-us: u64);
+}
+
+interface client-hook {
+  use types.{call-context, verdict};
+  // plaintext is visible here, in the signer only
+  before-seal: func(ctx: call-context, body: list<u8>) -> verdict;
+  after-open:  func(ctx: call-context, body: list<u8>) -> verdict;
+}
+
+world hook {
+  export server-hook;
+}
+world client-hook-world {
+  export client-hook;
+}

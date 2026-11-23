@@ -1,0 +1,38 @@
+[package]
+name = "plasma-core-store-server"
+description = "plasma-core store server: serves the hrana subset a Spin-hosted bus uses (POST /v3/cursor, POST /v3/pipeline) over an encrypted Turso database, with a JWT per bus identity and a positive allowlist of the store's own statements. Refuses everything else."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+plasma-core-store = { path = "../plasma-core-store" }                 # StoreError, for the open path
+plasma-core-store-turso = { path = "../plasma-core-store-turso" }     # the only way we open an encrypted database
+turso = { version = "0.8.3", default-features = false }
+turso_parser = "0.8.3"                                      # the same parser family as the engine: the allowlist oracle
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+libc = { version = "0.2", default-features = false }        # sigaction only: the binary's one unsafe block
+
+[dev-dependencies]
+sha2 = { workspace = true }
+
+[lib]
+name = "plasma_core_store_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "plasma-core-store-server"
+path = "src/main.rs"
+
+[[example]]
+name = "mint-token"
+path = "examples/mint_token.rs"

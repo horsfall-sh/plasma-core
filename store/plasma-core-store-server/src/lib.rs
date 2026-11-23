@@ -1,0 +1,669 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The plasma-core store server: the hrana subset a Spin-hosted bus uses, over a database encrypted
+//! at rest.
+//!
+//! Why it exists: Spin's `type = "libsql"` provider can only reach an HTTP endpoint, the host under
+//! SpinKube is not ours to replace, and the only self-hostable server that speaks that protocol
+//! (`sqld`) encrypts with AES-256-CBC and no HMAC — not the 256-bit AEAD this product requires.
+//! So the bus keeps its unchanged SQLite SQL, and this server puts the encrypted Turso engine
+//! behind the protocol the pinned client already speaks. Design, measurements and refusal list:
+//! `docs/design/store-server-l1.md`.
+//!
+//! What it serves: `POST /v3/cursor`, `POST /v3/pipeline` (request types `batch`,
+//! `get_autocommit`, `close`) and `GET /health`. Everything else — `execute`, `sequence`,
+//! `describe`, stored SQL, named arguments, replication, the v2 routes, protobuf — is refused.
+//!
+//! What it enforces, in this order, on every request: a bounded read; a JWT per bus identity
+//! (`auth`) *before the body is parsed*; a strict parse of the subset (`protocol`); a positive
+//! allowlist of the store's own statements, matched on the parsed statement (`sql`); and a stream
+//! table where a baton is 32 random bytes bound to one identity and rotated on every response
+//! (`streams`).
+//!
+//! What it will not do: take a write lock away from its holder. `sqld` hands the lock to a second
+//! writer after five seconds and discards the holder's writes; here a second writer waits for
+//! `busy_timeout` and is then told `SQLITE_BUSY`, which the bus's `store_unavailable` path already
+//! retries. Refusing is not a failure mode; a silently discarded commit is.
+#![forbid(unsafe_code)]
+
+pub mod auth;
+pub mod exec;
+pub mod http;
+pub mod protocol;
+pub mod sql;
+pub mod streams;
+
+use auth::{Authenticated, Identity, Keys};
+use protocol::{
+    Batch, BatchResult, Col, Cond, CursorEntry, CursorHead, CursorReq, Error, PipelineReq, PipelineResp, Stmt,
+    StreamReq, StreamResp, StreamResult,
+};
+use sql::{Allowlist, Grant};
+use std::path::PathBuf;
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+use streams::{BatonError, Stream, Streams};
+use plasma_core_store_turso::{Cipher, DbKey};
+
+/// The bounds, in one place, so a review can read them without reading the server.
+pub mod limits {
+    /// A request body. It must stay above the bus's largest payload insert, which travels as
+    /// base64 (about 1.37× the bytes).
+    pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+    /// Request headers, together.
+    pub const MAX_HEADER_BYTES: usize = 8 * 1024;
+    /// One statement. The schema's longest `CREATE TABLE` is a few hundred bytes.
+    pub const MAX_SQL_BYTES: usize = 64 * 1024;
+    /// Steps in one pipeline batch.
+    pub const MAX_BATCH_STEPS: usize = 32;
+    /// Steps in one cursor batch. The client sends exactly one.
+    pub const MAX_CURSOR_STEPS: usize = 1;
+    /// Rows in one answer.
+    pub const MAX_ROWS: usize = 50_000;
+    /// How long a socket may be silent mid-request.
+    pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    /// How long an unused stream keeps its connection, and its transaction.
+    pub const STREAM_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+    /// How long a writer waits for the write lock before being told `SQLITE_BUSY`.
+    pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    /// Streams held at once; each one is an engine connection.
+    pub const MAX_STREAMS: usize = 64;
+    /// Connections being served at once.
+    pub const MAX_CONNECTIONS: usize = 64;
+    /// How often a stopping server looks at its shutdown flag between `accept` attempts. The
+    /// listener is non-blocking while serving precisely so this number exists.
+    pub const ACCEPT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+    /// How long a stopping server waits for in-flight requests before closing their streams. It
+    /// must stay under the pod's `terminationGracePeriodSeconds`, or the kubelet finishes the job
+    /// with a `SIGKILL` and the drain was theatre.
+    pub const DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+}
+
+/// Where the identities allowed to use this store come from.
+///
+/// The distinction is not cosmetic: a file can be edited and re-read on `SIGHUP`, and a set handed
+/// over in process cannot, because there is nothing to re-read. A test therefore has no reload
+/// path rather than a reload path that reads a file it does not own.
+pub enum Identities {
+    /// Read after the database is open, and read again on `SIGHUP`.
+    File(PathBuf),
+    /// Supplied in process. No reload.
+    Fixed(Keys),
+}
+
+/// Everything the server needs to open: where to listen, which database, whose keys.
+pub struct Config {
+    pub listen: String,
+    pub db_path: String,
+    pub cipher: Cipher,
+    /// Consumed by the open and then dropped (and zeroized): the engine keeps what it needs.
+    pub key: DbKey,
+    /// The identities allowed to use this store. Resolved *after* the database is open, so the
+    /// first thing a misconfigured server complains about is the database it cannot serve rather
+    /// than the door it cannot staff.
+    pub identities: Identities,
+    pub database_name: String,
+    pub max_streams: usize,
+}
+
+pub struct Server {
+    db: turso::Database,
+    allow: Allowlist,
+    /// Swapped wholesale by `SIGHUP`, so revoking an identity costs a signal rather than a
+    /// restart — which, on a live WAL, used to cost a `SIGKILL` (§7).
+    keys: RwLock<Keys>,
+    identities_path: Option<PathBuf>,
+    streams: Mutex<Streams>,
+    database_name: String,
+    /// This database's identity, read at open: the lineage, the key fingerprint and the epoch.
+    identity: plasma_core_store_turso::Identity,
+    /// `<database>@<instance>/<epoch>` — the only audience a token may claim (B6). Computed once,
+    /// after the database is open, because two of its three parts come out of the database.
+    audience: String,
+}
+
+/// Opening failed. Each case is fatal on purpose: a store server that starts without a key, or
+/// without the identities that may use it, is worse than one that does not start.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    #[error("database: {0}")]
+    Database(String),
+    #[error("allowlist: {0}")]
+    Allowlist(String),
+    #[error("identities: {0}")]
+    Identities(String),
+}
+
+impl Server {
+    /// Open the encrypted database, build the allowlist, and be ready to serve.
+    ///
+    /// The database is opened through `plasma_core_store_turso::open_database`, the one path in this
+    /// product that opens a store — so the plaintext refusal, the cipher and the key rules are
+    /// the same here as for an in-process bus, and there is still no unencrypted option.
+    pub fn open(cfg: Config) -> Result<Server, OpenError> {
+        let now = now_secs();
+        let (db, identity) = drive(plasma_core_store_turso::open_database(
+            &cfg.db_path,
+            cfg.cipher,
+            &cfg.key,
+            now,
+            &cfg.database_name,
+        ))
+        .map_err(|e| OpenError::Database(e.to_string()))?;
+        drop(cfg.key);
+        let allow = Allowlist::new().map_err(|e| OpenError::Allowlist(e.to_string()))?;
+        // Keys second, and only now: a database that refuses to open has nothing to guard, and the
+        // audience a token must name is not knowable until the file has told us its lineage.
+        let (keys, identities_path) = match cfg.identities {
+            Identities::File(path) => {
+                let keys = Keys::load(&path).map_err(|e| OpenError::Identities(e.to_string()))?;
+                (keys, Some(path))
+            }
+            Identities::Fixed(keys) => (keys, None),
+        };
+        Ok(Server {
+            db,
+            audience: identity.audience(&cfg.database_name),
+            identity,
+            allow,
+            keys: RwLock::new(keys),
+            identities_path,
+            streams: Mutex::new(Streams::new(cfg.max_streams)),
+            database_name: cfg.database_name,
+        })
+    }
+
+    /// The audience every token presented to this server must carry.
+    pub fn audience(&self) -> &str {
+        &self.audience
+    }
+
+    /// How many identities the door currently knows. Changes on a reload.
+    pub fn identities(&self) -> usize {
+        self.keys.read().expect("identities").identities()
+    }
+
+    /// Re-read the identities file and swap the map. Called from the `SIGHUP` path.
+    ///
+    /// A file that fails to parse leaves the old map in place and returns the error for the caller
+    /// to log: a typo in the identities file must not disarm the door. The swap is all-or-nothing
+    /// for the same reason — a half-applied key file is a door whose state nobody can state.
+    pub fn reload_identities(&self) -> Result<usize, auth::AuthError> {
+        let Some(path) = self.identities_path.as_deref() else {
+            return Err(auth::AuthError::Keys("no identities file to reload".into()));
+        };
+        let fresh = Keys::load(path)?;
+        let count = fresh.identities();
+        *self.keys.write().expect("identities") = fresh;
+        Ok(count)
+    }
+
+    /// This database's identity, for the startup line and the health endpoint.
+    pub fn identity(&self) -> &plasma_core_store_turso::Identity {
+        &self.identity
+    }
+
+    pub fn database_name(&self) -> &str {
+        &self.database_name
+    }
+
+    pub fn allowlist_len(&self) -> usize {
+        self.allow.len()
+    }
+
+    pub fn open_streams(&self) -> usize {
+        self.streams.lock().expect("stream table").len()
+    }
+
+    /// Close idle streams; called between requests.
+    pub fn sweep(&self) -> usize {
+        self.sweep_idle(limits::STREAM_IDLE)
+    }
+
+    /// Close streams idle for longer than `idle`. The bound is a parameter so a test can prove
+    /// expiry rolls a transaction back without waiting out the real one.
+    pub fn sweep_idle(&self, idle: Duration) -> usize {
+        self.streams.lock().expect("stream table").expire(idle)
+    }
+
+    pub fn close_all_streams(&self) {
+        self.streams.lock().expect("stream table").close_all();
+    }
+
+    /// Fold the WAL back into the database and truncate it, on a connection of our own.
+    ///
+    /// Run once, after the last stream is closed, so the file a snapshot or a move picks up next
+    /// is complete and its `-wal` is empty. This is what makes "copy the database, the `-wal` and
+    /// the `-shm` together" (B3) a rule about *crash* copies rather than about every copy. It
+    /// cannot checkpoint past a reader, which is why it is the last thing the process does.
+    pub fn checkpoint(&self) -> Result<(), String> {
+        let conn = drive(plasma_core_store_turso::connect(&self.db)).map_err(|e| e.to_string())?;
+        // A pragma that answers with a row, so it is a query: `execute` would discard the answer
+        // and, in this engine family, not all of the work. The work happens when the row is
+        // stepped — `query` alone only prepares it — and a checkpoint that could not finish still
+        // answers Ok with `busy = 1`, so the row is the only place a failure shows.
+        let mut rows = drive(conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ())).map_err(|e| e.to_string())?;
+        let row = drive(rows.next())
+            .map_err(|e| e.to_string())?
+            .ok_or("PRAGMA wal_checkpoint(TRUNCATE) answered no row")?;
+        match row.get_value(0).map_err(|e| e.to_string())? {
+            turso::Value::Integer(0) => Ok(()),
+            turso::Value::Integer(busy) => Err(format!("the WAL checkpoint did not complete (busy = {busy})")),
+            other => Err(format!("PRAGMA wal_checkpoint(TRUNCATE) answered {other:?} for busy")),
+        }
+    }
+
+    /// A new connection for a new stream, with the pragmas and the busy timeout set.
+    fn new_stream(&self, identity: &Identity) -> Result<Stream, Error> {
+        if self.streams.lock().expect("stream table").is_full() {
+            return Err(Error::new("PLASMA_CORE_REFUSED", BatonError::TooMany.message()));
+        }
+        let conn = drive(plasma_core_store_turso::connect(&self.db))
+            .map_err(|e| Error::new("PLASMA_CORE_UNAVAILABLE", e.to_string()))?;
+        conn.busy_timeout(limits::BUSY_TIMEOUT)
+            .map_err(|e| Error::new("PLASMA_CORE_UNAVAILABLE", e.to_string()))?;
+        Ok(Stream {
+            conn,
+            identity: identity.clone(),
+            last_used: Instant::now(),
+        })
+    }
+
+    /// Route one already-authenticated request.
+    pub fn handle(&self, method: &str, path: &str, body: &[u8], who: &Authenticated) -> http::Response {
+        match (method, path) {
+            ("POST", "/v3/pipeline") => self.pipeline(body, who),
+            ("POST", "/v3/cursor") => self.cursor(body, who),
+            _ => http::Response::text(404, "not found"),
+        }
+    }
+
+    // ---- /v3/pipeline ----------------------------------------------------------------------
+
+    fn pipeline(&self, body: &[u8], who: &Authenticated) -> http::Response {
+        let req: PipelineReq = match serde_json::from_slice(body) {
+            Ok(r) => r,
+            Err(e) => return http::Response::text(400, &format!("malformed request: {e}")),
+        };
+        if req.requests.is_empty() {
+            return self.one_error(Error::new("PLASMA_CORE_REFUSED", "a pipeline with no requests"));
+        }
+        if req.requests.len() > limits::MAX_BATCH_STEPS {
+            return self.one_error(Error::new("PLASMA_CORE_REFUSED", "too many requests in a pipeline"));
+        }
+
+        // Authorization is a gate on the whole request, before any of it runs: a pipeline whose
+        // third step is not permitted must not have committed its first two. It also makes the
+        // refusal an HTTP status rather than one step error among several, which is what an
+        // operator reading a log line needs it to be.
+        if let Some(grant) = self.unpermitted(&req, who) {
+            return http::Response::text(403, &format!("not permitted: {grant}"));
+        }
+
+        let stream = match self.resume(req.baton.as_deref(), &who.identity) {
+            Ok(s) => s,
+            Err(e) => return self.one_error(e),
+        };
+
+        let mut results = Vec::with_capacity(req.requests.len());
+        let mut closed = false;
+        for request in &req.requests {
+            if closed {
+                results.push(StreamResult::Error {
+                    error: Error::new("PLASMA_CORE_REFUSED", "the stream was closed by an earlier request"),
+                });
+                continue;
+            }
+            match request {
+                StreamReq::Batch { batch } => match self.run_batch(&stream, batch) {
+                    Ok(result) => results.push(StreamResult::Ok {
+                        response: StreamResp::Batch { result },
+                    }),
+                    Err(e) => results.push(StreamResult::Error { error: e }),
+                },
+                StreamReq::GetAutocommit {} => match stream.conn.is_autocommit() {
+                    Ok(is_autocommit) => results.push(StreamResult::Ok {
+                        response: StreamResp::GetAutocommit { is_autocommit },
+                    }),
+                    Err(e) => results.push(StreamResult::Error {
+                        error: exec::engine_error(&e),
+                    }),
+                },
+                StreamReq::Close {} => {
+                    closed = true;
+                    results.push(StreamResult::Ok {
+                        response: StreamResp::Close {},
+                    });
+                }
+            }
+        }
+
+        let baton = match self.park_or_close(stream, closed) {
+            Ok(baton) => baton,
+            Err(e) => return self.one_error(e),
+        };
+        http::Response::json(
+            200,
+            &PipelineResp {
+                baton,
+                base_url: None,
+                results,
+            },
+        )
+    }
+
+    fn run_batch(&self, stream: &Stream, batch: &Batch) -> Result<BatchResult, Error> {
+        if batch.replication_index.is_some() {
+            return Err(Error::new("PLASMA_CORE_REFUSED", "replication is not served"));
+        }
+        if batch.steps.len() > limits::MAX_BATCH_STEPS {
+            return Err(Error::new("PLASMA_CORE_REFUSED", "too many steps in a batch"));
+        }
+        let mut step_results: Vec<Option<protocol::StmtResult>> = Vec::new();
+        let mut step_errors: Vec<Option<Error>> = Vec::new();
+        for (i, step) in batch.steps.iter().enumerate() {
+            let run = match &step.condition {
+                None => true,
+                Some(Cond::Ok { step: n }) => {
+                    let n = *n as usize;
+                    n < i && step_results.get(n).map(Option::is_some).unwrap_or(false)
+                }
+            };
+            if !run {
+                step_results.push(None);
+                step_errors.push(None);
+                continue;
+            }
+            match self.run_stmt(stream, &step.stmt) {
+                Ok(done) => {
+                    step_results.push(Some(done.into_stmt_result()));
+                    step_errors.push(None);
+                }
+                Err(e) => {
+                    step_results.push(None);
+                    step_errors.push(Some(e));
+                }
+            }
+        }
+        Ok(BatchResult {
+            step_results,
+            step_errors,
+        })
+    }
+
+    // ---- /v3/cursor ------------------------------------------------------------------------
+
+    fn cursor(&self, body: &[u8], who: &Authenticated) -> http::Response {
+        let req: CursorReq = match serde_json::from_slice(body) {
+            Ok(r) => r,
+            Err(e) => return http::Response::text(400, &format!("malformed request: {e}")),
+        };
+        if let Some(grant) = self.permission_gap(req.batch.steps.iter().map(|s| &s.stmt), who) {
+            return http::Response::text(403, &format!("not permitted: {grant}"));
+        }
+        let stream = match self.resume(req.baton.as_deref(), &who.identity) {
+            Ok(s) => s,
+            Err(e) => return self.cursor_body(None, vec![CursorEntry::Error { error: e.message }]),
+        };
+
+        let entries = if req.batch.replication_index.is_some() {
+            vec![CursorEntry::Error {
+                error: "replication is not served".into(),
+            }]
+        } else if req.batch.steps.len() != limits::MAX_CURSOR_STEPS {
+            vec![CursorEntry::Error {
+                error: "a cursor batch must hold exactly one statement".into(),
+            }]
+        } else {
+            let step = &req.batch.steps[0];
+            if step.condition.is_some() {
+                vec![CursorEntry::Error {
+                    error: "a condition on a single step".into(),
+                }]
+            } else {
+                match self.run_stmt(&stream, &step.stmt) {
+                    Ok(done) => {
+                        let mut out = vec![CursorEntry::StepBegin {
+                            step: 0,
+                            cols: done.cols,
+                        }];
+                        for row in done.rows {
+                            out.push(CursorEntry::Row { row });
+                        }
+                        out.push(CursorEntry::StepEnd {
+                            affected_row_count: done.affected,
+                            last_inserted_rowid: done.last_rowid.map(|i| i.to_string()),
+                        });
+                        out
+                    }
+                    // The client surfaces this from `rows.next()`, not from `query()`: a step
+                    // error is a 200 with an error entry, never a transport failure.
+                    Err(error) => vec![
+                        CursorEntry::StepBegin {
+                            step: 0,
+                            cols: Vec::<Col>::new(),
+                        },
+                        CursorEntry::StepError { step: 0, error },
+                    ],
+                }
+            }
+        };
+
+        let baton = match self.park_or_close(stream, false) {
+            Ok(baton) => baton,
+            Err(e) => {
+                return self.cursor_body(None, vec![CursorEntry::Error { error: e.message }]);
+            }
+        };
+        self.cursor_body(baton, entries)
+    }
+
+    /// A cursor response: the baton line, then one line per entry.
+    ///
+    /// Sent with a `Content-Length` rather than chunked. The pinned client reads lines from the
+    /// body either way, and a server that does not implement chunked encoding cannot get it wrong.
+    /// No `replication_index` entry is emitted: the client has no such variant, and a server that
+    /// sends one is betting the client stops reading first.
+    fn cursor_body(&self, baton: Option<String>, entries: Vec<CursorEntry>) -> http::Response {
+        let mut body =
+            serde_json::to_string(&CursorHead { baton, base_url: None }).expect("the head always serializes");
+        body.push('\n');
+        for entry in &entries {
+            body.push_str(&serde_json::to_string(entry).expect("an entry always serializes"));
+            body.push('\n');
+        }
+        http::Response {
+            status: 200,
+            content_type: "text/plain",
+            body: body.into_bytes(),
+        }
+    }
+
+    // ---- shared ----------------------------------------------------------------------------
+
+    /// Keep the stream only while it is holding something, and say so with the baton.
+    ///
+    /// A stream in autocommit is holding nothing: no transaction, no write lock, nothing the next
+    /// request needs. Closing it and answering with a null baton costs a connection per
+    /// autocommit statement and buys a server whose memory is bounded by how many transactions are
+    /// genuinely open rather than by how politely clients return their batons. The protocol allows
+    /// it — a null baton means the stream is closed, and the pinned client simply starts a new one
+    /// — and `sqld`, which parks every stream until it expires, is the version we are not copying.
+    fn park_or_close(&self, mut stream: Stream, closed: bool) -> Result<Option<String>, Error> {
+        if closed {
+            streams::rollback_and_drop(stream);
+            return Ok(None);
+        }
+        match stream.conn.is_autocommit() {
+            Ok(true) => Ok(None), // nothing held: the connection goes with the answer
+            Ok(false) => {
+                stream.last_used = Instant::now();
+                self.streams
+                    .lock()
+                    .expect("stream table")
+                    .park(stream)
+                    .map(Some)
+                    .map_err(|e| Error::new("PLASMA_CORE_REFUSED", e.message()))
+            }
+            // We cannot tell whether it holds a transaction, so we do not keep it.
+            Err(e) => {
+                streams::rollback_and_drop(stream);
+                Err(exec::engine_error(&e))
+            }
+        }
+    }
+
+    /// Resume the stream a baton names, or open a new one when there is no baton.
+    fn resume(&self, baton: Option<&str>, who: &Identity) -> Result<Stream, Error> {
+        match baton {
+            Some(baton) => {
+                let mut table = self.streams.lock().expect("stream table");
+                table
+                    .take(baton, who)
+                    .map_err(|e: BatonError| Error::new("PLASMA_CORE_NO_STREAM", e.message()))
+            }
+            None => self.new_stream(who),
+        }
+    }
+
+    /// The first grant a pipeline asks for and this token does not hold.
+    ///
+    /// Only the statements the allowlist *accepts* are checked: one it refuses is refused on its
+    /// own terms, per step, as it was before capabilities existed — a statement we will not serve
+    /// to anybody is not a permission question.
+    fn unpermitted(&self, req: &PipelineReq, who: &Authenticated) -> Option<Grant> {
+        let stmts = req.requests.iter().flat_map(|r| match r {
+            StreamReq::Batch { batch } => batch.steps.iter().map(|s| &s.stmt).collect::<Vec<_>>(),
+            // `get_autocommit` and `close` run no SQL, so they need no grant. `tx` is asked for by
+            // the `BEGIN`/`COMMIT`/`ROLLBACK` statements themselves, not by closing a stream.
+            _ => Vec::new(),
+        });
+        self.permission_gap(stmts, who)
+    }
+
+    /// The same question for any run of statements, so the cursor route and the pipeline route
+    /// cannot drift into asking it differently.
+    ///
+    /// The grant is returned owned: it is borrowed from the allowlist, which the caller stops
+    /// borrowing the moment this returns, and a token by definition does not hold the grant it is
+    /// missing — so there is nothing longer-lived to point at.
+    fn permission_gap<'a>(&self, stmts: impl Iterator<Item = &'a Stmt>, who: &Authenticated) -> Option<Grant> {
+        for stmt in stmts {
+            let Ok(needed) = self.allow.check(&stmt.sql, stmt.args.len()) else {
+                continue;
+            };
+            if let Some(missing) = who.missing(needed) {
+                // Found by identity, named by grant: the request log says who, the body says only
+                // what was wanted, and neither says what else the token holds (S16).
+                return Some(missing.clone());
+            }
+        }
+        None
+    }
+
+    /// One statement: refuse what we do not serve, then run what we do.
+    fn run_stmt(&self, stream: &Stream, stmt: &Stmt) -> Result<exec::Executed, Error> {
+        if stmt.sql_id.is_some() {
+            return Err(Error::new("PLASMA_CORE_REFUSED", "stored SQL is not served"));
+        }
+        if !stmt.named_args.is_empty() {
+            return Err(Error::new("PLASMA_CORE_REFUSED", "named arguments are not served"));
+        }
+        if stmt.replication_index.is_some() {
+            return Err(Error::new("PLASMA_CORE_REFUSED", "replication is not served"));
+        }
+        if let Err(refused) = self.allow.check(&stmt.sql, stmt.args.len()) {
+            // The statement goes to the log, not to the answer: it is our own SQL (the allowlist
+            // is a list of it), it carries no arguments, and an operator chasing a refusal needs
+            // to see which statement was refused rather than only that one was.
+            eprintln!("store refused ({} args): {}", stmt.args.len(), stmt.sql);
+            return Err(Error::new("PLASMA_CORE_REFUSED", refused.0));
+        }
+        let want_rows = stmt.want_rows.unwrap_or(true);
+        exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows)
+    }
+
+    fn one_error(&self, error: Error) -> http::Response {
+        http::Response::json(
+            200,
+            &PipelineResp {
+                baton: None,
+                base_url: None,
+                results: vec![StreamResult::Error { error }],
+            },
+        )
+    }
+
+    /// Verify a request's `Authorization` header.
+    pub fn authenticate(&self, header: Option<&str>) -> Result<Authenticated, auth::AuthError> {
+        self.keys
+            .read()
+            .expect("identities")
+            .verify_header(header, now_secs(), &self.audience)
+    }
+}
+
+// ---- small shared helpers ------------------------------------------------------------------
+
+/// Seconds since the Unix epoch. A clock that is before the epoch is a broken clock, and token
+/// checks would be meaningless, so it is treated as 0 and every token then looks expired.
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Drive one engine future to completion on this thread.
+///
+/// The engine's futures make progress when polled — it does its own IO — so this is all the
+/// runtime the server needs, and the repository stays free of one. The first polls spin, then it
+/// sleeps in short naps so a slow statement does not burn a core.
+pub fn drive<F: Future>(fut: F) -> F::Output {
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let mut fut = pin!(fut);
+    let mut spins = 0u32;
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+        spins += 1;
+        if spins < 64 {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+}
+
+/// Standard base64, unpadded on the way out (what the client emits), padding tolerated on the way
+/// in (what it accepts).
+pub fn b64_encode(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD_NO_PAD.encode(bytes)
+}
+
+pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(text.trim_end_matches('='))
+        .ok()
+}
+
+pub fn b64url_encode(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn b64url_decode(text: &str) -> Result<Vec<u8>, auth::AuthError> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text.trim_end_matches('='))
+        .map_err(|_| auth::AuthError::Malformed)
+}
+
+/// Make `Value` reachable for tests that build requests.
+pub use protocol::Value as WireValue;

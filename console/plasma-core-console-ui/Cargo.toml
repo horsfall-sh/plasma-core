@@ -1,0 +1,85 @@
+# A SEPARATE WORKSPACE on purpose.
+#
+# The UI's third-party tree (leptos, wasm-bindgen, web-sys, js-sys) is allowed for the UI only.
+# Keeping this crate out of the root workspace means that tree never enters the root Cargo.lock,
+# never reaches `cargo build`/`cargo test` for the bus, the proto or the verifier, and cannot
+# quietly become a dependency of anything that runs server-side. Same reasoning as
+# `research/storage-libsql`, which the root excludes for the same kind of reason.
+#
+# Consequence to know: `cargo test` at the repo root does NOT run this crate's tests. Run
+# `cargo test --manifest-path console/plasma-core-console-ui/Cargo.toml` (the layout tests are native
+# and need no browser), which is what console/build-ui.sh does.
+[workspace]
+
+[package]
+name = "plasma-core-console-ui"
+description = "The console's browser UI: Leptos CSR, with the ledger timeline laid out in Rust and drawn on a canvas. It verifies through plasma-core-console-verify, which is this repo's own plasma-core-proto -- the UI never re-implements a check."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "AGPL-3.0-only"
+publish = false          # in-house: never published (operator rule 2026-11-08)
+
+[lib]
+name = "plasma_core_console_ui"
+path = "src/lib.rs"
+
+# One binary, mounted by trunk. The UI is a leaf: nothing in the repo depends on it.
+[[bin]]
+name = "plasma-core-console-ui"
+path = "src/main.rs"
+
+[dependencies]
+# The verifier, as a plain Rust dependency. This is the whole point: one implementation of the
+# signature, chain and Merkle checks, shared with the raw-ABI wasm the static export uses.
+plasma-core-console-verify = { path = "../plasma-core-console-verify" }
+
+# Times are shown in Eastern, which needs a real tz database: the offset is -5 for part of the
+# year and -4 for the rest, and the changeover dates are policy, not arithmetic. chrono-tz carries
+# the IANA database, so the EST/EDT switch is right without this crate knowing anything about it.
+#
+# No `clock` feature: the console never asks what time it is now, only what a recorded second
+# means, so nothing here reaches for the host clock or the JS Date object.
+#
+# `filter-by-regex` compiles in only the zones matching CHRONO_TZ_TIMEZONE_FILTER, which is set
+# in .cargo/config.toml beside this file. Measured 2026-11-11 on wasm32, opt-level="z", the same
+# program differing only in this dependency: chrono alone 128,506 bytes; chrono-tz with every
+# zone 1,030,023; chrono-tz filtered to America/New_York 141,438. All 400-odd zones cost 901,517
+# bytes to ship one of them, against a UI wasm of ~525,000 -- and this wasm is what a reader
+# downloads before they can check anything (see [profile.release] below).
+#
+# If the filter is ever not applied, the only consequence is a bigger download: the zone data is
+# a superset, so every displayed time is still correct. Size regresses, correctness does not.
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["filter-by-regex"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# UI-only third-party tree. Allowed for the UI by the 2026-11-11 scope change (decision D55),
+# and kept out of plasma-core-console-verify deliberately -- see console/README.md.
+leptos = { version = "0.8.23", features = ["csr"] }
+wasm-bindgen = "0.2.104"
+wasm-bindgen-futures = "0.4.54"
+js-sys = "0.3.81"
+
+[dependencies.web-sys]
+version = "0.3.81"
+features = [
+  "Window", "Document", "Element", "HtmlElement", "DomRect", "CssStyleDeclaration",
+  "Request", "RequestInit", "Response", "Headers",
+  "HtmlCanvasElement", "CanvasRenderingContext2d", "TextMetrics", "MouseEvent", "console",
+]
+
+# Size is a correctness property here: this wasm is what a reader downloads before they can check
+# anything, and 2 MB of debug symbols is a page nobody waits for.
+[profile.release]
+opt-level = "z"
+# NOT `strip = true`, and this one is counter-intuitive: stripping removes the `target_features`
+# custom section, wasm-bindgen then cannot tell wasm-opt which Wasm features are enabled, and
+# wasm-opt fails validation outright -- "memory.copy operations require bulk memory operations".
+# Measured 2026-11-11. wasm-opt -Oz does the stripping instead, which is what it is for.
+#
+# NOT lto/codegen-units=1/panic=abort either: all three fail to COMPILE the libcrux/zeroize/subtle
+# chain for wasm32-unknown-unknown, measured the same day while sizing the raw-ABI verifier.
+# Do not re-add any of these without re-measuring.

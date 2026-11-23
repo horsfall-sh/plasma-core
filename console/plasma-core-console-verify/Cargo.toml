@@ -1,0 +1,30 @@
+[package]
+name = "plasma-core-console-verify"
+description = "The console's browser-side verifier: this repo's own plasma-core-proto ledger and checkpoint verification, compiled to wasm32-unknown-unknown behind a raw C ABI, so the console's reader verifies with the same code as the bus rather than a second implementation of it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "plasma_core_console_verify"
+# cdylib for the browser; rlib so the workspace's own `cargo test`/`clippy` can see it natively.
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+plasma-core-proto = { path = "../../proto/plasma-core-proto" }
+plasma-core-crypto = { path = "../../crypto/plasma-core-crypto" }
+ed25519-dalek.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# the canary test reads spec/vectors and recomputes a Merkle root the way the vector means it
+hex.workspace = true
+serde_json.workspace = true
+plasma-core-crypto = { path = "../../crypto/plasma-core-crypto" }
+# tests/unknown_kind.rs signs an entry of a kind the protocol crate will not write
+ciborium.workspace = true

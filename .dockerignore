@@ -1,0 +1,7 @@
+# The build copies the workspace; these would make the context large and the layer cache useless.
+target/
+.git/
+.claude/
+research/
+deploy/single-box/dev/
+**/*.wasm

@@ -1,0 +1,43 @@
+# Routing for the console, on BOTH hosts (A-084).
+#
+#   console.example.com   the primary host. Needs `35-gateway-example.yaml` AND its
+#                               cert Secret; until both exist this host simply does not route.
+#   console.example.net     a TEMPORARY MIRROR that works today, because it is covered by the
+#                               existing `wildcard-example-net-tls` wildcard on istio-frontdoor. It is
+#                               here so the console is reachable before the new certificate is
+#                               issued, and it is expected to be removed once the primary host
+#                               works. Say so in the README rather than leaving a second
+#                               permanent name nobody decided to keep.
+#
+# Both gateways are listed. A VirtualService that names a Gateway which does not exist yet is not
+# an error: the routes for the missing gateway are not programmed and the other host keeps
+# working, which is what makes applying this before the cert safe.
+#
+# This object lives in istio-system because every other VirtualService on this cluster does
+# (every other service
+# host), and the destination is therefore written as a fully qualified service name.
+#
+# Note for anyone checking this live: `kubectl get gateways` resolves to the Kubernetes Gateway
+# API CRD on this cluster and reports "No resources found". Istio's objects need the explicit
+# group: `kubectl get gateways.networking.istio.io -A`.
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: plasma-core-console
+  namespace: istio-system
+  labels:
+    app.kubernetes.io/name: plasma-core-console
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  hosts:
+    - console.example.com
+    - console.example.net
+  gateways:
+    - console-example
+    - istio-frontdoor
+  http:
+    - route:
+        - destination:
+            host: plasma-core-console.example.test
+            port:
+              number: 8088

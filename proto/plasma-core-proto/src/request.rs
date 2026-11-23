@@ -1,0 +1,1153 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Requests (protocol §7): the COSE_Sign1 payload `{1: v, 2: op, 3: snd, 4: nonce, 5: ts, 6: args,
+//! 7: att?}` with purpose `req`, and the per-op argument tables of §7.1. Replay protection,
+//! status, signature and the op's effect are the bus's (§7.4); this module gets the bytes right
+//! and rejects what the tables forbid, naming the field.
+
+use crate::header::{MAX_ATT, MAX_BODY, MAX_ENVELOPE};
+use crate::{Error, Message, id, topic};
+use ciborium::Value;
+use serde::{Deserialize, Serialize};
+use plasma_core_crypto::canonical;
+
+/// `pickup.max` cap and `pickup.wait_ms` cap (§7.1).
+pub const MAX_PICKUP: u64 = 16;
+pub const MAX_WAIT_MS: u64 = 30_000;
+/// `nack.reason` is a short token-ish string, never free text about the message.
+pub const MAX_REASON: usize = 64;
+/// `ledger_get`: entries per page (§7.1).
+pub const MAX_LEDGER_PAGE: u64 = 256;
+/// `checkpoint_put`: note size in bytes (§7.1).
+pub const MAX_NOTE: usize = 4096;
+/// Request size cap on the wire (the signed COSE_Sign1), §7: a `send` carries a Message and may
+/// carry `att`, so the largest envelope + the largest body + the largest `att` + 1 KiB for the
+/// rest of the payload and the COSE_Sign1 frame. Built from its parts so it cannot fall below
+/// a legal request again (Q3-18: the old `4096 + 256 KiB + 1024` refused a send with a 2 KiB `att`).
+pub const MAX_REQUEST: usize = MAX_ENVELOPE + MAX_BODY as usize + MAX_ATT + 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Op {
+    Send,
+    Pickup,
+    Ack,
+    Nack,
+    Hold,
+    TxnState,
+    Subscribe,
+    Unsubscribe,
+    Checkin,
+    InboxSummary,
+    RegistryGet,
+    Verify,
+    Enrol,
+    Admin,
+    LedgerGet,
+    CheckpointPut,
+    /// A-119: one call to a service behind the bus (contract §3). Refused as an unknown op
+    /// while the `svc-switch` record is off or absent.
+    Call,
+    /// A-119: what the caller, or a named identity, may call (contract §3).
+    Options,
+    AuditKeyInfo,
+}
+
+impl Op {
+    pub const ALL: [Op; 19] = [
+        Op::Send,
+        Op::Pickup,
+        Op::Ack,
+        Op::Nack,
+        Op::Hold,
+        Op::TxnState,
+        Op::Subscribe,
+        Op::Unsubscribe,
+        Op::Checkin,
+        Op::InboxSummary,
+        Op::RegistryGet,
+        Op::Verify,
+        Op::Enrol,
+        Op::Admin,
+        Op::LedgerGet,
+        Op::CheckpointPut,
+        Op::Call,
+        Op::Options,
+        Op::AuditKeyInfo,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Op::Send => "send",
+            Op::Pickup => "pickup",
+            Op::Ack => "ack",
+            Op::Nack => "nack",
+            Op::Hold => "hold",
+            Op::TxnState => "txn_state",
+            Op::Subscribe => "subscribe",
+            Op::Unsubscribe => "unsubscribe",
+            Op::Checkin => "checkin",
+            Op::InboxSummary => "inbox_summary",
+            Op::RegistryGet => "registry_get",
+            Op::Verify => "verify",
+            Op::Enrol => "enrol",
+            Op::Admin => "admin",
+            Op::LedgerGet => "ledger_get",
+            Op::CheckpointPut => "checkpoint_put",
+            Op::Call => "call",
+            Op::Options => "options",
+            Op::AuditKeyInfo => "audit_key_info",
+        }
+    }
+    /// The two service ops, which exist only while the switch record is on.
+    pub fn is_svc(self) -> bool {
+        matches!(self, Op::Call | Op::Options)
+    }
+    pub fn parse(s: &str) -> Option<Op> {
+        Op::ALL.into_iter().find(|o| o.as_str() == s)
+    }
+}
+
+/// A delivery channel (§7.1): the caller's inbox, one of its fanout subscriptions, or a shared
+/// work queue (version 1.x).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Channel {
+    Inbox,
+    Sub([u8; 16]),
+    Queue(String),
+}
+
+impl Channel {
+    pub fn parse(s: &str) -> Option<Channel> {
+        if s == "inbox" {
+            return Some(Channel::Inbox);
+        }
+        if let Some(h) = s.strip_prefix("sub:") {
+            if h.len() != 32 || !h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return None;
+            }
+            let v = hex::decode(h).ok()?;
+            return Some(Channel::Sub(v.try_into().ok()?));
+        }
+        if let Some(q) = s.strip_prefix("queue:") {
+            return id::valid_id(q).then(|| Channel::Queue(q.to_string()));
+        }
+        None
+    }
+}
+
+impl core::fmt::Display for Channel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Channel::Inbox => f.write_str("inbox"),
+            Channel::Sub(id) => write!(f, "sub:{}", hex::encode(id)),
+            Channel::Queue(q) => write!(f, "queue:{q}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubMode {
+    Fanout,
+    Queue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Working,
+    Idle,
+    Blocked,
+    Paused,
+}
+
+impl Status {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Status::Working => "working",
+            Status::Idle => "idle",
+            Status::Blocked => "blocked",
+            Status::Paused => "paused",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Status> {
+        match s {
+            "working" => Some(Status::Working),
+            "idle" => Some(Status::Idle),
+            "blocked" => Some(Status::Blocked),
+            "paused" => Some(Status::Paused),
+            _ => None,
+        }
+    }
+}
+
+/// Per-op arguments (§7.1). Registry entries are carried as bytes until the COSE_Sign codec
+/// lands in M2; everything else is typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Args {
+    Send {
+        message: Message,
+    },
+    Pickup {
+        channel: Channel,
+        max: u64,
+        wait_ms: u64,
+    },
+    Ack {
+        channel: Channel,
+        msg_id: [u8; 32],
+        delivery: u64,
+    },
+    Nack {
+        channel: Channel,
+        msg_id: [u8; 32],
+        delivery: u64,
+        reason: String,
+    },
+    /// F4 (§8.5): the claimant has the entry journaled and is still processing it.
+    Hold {
+        channel: Channel,
+        msg_id: [u8; 32],
+        delivery: u64,
+    },
+    TxnState {
+        txn: [u8; 16],
+    },
+    Subscribe {
+        pattern: String,
+        mode: SubMode,
+    },
+    Unsubscribe {
+        sub_id: [u8; 16],
+    },
+    Checkin {
+        status: Status,
+        task_class: String,
+    },
+    InboxSummary,
+    /// The bus's current deployment auditor key set (§6.4); a consistency check, never a pin.
+    AuditKeyInfo,
+    RegistryGet {
+        subject: String,
+    },
+    Verify {
+        envelope: Vec<u8>,
+    },
+    Enrol {
+        entry: Vec<u8>,
+    },
+    Admin {
+        entry: Vec<u8>,
+    },
+    LedgerGet {
+        from: u64,
+        to: u64,
+    },
+    CheckpointPut {
+        note: String,
+    },
+    /// Contract §3. The path grammar and the body size are the bus's checks (they have their
+    /// own codes and a fixed place in the order, contract §6.3); the rest is checked here.
+    Call {
+        path: String,
+        body: Vec<u8>,
+        bct: String,
+        /// Key 4. Absent or `false`; `true` is refused in v1.
+        is_async: Option<bool>,
+        /// Key 5: the caller's sub-agent name, recorded and forwarded, never trusted.
+        squire: Option<String>,
+    },
+    Options {
+        path: String,
+        identity: Option<String>,
+    },
+}
+
+/// The one body content type a v1 call carries (contract §3).
+pub const CALL_BCT: &str = "application/json";
+/// Call body cap in bytes (contract §3). Checked by the bus: `body_too_large`.
+pub const MAX_CALL_BODY: usize = 65_536;
+
+/// `[a-z0-9][a-z0-9-]{0,23}` (contract §3, call arg 5).
+pub fn valid_squire(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 24
+        && b[0] != b'-'
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+impl Args {
+    pub fn op(&self) -> Op {
+        match self {
+            Args::Send { .. } => Op::Send,
+            Args::Pickup { .. } => Op::Pickup,
+            Args::Ack { .. } => Op::Ack,
+            Args::Nack { .. } => Op::Nack,
+            Args::Hold { .. } => Op::Hold,
+            Args::TxnState { .. } => Op::TxnState,
+            Args::Subscribe { .. } => Op::Subscribe,
+            Args::Unsubscribe { .. } => Op::Unsubscribe,
+            Args::Checkin { .. } => Op::Checkin,
+            Args::InboxSummary => Op::InboxSummary,
+            Args::AuditKeyInfo => Op::AuditKeyInfo,
+            Args::RegistryGet { .. } => Op::RegistryGet,
+            Args::Verify { .. } => Op::Verify,
+            Args::Enrol { .. } => Op::Enrol,
+            Args::Admin { .. } => Op::Admin,
+            Args::LedgerGet { .. } => Op::LedgerGet,
+            Args::CheckpointPut { .. } => Op::CheckpointPut,
+            Args::Call { .. } => Op::Call,
+            Args::Options { .. } => Op::Options,
+        }
+    }
+}
+
+/// A request payload. `v` is implicit (1); `op` is implied by `args`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub snd: String,
+    pub nonce: [u8; 16],
+    pub ts: i64,
+    pub args: Args,
+    pub att: Option<Vec<u8>>,
+}
+
+fn int(v: i128) -> Value {
+    Value::Integer(v.try_into().expect("fits"))
+}
+fn ikey(k: i128) -> Value {
+    int(k)
+}
+
+impl Request {
+    pub fn op(&self) -> Op {
+        self.args.op()
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.validate()?;
+        Ok(canonical::encode(&self.to_value()?)?)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Request, Error> {
+        Request::decode_gated(bytes, true)
+    }
+
+    /// As [`Request::decode`], but with `svc_on` false the two service ops are not ops at all:
+    /// they fail exactly where an unknown op name fails, before their arguments are looked at,
+    /// so a bus with the switch off answers them as it always did (contract §3).
+    pub fn decode_gated(bytes: &[u8], svc_on: bool) -> Result<Request, Error> {
+        let v = canonical::decode_strict(bytes)?;
+        let r = Request::from_value_gated(&v, svc_on)?;
+        r.validate()?;
+        Ok(r)
+    }
+
+    pub fn to_value(&self) -> Result<Value, Error> {
+        let args = match &self.args {
+            Args::Send { message } => {
+                // the Message map is nested as a value, not as bytes
+                canonical::decode_strict(&message.encode()?)?
+            }
+            Args::Pickup { channel, max, wait_ms } => Value::Map(vec![
+                (ikey(1), Value::Text(channel.to_string())),
+                (ikey(2), int(*max as i128)),
+                (ikey(3), int(*wait_ms as i128)),
+            ]),
+            Args::Ack {
+                channel,
+                msg_id,
+                delivery,
+            }
+            | Args::Hold {
+                channel,
+                msg_id,
+                delivery,
+            } => Value::Map(vec![
+                (ikey(1), Value::Text(channel.to_string())),
+                (ikey(2), Value::Bytes(msg_id.to_vec())),
+                (ikey(3), int(*delivery as i128)),
+            ]),
+            Args::Nack {
+                channel,
+                msg_id,
+                delivery,
+                reason,
+            } => Value::Map(vec![
+                (ikey(1), Value::Text(channel.to_string())),
+                (ikey(2), Value::Bytes(msg_id.to_vec())),
+                (ikey(3), int(*delivery as i128)),
+                (ikey(4), Value::Text(reason.clone())),
+            ]),
+            Args::TxnState { txn } => Value::Map(vec![(ikey(1), Value::Bytes(txn.to_vec()))]),
+            Args::Subscribe { pattern, mode } => Value::Map(vec![
+                (ikey(1), Value::Text(pattern.clone())),
+                (
+                    ikey(2),
+                    Value::Text(
+                        match mode {
+                            SubMode::Fanout => "fanout",
+                            SubMode::Queue => "queue",
+                        }
+                        .into(),
+                    ),
+                ),
+            ]),
+            Args::Unsubscribe { sub_id } => Value::Map(vec![(ikey(1), Value::Bytes(sub_id.to_vec()))]),
+            Args::Checkin { status, task_class } => Value::Map(vec![
+                (ikey(1), Value::Text(status.as_str().into())),
+                (ikey(2), Value::Text(task_class.clone())),
+            ]),
+            Args::InboxSummary | Args::AuditKeyInfo => Value::Map(vec![]),
+            Args::RegistryGet { subject } => Value::Map(vec![(ikey(1), Value::Text(subject.clone()))]),
+            Args::Verify { envelope } => Value::Map(vec![(ikey(1), Value::Bytes(envelope.clone()))]),
+            Args::Enrol { entry } | Args::Admin { entry } => Value::Map(vec![(ikey(1), Value::Bytes(entry.clone()))]),
+            Args::LedgerGet { from, to } => {
+                Value::Map(vec![(ikey(1), int(*from as i128)), (ikey(2), int(*to as i128))])
+            }
+            Args::CheckpointPut { note } => Value::Map(vec![(ikey(1), Value::Text(note.clone()))]),
+            Args::Call {
+                path,
+                body,
+                bct,
+                is_async,
+                squire,
+            } => {
+                let mut m = vec![
+                    (ikey(1), Value::Text(path.clone())),
+                    (ikey(2), Value::Bytes(body.clone())),
+                    (ikey(3), Value::Text(bct.clone())),
+                ];
+                if let Some(a) = is_async {
+                    m.push((ikey(4), Value::Bool(*a)));
+                }
+                if let Some(s) = squire {
+                    m.push((ikey(5), Value::Text(s.clone())));
+                }
+                Value::Map(m)
+            }
+            Args::Options { path, identity } => {
+                let mut m = vec![(ikey(1), Value::Text(path.clone()))];
+                if let Some(i) = identity {
+                    m.push((ikey(2), Value::Text(i.clone())));
+                }
+                Value::Map(m)
+            }
+        };
+        let mut m = vec![
+            (ikey(1), int(1)),
+            (ikey(2), Value::Text(self.op().as_str().into())),
+            (ikey(3), Value::Text(self.snd.clone())),
+            (ikey(4), Value::Bytes(self.nonce.to_vec())),
+            (ikey(5), int(self.ts as i128)),
+            (ikey(6), args),
+        ];
+        if let Some(a) = &self.att {
+            m.push((ikey(7), Value::Bytes(a.clone())));
+        }
+        Ok(Value::Map(m))
+    }
+
+    pub fn from_value(v: &Value) -> Result<Request, Error> {
+        Request::from_value_gated(v, true)
+    }
+
+    pub fn from_value_gated(v: &Value, svc_on: bool) -> Result<Request, Error> {
+        let Value::Map(m) = v else {
+            return Err(Error::header("request: not a map"));
+        };
+        let mut f: [Option<&Value>; 8] = [None; 8];
+        for (k, val) in m {
+            let Value::Integer(i) = k else {
+                return Err(Error::header("request: non-integer key"));
+            };
+            let i: i128 = (*i).into();
+            if !(1..=7).contains(&i) {
+                return Err(Error::header("request: unknown key"));
+            }
+            f[i as usize] = Some(val);
+        }
+        let req = |k: usize, name: &str| f[k].ok_or_else(|| Error::header(name));
+        if !matches!(req(1, "v")?, Value::Integer(i) if *i == 1.into()) {
+            return Err(Error::header("v"));
+        }
+        let op = match req(2, "op")? {
+            Value::Text(t) => Op::parse(t)
+                .filter(|o| svc_on || !o.is_svc())
+                .ok_or_else(|| Error::header("op"))?,
+            _ => return Err(Error::header("op")),
+        };
+        let snd = match req(3, "snd")? {
+            Value::Text(t) => t.clone(),
+            _ => return Err(Error::header("snd")),
+        };
+        let nonce: [u8; 16] = match req(4, "nonce")? {
+            Value::Bytes(b) => b.as_slice().try_into().map_err(|_| Error::header("nonce"))?,
+            _ => return Err(Error::header("nonce")),
+        };
+        let ts = match req(5, "ts")? {
+            Value::Integer(i) => i64::try_from(i128::from(*i)).map_err(|_| Error::header("ts"))?,
+            _ => return Err(Error::header("ts")),
+        };
+        let Value::Map(am) = req(6, "args")? else {
+            return Err(Error::header("args"));
+        };
+        let att = match f[7] {
+            None => None,
+            Some(Value::Bytes(b)) => Some(b.clone()),
+            Some(_) => return Err(Error::header("att")),
+        };
+        let args = parse_args(op, am)?;
+        Ok(Request {
+            snd,
+            nonce,
+            ts,
+            args,
+            att,
+        })
+    }
+
+    /// Range and grammar rules (§7.1). Structural checks are in [`Request::from_value`].
+    pub fn validate(&self) -> Result<(), Error> {
+        if !id::valid_id(&self.snd) {
+            return Err(Error::header("snd"));
+        }
+        if self.ts < 0 {
+            return Err(Error::header("ts"));
+        }
+        if let Some(a) = &self.att
+            && (a.is_empty() || a.len() > MAX_ATT)
+        {
+            return Err(Error::header("att"));
+        }
+        match &self.args {
+            Args::Send { message } => {
+                // the envelope is parsed and the body checked by the bus (§7.4 step 7); here
+                // only the size caps that keep a bad request cheap
+                if message.envelope.len() > crate::header::MAX_ENVELOPE {
+                    return Err(Error::header("envelope: over 4 KiB"));
+                }
+                if message
+                    .body
+                    .as_ref()
+                    .is_some_and(|b| b.len() as u64 > crate::header::MAX_BODY)
+                {
+                    return Err(Error::BodyTooLarge);
+                }
+            }
+            Args::Pickup { max, wait_ms, .. } => {
+                if *max == 0 || *max > MAX_PICKUP {
+                    return Err(Error::header("pickup.max"));
+                }
+                if *wait_ms > MAX_WAIT_MS {
+                    return Err(Error::header("pickup.wait_ms"));
+                }
+            }
+            Args::Ack { delivery, .. } => {
+                if *delivery == 0 {
+                    return Err(Error::header("ack.delivery"));
+                }
+            }
+            Args::Hold { delivery, .. } => {
+                if *delivery == 0 {
+                    return Err(Error::header("hold.delivery"));
+                }
+            }
+            Args::Nack { delivery, reason, .. } => {
+                if *delivery == 0 {
+                    return Err(Error::header("nack.delivery"));
+                }
+                if reason.is_empty() || reason.len() > MAX_REASON {
+                    return Err(Error::header("nack.reason"));
+                }
+            }
+            Args::Subscribe { pattern, .. } => {
+                if !topic::valid_pattern(pattern) {
+                    return Err(Error::header("subscribe.pattern"));
+                }
+            }
+            Args::Checkin { task_class, .. } => {
+                if !id::valid_token(task_class) {
+                    return Err(Error::header("checkin.task_class"));
+                }
+            }
+            Args::RegistryGet { subject } => {
+                // an identity, a topic pattern or a policy name: all ids or patterns (`admins`
+                // and `svc-switch` are ids too); or a record subject of the A-119 contract §4,
+                // `svc:<service>`, `rule:<id>`, `group:<name>`, whose chain an admin tool needs
+                // for `prev` and a client needs to check a table for itself
+                if !(id::valid_id(subject) || topic::valid_pattern(subject) || crate::svc::Kind::of(subject).is_some())
+                {
+                    return Err(Error::header("registry_get.subject"));
+                }
+            }
+            Args::Verify { envelope } => {
+                if envelope.is_empty() || envelope.len() > crate::header::MAX_ENVELOPE {
+                    return Err(Error::header("verify.envelope"));
+                }
+            }
+            Args::Enrol { entry } | Args::Admin { entry } => {
+                if entry.is_empty() || entry.len() > 16 * 1024 {
+                    return Err(Error::header("entry"));
+                }
+            }
+            Args::LedgerGet { from, to } => {
+                if from >= to || *to - *from > MAX_LEDGER_PAGE {
+                    return Err(Error::header("ledger_get.range"));
+                }
+            }
+            Args::CheckpointPut { note } => {
+                if note.is_empty() || note.len() > MAX_NOTE {
+                    return Err(Error::header("checkpoint_put.note"));
+                }
+            }
+            Args::Call {
+                bct, is_async, squire, ..
+            } => {
+                if bct != CALL_BCT {
+                    return Err(Error::header("call.bct"));
+                }
+                if *is_async == Some(true) {
+                    return Err(Error::header("call.async"));
+                }
+                if squire.as_deref().is_some_and(|s| !valid_squire(s)) {
+                    return Err(Error::header("call.squire"));
+                }
+            }
+            Args::Options { identity, .. } => {
+                if identity.as_deref().is_some_and(|i| !id::valid_id(i)) {
+                    return Err(Error::header("options.identity"));
+                }
+            }
+            Args::TxnState { .. } | Args::Unsubscribe { .. } | Args::InboxSummary | Args::AuditKeyInfo => {}
+        }
+        Ok(())
+    }
+}
+
+fn parse_args(op: Op, am: &[(Value, Value)]) -> Result<Args, Error> {
+    let get = |k: i128| am.iter().find(|(kk, _)| *kk == ikey(k)).map(|(_, v)| v);
+    let expect_keys = |n: usize, name: &str| -> Result<(), Error> {
+        if am.len() != n
+            || am
+                .iter()
+                .any(|(k, _)| !matches!(k, Value::Integer(i) if (1..=n as i128).contains(&i128::from(*i))))
+        {
+            return Err(Error::header(name));
+        }
+        Ok(())
+    };
+    let text = |k: i128, name: &str| -> Result<String, Error> {
+        match get(k) {
+            Some(Value::Text(t)) => Ok(t.clone()),
+            _ => Err(Error::header(name)),
+        }
+    };
+    let uint = |k: i128, name: &str| -> Result<u64, Error> {
+        match get(k) {
+            Some(Value::Integer(i)) => u64::try_from(i128::from(*i)).map_err(|_| Error::header(name)),
+            _ => Err(Error::header(name)),
+        }
+    };
+    fn bytes<const N: usize>(v: Option<&Value>, name: &str) -> Result<[u8; N], Error> {
+        match v {
+            Some(Value::Bytes(b)) => b.as_slice().try_into().map_err(|_| Error::header(name)),
+            _ => Err(Error::header(name)),
+        }
+    }
+    let channel =
+        |name: &str| -> Result<Channel, Error> { Channel::parse(&text(1, name)?).ok_or_else(|| Error::header(name)) };
+    Ok(match op {
+        Op::Send => {
+            // args is the Message map itself: {1: Envelope, 2: body?}
+            let message = Message::decode(&canonical::encode(&Value::Map(am.to_vec()))?)?;
+            Args::Send { message }
+        }
+        Op::Pickup => {
+            expect_keys(3, "pickup.args")?;
+            Args::Pickup {
+                channel: channel("pickup.channel")?,
+                max: uint(2, "pickup.max")?,
+                wait_ms: uint(3, "pickup.wait_ms")?,
+            }
+        }
+        Op::Ack => {
+            expect_keys(3, "ack.args")?;
+            Args::Ack {
+                channel: channel("ack.channel")?,
+                msg_id: bytes::<32>(get(2), "ack.msg_id")?,
+                delivery: uint(3, "ack.delivery")?,
+            }
+        }
+        Op::Nack => {
+            expect_keys(4, "nack.args")?;
+            Args::Nack {
+                channel: channel("nack.channel")?,
+                msg_id: bytes::<32>(get(2), "nack.msg_id")?,
+                delivery: uint(3, "nack.delivery")?,
+                reason: text(4, "nack.reason")?,
+            }
+        }
+        Op::Hold => {
+            expect_keys(3, "hold.args")?;
+            Args::Hold {
+                channel: channel("hold.channel")?,
+                msg_id: bytes::<32>(get(2), "hold.msg_id")?,
+                delivery: uint(3, "hold.delivery")?,
+            }
+        }
+        Op::TxnState => {
+            expect_keys(1, "txn_state.args")?;
+            Args::TxnState {
+                txn: bytes::<16>(get(1), "txn_state.txn")?,
+            }
+        }
+        Op::Subscribe => {
+            expect_keys(2, "subscribe.args")?;
+            let mode = match text(2, "subscribe.mode")?.as_str() {
+                "fanout" => SubMode::Fanout,
+                "queue" => SubMode::Queue,
+                _ => return Err(Error::header("subscribe.mode")),
+            };
+            Args::Subscribe {
+                pattern: text(1, "subscribe.pattern")?,
+                mode,
+            }
+        }
+        Op::Unsubscribe => {
+            expect_keys(1, "unsubscribe.args")?;
+            Args::Unsubscribe {
+                sub_id: bytes::<16>(get(1), "unsubscribe.sub_id")?,
+            }
+        }
+        Op::Checkin => {
+            expect_keys(2, "checkin.args")?;
+            let status = Status::parse(&text(1, "checkin.status")?).ok_or_else(|| Error::header("checkin.status"))?;
+            Args::Checkin {
+                status,
+                task_class: text(2, "checkin.task_class")?,
+            }
+        }
+        Op::InboxSummary => {
+            expect_keys(0, "inbox_summary.args")?;
+            Args::InboxSummary
+        }
+        Op::AuditKeyInfo => {
+            expect_keys(0, "audit_key_info.args")?;
+            Args::AuditKeyInfo
+        }
+        Op::RegistryGet => {
+            expect_keys(1, "registry_get.args")?;
+            Args::RegistryGet {
+                subject: text(1, "registry_get.subject")?,
+            }
+        }
+        Op::Verify => {
+            expect_keys(1, "verify.args")?;
+            match get(1) {
+                Some(Value::Bytes(b)) => Args::Verify { envelope: b.clone() },
+                _ => return Err(Error::header("verify.envelope")),
+            }
+        }
+        Op::LedgerGet => {
+            expect_keys(2, "ledger_get.args")?;
+            Args::LedgerGet {
+                from: uint(1, "ledger_get.from")?,
+                to: uint(2, "ledger_get.to")?,
+            }
+        }
+        Op::CheckpointPut => {
+            expect_keys(1, "checkpoint_put.args")?;
+            Args::CheckpointPut {
+                note: text(1, "checkpoint_put.note")?,
+            }
+        }
+        Op::Call => {
+            // keys 1-3 required, 4 and 5 optional, nothing else (contract §3)
+            let known = am
+                .iter()
+                .all(|(k, _)| matches!(k, Value::Integer(i) if (1..=5).contains(&i128::from(*i))));
+            if !known || (1..=3).any(|k| get(k).is_none()) {
+                return Err(Error::header("call.args"));
+            }
+            let body = match get(2) {
+                Some(Value::Bytes(b)) => b.clone(),
+                _ => return Err(Error::header("call.body")),
+            };
+            let is_async = match get(4) {
+                None => None,
+                Some(Value::Bool(b)) => Some(*b),
+                Some(_) => return Err(Error::header("call.async")),
+            };
+            let squire = match get(5) {
+                None => None,
+                Some(Value::Text(t)) => Some(t.clone()),
+                Some(_) => return Err(Error::header("call.squire")),
+            };
+            Args::Call {
+                path: text(1, "call.path")?,
+                body,
+                bct: text(3, "call.bct")?,
+                is_async,
+                squire,
+            }
+        }
+        Op::Options => {
+            let known = am
+                .iter()
+                .all(|(k, _)| matches!(k, Value::Integer(i) if (1..=2).contains(&i128::from(*i))));
+            if !known || get(1).is_none() {
+                return Err(Error::header("options.args"));
+            }
+            let identity = match get(2) {
+                None => None,
+                Some(Value::Text(t)) => Some(t.clone()),
+                Some(_) => return Err(Error::header("options.identity")),
+            };
+            Args::Options {
+                path: text(1, "options.path")?,
+                identity,
+            }
+        }
+        Op::Enrol | Op::Admin => {
+            expect_keys(1, "entry.args")?;
+            let entry = match get(1) {
+                Some(Value::Bytes(b)) => b.clone(),
+                _ => return Err(Error::header("entry")),
+            };
+            if op == Op::Enrol {
+                Args::Enrol { entry }
+            } else {
+                Args::Admin { entry }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Q3-18: the largest legal `send` (largest envelope, largest body, largest `att`), signed as
+    /// a client signs it, fits under `MAX_REQUEST`.
+    #[test]
+    fn the_largest_legal_send_signed_fits_max_request() {
+        use ed25519_dalek::SigningKey;
+        use plasma_core_crypto::sign;
+        let mut r = base(Args::Send {
+            message: Message {
+                envelope: vec![0xa5; MAX_ENVELOPE],
+                body: Some(vec![0x5a; MAX_BODY as usize]),
+            },
+        });
+        r.snd = "a".repeat(63);
+        r.att = Some(vec![0x33; MAX_ATT]);
+        let payload = r.encode().unwrap();
+        let sk = SigningKey::from_bytes(&[7; 32]);
+        let signed = sign::sign1(
+            &sk,
+            &[9; 16],
+            &sign::content_type("req"),
+            &plasma_core_crypto::domain(&"b".repeat(63), "req"),
+            &payload,
+        )
+        .unwrap();
+        assert!(signed.len() <= MAX_REQUEST, "{} > {}", signed.len(), MAX_REQUEST);
+    }
+
+    fn base(args: Args) -> Request {
+        Request {
+            snd: "heidi".into(),
+            nonce: [1; 16],
+            ts: 1_800_000_000,
+            args,
+            att: None,
+        }
+    }
+
+    #[test]
+    fn every_op_round_trips() {
+        let all = vec![
+            Args::Send {
+                message: Message {
+                    envelope: vec![0xd2, 0x84],
+                    body: Some(vec![1, 2]),
+                },
+            },
+            Args::Pickup {
+                channel: Channel::Inbox,
+                max: 16,
+                wait_ms: 30_000,
+            },
+            Args::Ack {
+                channel: Channel::Sub([7; 16]),
+                msg_id: [9; 32],
+                delivery: 2,
+            },
+            Args::Nack {
+                channel: Channel::Queue("builds".into()),
+                msg_id: [9; 32],
+                delivery: 1,
+                reason: "busy".into(),
+            },
+            Args::Hold {
+                channel: Channel::Inbox,
+                msg_id: [9; 32],
+                delivery: 3,
+            },
+            Args::TxnState { txn: [3; 16] },
+            Args::Subscribe {
+                pattern: "release.#".into(),
+                mode: SubMode::Fanout,
+            },
+            Args::Unsubscribe { sub_id: [4; 16] },
+            Args::Checkin {
+                status: Status::Working,
+                task_class: "qa_gate".into(),
+            },
+            Args::InboxSummary,
+            Args::AuditKeyInfo,
+            Args::RegistryGet { subject: "ivan".into() },
+            Args::Verify { envelope: vec![0xd2] },
+            Args::Enrol {
+                entry: vec![0xd8, 0x62],
+            },
+            Args::Admin {
+                entry: vec![0xd8, 0x62],
+            },
+            Args::LedgerGet { from: 7, to: 263 },
+            Args::CheckpointPut {
+                note: "plasma-core/b/ledger\n1\nAA==\n\n\u{2014} ck AAAAAAAA\n".into(),
+            },
+            Args::Call {
+                path: "/s/svc/memory/homelab/memory_recall".into(),
+                body: b"{}".to_vec(),
+                bct: CALL_BCT.into(),
+                is_async: Some(false),
+                squire: Some("scout-1".into()),
+            },
+            Args::Options {
+                path: "/s/svc/memory/**".into(),
+                identity: Some("victor".into()),
+            },
+        ];
+        assert_eq!(all.len(), Op::ALL.len());
+        for a in all {
+            let r = base(a);
+            let b = r.encode().unwrap();
+            let r2 = Request::decode(&b).unwrap();
+            assert_eq!(r, r2);
+            assert_eq!(r2.encode().unwrap(), b);
+        }
+    }
+
+    #[test]
+    fn rules_name_their_field() {
+        fn err(r: Request) -> String {
+            match r.encode().unwrap_err() {
+                Error::BadHeader(s) => s,
+                e => panic!("{e}"),
+            }
+        }
+        assert!(
+            err(Request {
+                snd: "X".into(),
+                ..base(Args::InboxSummary)
+            })
+            .starts_with("snd")
+        );
+        assert!(
+            err(base(Args::Pickup {
+                channel: Channel::Inbox,
+                max: 17,
+                wait_ms: 0
+            }))
+            .starts_with("pickup.max")
+        );
+        assert!(
+            err(base(Args::Pickup {
+                channel: Channel::Inbox,
+                max: 1,
+                wait_ms: 30_001
+            }))
+            .starts_with("pickup.wait")
+        );
+        assert!(
+            err(base(Args::Ack {
+                channel: Channel::Inbox,
+                msg_id: [0; 32],
+                delivery: 0
+            }))
+            .starts_with("ack.delivery")
+        );
+        assert!(
+            err(base(Args::Subscribe {
+                pattern: "a.**".into(),
+                mode: SubMode::Fanout
+            }))
+            .starts_with("subscribe.pattern")
+        );
+        assert!(
+            err(base(Args::Checkin {
+                status: Status::Idle,
+                task_class: "Free text!".into()
+            }))
+            .starts_with("checkin.task_class")
+        );
+        let call = |bct: &str, is_async, squire: Option<&str>| {
+            base(Args::Call {
+                path: "/s/svc/memory/homelab/memory_recall".into(),
+                body: vec![],
+                bct: bct.into(),
+                is_async,
+                squire: squire.map(Into::into),
+            })
+        };
+        assert!(err(call("text/plain", None, None)).starts_with("call.bct"));
+        assert!(err(call(CALL_BCT, Some(true), None)).starts_with("call.async"));
+        for bad in ["", "-a", "A", "a_b", "abcdefghijklmnopqrstuvwxy"] {
+            assert!(err(call(CALL_BCT, None, Some(bad))).starts_with("call.squire"), "{bad}");
+        }
+        assert!(call(CALL_BCT, None, Some("abcdefghijklmnopqrstuvwx")).encode().is_ok());
+        assert!(
+            err(base(Args::Options {
+                path: "/s/svc/memory/**".into(),
+                identity: Some("Not An Id".into())
+            }))
+            .starts_with("options.identity")
+        );
+        assert_eq!(Channel::parse("sub:zz"), None);
+        assert_eq!(Channel::parse("queue:Builds"), None);
+        assert_eq!(
+            Channel::parse("inbox:heidi"),
+            None,
+            "inbox takes no id: it is the caller's own"
+        );
+        // structural: extra arg key, unknown op, wrong arg type
+        let r = base(Args::TxnState { txn: [3; 16] });
+        let Value::Map(mut m) = r.to_value().unwrap() else {
+            unreachable!()
+        };
+        if let Value::Map(am) = &mut m[5].1 {
+            am.push((ikey(2), int(1)));
+        }
+        let b = canonical::encode(&Value::Map(m)).unwrap();
+        assert!(matches!(Request::decode(&b), Err(Error::BadHeader(s)) if s == "txn_state.args"));
+        let Value::Map(mut m) = r.to_value().unwrap() else {
+            unreachable!()
+        };
+        m[1].1 = Value::Text("fetch".into());
+        let b = canonical::encode(&Value::Map(m)).unwrap();
+        assert!(matches!(Request::decode(&b), Err(Error::BadHeader(s)) if s == "op"));
+    }
+
+    #[test]
+    fn the_service_ops_do_not_exist_while_the_switch_is_off() {
+        let call = base(Args::Call {
+            path: "/s/svc/memory/homelab/memory_recall".into(),
+            body: b"{}".to_vec(),
+            bct: CALL_BCT.into(),
+            is_async: None,
+            squire: None,
+        })
+        .encode()
+        .unwrap();
+        let options = base(Args::Options {
+            path: "/s/svc/memory/**".into(),
+            identity: None,
+        })
+        .encode()
+        .unwrap();
+        // an op name the protocol never had: the reference answer
+        let mut v = base(Args::InboxSummary).to_value().unwrap();
+        if let Value::Map(m) = &mut v {
+            m[1].1 = Value::Text("no_such_op".into());
+        }
+        let unknown = canonical::encode(&v).unwrap();
+        let reference = Request::decode_gated(&unknown, false).unwrap_err().to_string();
+        for b in [&call, &options] {
+            assert!(Request::decode_gated(b, true).is_ok());
+            assert_eq!(Request::decode_gated(b, false).unwrap_err().to_string(), reference);
+        }
+        // off, the arguments are never looked at: a malformed call is the same unknown op
+        let mut bad = base(Args::Options {
+            path: "/s/svc/memory/**".into(),
+            identity: None,
+        })
+        .to_value()
+        .unwrap();
+        if let Value::Map(m) = &mut bad {
+            m[5].1 = Value::Map(vec![(ikey(9), Value::Null)]);
+        }
+        let bad = canonical::encode(&bad).unwrap();
+        assert_eq!(Request::decode_gated(&bad, false).unwrap_err().to_string(), reference);
+        assert!(
+            Request::decode_gated(&bad, true)
+                .unwrap_err()
+                .to_string()
+                .contains("options.args")
+        );
+    }
+
+    #[test]
+    fn registry_get_takes_a_record_subject() {
+        let get = |subject: &str| {
+            base(Args::RegistryGet {
+                subject: subject.into(),
+            })
+            .validate()
+        };
+        for s in [
+            "ivan",
+            "admins",
+            "svc-switch",
+            "svc:memory",
+            "rule:agents-memory",
+            "group:agents",
+            "a.*.b",
+        ] {
+            assert!(get(s).is_ok(), "{s}");
+        }
+        // a prefix alone, an unknown prefix, a name the record grammar refuses
+        for s in ["svc:", "rule:", "group:", "key:memory", "svc:Memory", "svc:a:b", ""] {
+            assert!(get(s).is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn call_arguments_are_a_closed_set() {
+        let v = |extra: Vec<(Value, Value)>, drop: Option<i128>| {
+            let mut args = vec![
+                (ikey(1), Value::Text("/s/svc/memory/homelab/memory_recall".into())),
+                (ikey(2), Value::Bytes(vec![])),
+                (ikey(3), Value::Text(CALL_BCT.into())),
+            ];
+            args.retain(|(k, _)| Some(k) != drop.map(ikey).as_ref());
+            args.extend(extra);
+            let mut r = base(Args::InboxSummary).to_value().unwrap();
+            if let Value::Map(m) = &mut r {
+                m[1].1 = Value::Text("call".into());
+                m[5].1 = Value::Map(args);
+            }
+            canonical::encode(&r).unwrap()
+        };
+        assert!(Request::decode(&v(vec![], None)).is_ok());
+        for k in 1..=3 {
+            assert!(
+                Request::decode(&v(vec![], Some(k)))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("call.args")
+            );
+        }
+        let e = Request::decode(&v(vec![(ikey(6), Value::Null)], None)).unwrap_err();
+        assert!(e.to_string().contains("call.args"), "{e}");
+        let e = Request::decode(&v(vec![(ikey(4), int(0))], None)).unwrap_err();
+        assert!(e.to_string().contains("call.async"), "{e}");
+        let e = Request::decode(&v(vec![(ikey(5), Value::Bytes(vec![1]))], None)).unwrap_err();
+        assert!(e.to_string().contains("call.squire"), "{e}");
+    }
+}

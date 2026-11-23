@@ -1,0 +1,51 @@
+# Only the operator reaches the console (S4b review). Applied with the VirtualService, step 5.
+#
+# WHERE: the ingress gateway, not the console pod. plasma-core-dev has no sidecar injection and no
+# ambient mesh, so a policy selecting the console workload would be accepted by the API server and
+# enforced by nothing -- a control that reads as present and is not. The gateway is the one Envoy
+# every request to the console passes through.
+#
+# WHY A DENY: "ALLOW only the operator" written as an ALLOW on the shared gateway would deny every
+# OTHER host it serves, because an ALLOW policy on a workload refuses whatever it does not match.
+# The same intent, scoped to the console's hosts, is a DENY of every source that is not the
+# operator's. Every other host on the gateway is untouched.
+#
+# THE OPERATOR'S IDENTITY: v0 has no sign-in (README, accepted risk), so the identity available
+# here is the network source the operator connects from: __OPERATOR_CIDR__, filled by pin.sh from
+# the digests file. When oauth2-proxy lands this becomes a `requestPrincipals` rule instead.
+#
+# THE DIRECT PEER, NOT THE CLAIMED CLIENT: the rule matches `ipBlocks` (the address of the TCP peer
+# that reached the gateway), not `remoteIpBlocks`. remoteIpBlocks is read from X-Forwarded-For
+# whenever the gateway's numTrustedProxies is above 0, and then a client that writes its own
+# header passes the DENY. No header can change the direct peer (red-keep, S4b re-read).
+#
+# FAILS CLOSED: if the gateway sees a different peer than expected (SNAT at the LoadBalancer, or a
+# proxy in front of the gateway), the console answers 403 to everyone and nothing else is
+# affected. Before applying, read which peer address the gateway logs for a request from the
+# operator and set OPERATOR_CIDR to cover it. If that peer is a proxy, the block would admit
+# everyone behind the proxy: stop and ask instead of widening it.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: plasma-core-console-operator-only
+  namespace: istio-system
+  labels:
+    app.kubernetes.io/name: plasma-core-console
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  selector:
+    matchLabels:
+      istio: ingressgateway
+  action: DENY
+  rules:
+    - from:
+        - source:
+            notIpBlocks:
+              - __OPERATOR_CIDR__
+      to:
+        - operation:
+            hosts:
+              - console.example.com
+              - console.example.com:*
+              - console.example.net
+              - console.example.net:*

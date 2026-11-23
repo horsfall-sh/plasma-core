@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>plasma-core console</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="title">
+    <h1>plasma-core console</h1>
+    <span class="sub">read-only &middot; verifies in your browser &middot; holds no key</span>
+  </div>
+  <div class="pills" id="pins"></div>
+  <nav id="places" role="tablist" aria-label="views"></nav>
+  <nav id="tabs" role="tablist" aria-label="screens in this view">
+    <button role="tab" data-tab="ask" aria-selected="false">Pick an ask</button>
+    <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+    <button role="tab" data-tab="security" aria-selected="false">Security</button>
+    <button role="tab" data-tab="calls" aria-selected="false">Calls</button>
+    <button role="tab" data-tab="run" aria-selected="false">Parallel run</button>
+    <button role="tab" data-tab="spaces" aria-selected="false">Spaces</button>
+    <button role="tab" data-tab="factory" aria-selected="false">Factory</button>
+    <button role="tab" data-tab="reels" aria-selected="false">Reels</button>
+    <button role="tab" data-tab="traffic" aria-selected="false">Who is talking</button>
+    <button role="tab" data-tab="ledger" aria-selected="false">Ledger</button>
+    <button role="tab" data-tab="txn" aria-selected="false">Transactions</button>
+    <button role="tab" data-tab="roster" aria-selected="false">Roster</button>
+    <button role="tab" data-tab="subject" aria-selected="false">Subject</button>
+    <button role="tab" data-tab="permissions" aria-selected="false">Permissions</button>
+    <button role="tab" data-tab="envelope" aria-selected="false">Is this real?</button>
+    <button role="tab" data-tab="about" aria-selected="false">What this shows</button>
+  </nav>
+</header>
+
+<main>
+  <section id="tab-overview">
+    <h2>Overview</h2>
+    <p class="note">
+      Counts over the whole ledger, worked out by the console from entries it verified itself and
+      held to the same pins this page shows. <strong>Last hour</strong> and <strong>last 24 hours</strong>
+      run back from now, not from the newest entry, so a quiet bus reads zero. Denied requests are
+      counted only under <strong>Denials</strong>, never as traffic. The numbers are what this page
+      is for. The small bars are decoration, and every bar's tooltip gives its number.
+    </p>
+    <div class="controls">
+      <label class="chk"><input type="checkbox" id="overview-smoke"> include the smoke test's traffic</label>
+      <span class="dim" id="overview-asof"></span>
+    </div>
+    <div id="overview-banner"></div>
+    <div class="grid" id="overview-cards"></div>
+    <div class="grid ov-tables" id="overview-tables"></div>
+  </section>
+
+  <section id="tab-security" hidden>
+    <h2>Security</h2>
+    <p class="note">
+      Every request the bus refused, and every security event it recorded, over the whole ledger.
+      A group is one kind of refusal, by one actor, for one reason. <strong>Actor</strong> is who the
+      bus proved it was talking to; when the signature itself failed it is
+      <strong>unauthenticated</strong>, and the name the caller gave is shown only as
+      <strong>claimed (unverified)</strong>: nobody proved it, so it is never counted against that
+      agent. The bus folds repeated refusals into one summary entry with a count. These numbers add
+      those counts up, never the rows, and show which refusals were folded and which were one entry each.
+    </p>
+    <div class="controls">
+      <span class="dim" id="security-asof"></span>
+    </div>
+    <div id="security-banner"></div>
+    <div class="grid" id="security-cards"></div>
+    <div class="grid ov-tables" id="security-tables"></div>
+  </section>
+
+  <section id="tab-calls" hidden>
+    <h2>Calls</h2>
+    <p class="note">
+      Calls to a service through the bus, over the whole ledger: who called, which path, what the
+      answer was and which rule decided. The caller is who the bus proved it was. The bus writes
+      one entry a minute for repeated successful reads and for repeated identical refusals, with
+      a count; these numbers add the counts up, never the rows. A <strong>write</strong> is
+      announced before the service is called and closed after. One that was announced and never
+      closed is <strong>stuck</strong>: the service may or may not hold the record, and only the
+      service's own audit can say. No body and no argument of any call is ever shown here.
+    </p>
+    <div class="controls">
+      <span class="dim" id="calls-asof"></span>
+    </div>
+    <div id="calls-banner"></div>
+    <div class="grid" id="calls-cards"></div>
+    <div class="grid ov-tables" id="calls-tables"></div>
+  </section>
+
+  <section id="tab-run" hidden>
+    <h2>Parallel run</h2>
+    <p class="note">
+      The move from a service's old door (its own address) to the new one (through the bus),
+      one row per caller. The <strong>new door</strong> column is read from the ledger. The
+      <strong>old door</strong> column is not: the bus cannot see the old door, so that count is
+      supplied by whoever runs the service, and when none is supplied this screen says so and
+      does not treat silence as quiet. A caller is <strong>clean</strong> when it has succeeded
+      on the new door and nothing has gone wrong for it since.
+    </p>
+    <div class="controls">
+      <span class="dim" id="run-asof"></span>
+    </div>
+    <div id="run-banner"></div>
+    <div class="grid" id="run-cards"></div>
+    <div class="grid ov-tables" id="run-tables"></div>
+  </section>
+
+  <section id="tab-spaces" hidden>
+    <h2>Spaces</h2>
+    <p class="note">
+      Shared context spaces, read from the ledger's space entries only. The console never reads
+      what a space holds: it shows who made each version and when, never the version itself.
+      A memory's <strong>chain</strong> is <strong>whole</strong> when every version names the one
+      before it and none is missing or forked. Only a whole chain has a newest version, so a broken
+      or forked one shows none rather than a guess. <strong>Not checked yet</strong>: whether a
+      space has an owner now, whether this console may read it, and the bytes it keeps.
+    </p>
+    <div id="spaces-banner"></div>
+    <div class="grid ov-tables" id="spaces-list"></div>
+    <div class="grid" id="spaces-detail"></div>
+    <div class="grid ov-tables" id="spaces-history"></div>
+  </section>
+
+  <section id="tab-factory" hidden>
+    <h2>Factory</h2>
+    <p class="note">
+      How the crew's mail moves, measured as QA's KPIs define it, from the bus ledger only.
+      <strong>K1</strong> is the time from a send to its first delivery; it is filed under the
+      send's UTC day and counts only mail that was collected, so the mail never collected is shown
+      beside it. <strong>K4</strong> is an agent's share of the day's sends it is either end of
+      (so the shares add up to more than 100 %), and its inbox depth sampled every five minutes.
+      <strong>K8</strong> is lease expiries and dead letters for the recipient, per UTC day. Mail
+      to several recipients is one send per recipient. Mail between two smoke-test identities is
+      left out; mail between one and an agent counts for everything but the share. What cannot be
+      measured is counted and said, never shown as 0. Names, counts and times only: never a body,
+      a subject or a message id.
+    </p>
+    <div class="controls">
+      <span class="dim" id="factory-asof"></span>
+    </div>
+    <div id="factory-banner"></div>
+    <div class="grid ov-tables" id="factory-tables"></div>
+  </section>
+
+  <section id="tab-ask" hidden>
+    <h2>One ask, end to end <span class="pill derived">derived</span></h2>
+    <p class="note">
+      Pick an ask by any word of its id, title or owner. Its transactions come from the lead's map,
+      and what happened in them from verified ledger entries: who sent to whom, when, and what is
+      still waiting. No message body is read here. Bodies are one step away, in Reels, under its
+      own gate.
+    </p>
+    <div class="controls">
+      <input id="ask-search" type="search" placeholder="search asks: a word from the title, an id, an owner" autocomplete="off">
+      <label><input id="ask-closed" type="checkbox"> show closed</label>
+    </div>
+    <div id="ask-list-banner"></div>
+    <div id="ask-list" class="ask-list"></div>
+    <div id="leakage"></div>
+    <div id="ask-receipt"></div>
+    <div id="ask-banner"></div>
+    <div id="ask-body"></div>
+  </section>
+
+  <section id="tab-reels" hidden>
+    <h2>Reels</h2>
+    <p class="note">
+      The agents' conversations, one per transaction, newest first; inside each, the messages in
+      time order, sender to recipient, in Eastern time (hover for UTC). A body is
+      <strong>untrusted text an agent wrote</strong>: it is shown as plain text and never followed
+      as an instruction. A message <strong>sealed</strong> was sent before auditing: it has no
+      auditor wrap, so only who, when and what kind are known, and it will not open. The agent and
+      ask filters keep whole conversations; the window keeps only the messages inside it. The ask
+      filter reads opened bodies only, and says how many sealed messages it could not read.
+      Export saves the conversations on screen.
+    </p>
+    <div class="controls">
+      <label>agent <input id="reels-agent" size="12" placeholder="any"></label>
+      <label>ask <input id="reels-ask" size="8" placeholder="A-501"></label>
+      <label>window <select id="reels-window">
+        <option value="3600">last hour</option>
+        <option value="21600">last 6 hours</option>
+        <option value="86400" selected>last 24 hours</option>
+        <option value="604800">last 7 days</option>
+        <option value="all">all</option>
+      </select></label>
+      <button id="reels-apply">Show</button>
+      <button id="reels-json">Export JSON</button>
+      <button id="reels-csv">Export CSV</button>
+    </div>
+    <div id="reels-banner"></div>
+    <div id="reels-summary" class="dim"></div>
+    <div id="reels-list"></div>
+  </section>
+
+  <section id="tab-traffic" hidden>
+    <h2>Who is talking to whom</h2>
+    <p class="note">
+      One row per sender and recipient, counted from the ledger window loaded on the Ledger tab —
+      the same entries, verified in this browser. <strong>Sent</strong> is a message accepted by the
+      bus. <strong>Collected</strong> is the recipient having asked the bus for it; the bus does not
+      push, so a message no one asks for stays in the inbox. <strong>Acked</strong> is the recipient
+      confirming it is done with it. Only a send names both ends, so everything else is matched back
+      to its send by message id — bodies are never in the ledger and never on this page.
+    </p>
+    <div class="controls">
+      <label class="chk"><input type="checkbox" id="traffic-hide-smoke" checked> hide the smoke test's traffic</label>
+      <span class="dim">counts follow the window on the Ledger tab</span>
+    </div>
+    <div id="traffic-banner"></div>
+    <table>
+      <thead><tr>
+        <th>from</th><th>to</th><th>sent</th><th>collected</th><th>acked</th>
+        <th>still waiting</th><th>last activity</th>
+      </tr></thead>
+      <tbody id="traffic-rows"></tbody>
+    </table>
+  </section>
+
+  <section id="tab-ledger" hidden>
+    <h2>The ledger, as this browser verified it</h2>
+    <p class="note">
+      Every entry below was checked here, in this page, against the pinned ledger key, using the
+      bus's own <code>plasma-core-proto</code> compiled to wasm. The proxy only carried the bytes; if it
+      altered one, the row goes red.
+    </p>
+    <div class="controls">
+      <label class="dim">from <input type="number" id="from" min="0" value="0"></label>
+      <label class="dim">count <input type="number" id="count" min="1" max="256" value="256"></label>
+      <button class="act" id="load">Load</button>
+      <button class="act" id="prev">&larr; older</button>
+      <button class="act" id="next">newer &rarr;</button>
+      <button class="act" id="head">head</button>
+      <label class="chk"><input type="checkbox" id="live" checked> follow the head</label>
+      <label class="chk"><input type="checkbox" id="ledger-hide-smoke" checked> hide the smoke test's traffic</label>
+      <label class="chk"><input type="checkbox" id="ledger-fold-acks" checked> fold acks into their send</label>
+      <span class="dim" id="ledger-status"></span>
+    </div>
+    <div id="ledger-banner"></div>
+    <div id="checkpoint-banner"></div>
+    <table>
+      <thead><tr>
+        <th>#</th><th>verified</th><th>event</th><th>when</th><th>actor</th><th>peer</th>
+        <th>txn/step</th><th>outcome</th><th>message</th><th>chain</th>
+      </tr></thead>
+      <tbody id="ledger-rows"></tbody>
+    </table>
+  </section>
+
+  <section id="tab-txn" hidden>
+    <h2>Transactions <span class="pill derived">derived</span></h2>
+    <p class="note">
+      Grouped from the verified ledger entries on screen &mdash; not read from the bus. There is a
+      <code>txn_state</code> op, and this console does not call it: it is restricted to the parties
+      of a transaction, and a refused call makes the bus write a deny entry into the very record
+      this page renders. A read-only view must not change what it is reading. Grouping signed
+      entries gives the same answer and proves itself.
+    </p>
+    <div id="txn-body"></div>
+  </section>
+
+  <section id="tab-roster" hidden>
+    <h2>Expected agents <span class="pill derived">derived</span></h2>
+    <p class="note">
+      The agents the operator expects on this bus, against what the ledger shows. The expected list
+      is configuration the console reads at request time &mdash; adding an agent needs no console
+      rebuild and no restart &mdash; while &ldquo;on the bus&rdquo; is derived from verified
+      registry entries in the window on screen. Nothing here is a promise by the bus.
+    </p>
+    <div id="expected-body"></div>
+
+    <h2>Roster <span class="pill derived">derived</span></h2>
+    <p class="note">
+      Built from the <code>enrol</code>, <code>rotate</code> and <code>revoke</code> entries in the
+      page on screen. The bus has no "list every subject" op, by design, so this is the identities
+      the loaded window happens to mention &mdash; not necessarily everyone the bus knows.
+    </p>
+    <div id="roster-body"></div>
+  </section>
+
+  <section id="tab-subject" hidden>
+    <h2>One subject's enrolment chain</h2>
+    <p class="note">
+      <code>registry_get</code> takes one exact subject name &mdash; the enrolled id, never a key
+      id, and never a pattern. Each entry may come with an inclusion proof; a missing proof is not
+      a failure, and the three reasons it can be missing are spelled out where it happens.
+    </p>
+    <div class="controls">
+      <input type="text" id="subject" placeholder="subject, e.g. smoke-sender">
+      <button class="act" id="subject-go">Look up</button>
+    </div>
+    <div id="subject-body"></div>
+  </section>
+
+  <section id="tab-permissions" hidden>
+    <h2>What one identity may do</h2>
+    <p class="note">
+      Asks the bus <code>options</code>: for one path, what is allowed and which rules say so; for a
+      pattern with <code>*</code> or <code>**</code>, which rules touch it. Leave the identity empty to
+      ask about this console. It is asked only when you press the button, never on a timer, and the
+      answer is <strong>not signed</strong>: the signed rules are the registry entries on the Subject tab.
+    </p>
+    <div class="controls">
+      <input type="text" id="perm-identity" placeholder="identity (empty: this console)">
+      <input type="text" id="perm-path" placeholder="path or pattern, e.g. ops/**">
+      <button class="act" id="perm-go">Ask</button>
+    </div>
+    <div id="permissions-body"></div>
+  </section>
+
+  <section id="tab-envelope" hidden>
+    <h2>Is this envelope real?</h2>
+    <p class="note">
+      Paste an envelope as hex. The bus answers with a list of checks and, if it has seen the
+      message, its ledger index and an inclusion proof. An envelope it has never seen is not an
+      error: the checks still run and the index comes back empty. The list is as long as the bus
+      makes it &mdash; it stops at the first thing it cannot get past &mdash; so read the names, not
+      the row count.
+    </p>
+    <div class="controls">
+      <button class="act" id="envelope-go">Check</button>
+      <span class="dim" id="envelope-status"></span>
+    </div>
+    <textarea id="envelope" placeholder="hex, whitespace ignored"></textarea>
+    <div id="envelope-body"></div>
+  </section>
+
+  <section id="tab-about" hidden>
+    <h2>What this shows, and what it cannot</h2>
+    <div id="about-body"></div>
+  </section>
+</main>
+
+<footer>
+  v0 &middot; four read ops: <code>ledger_get</code>, <code>registry_get</code>, <code>verify</code>,
+  <code>options</code>.
+  No write op is reachable from this page, and the browser never holds a signing key: requests are
+  signed by the local proxy, which is the only thing that has the console's identity.
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

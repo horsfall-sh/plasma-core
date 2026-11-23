@@ -1,0 +1,42 @@
+spin_manifest_version = 2
+
+[application]
+name = "plasma-core-single-box"
+version = "1.0.0"
+description = "plasma-core bus, single-box developer deployment: one Spin component over hosted SQLite (mvp-plan A2.10)."
+
+[variables]
+bus_id = { default = "single-box" }
+bootstrap_pin = { required = true }
+ledger_key = { required = true, secret = true }
+bootstrap_entries = { default = "" }
+# §10.3: identities allowed ledger_get/checkpoint_put; the checkpoint key; witness keys (verifier-key strings, comma-separated)
+auditors = { default = "" }
+checkpoint_key = { default = "" }
+witness_keys = { default = "" }
+audit_mode = { default = "off" }
+audit_canary = { default = "" }
+
+[[trigger.http]]
+route = "/v1/..."
+component = "bus"
+
+[component.bus]
+source = "../../target/wasm32-wasip2/release/plasma_core_core.wasm"
+allowed_outbound_hosts = []
+sqlite_databases = ["default"]
+
+[component.bus.variables]
+bus_id = "{{ bus_id }}"
+bootstrap_pin = "{{ bootstrap_pin }}"
+ledger_key = "{{ ledger_key }}"
+bootstrap_entries = "{{ bootstrap_entries }}"
+auditors = "{{ auditors }}"
+checkpoint_key = "{{ checkpoint_key }}"
+witness_keys = "{{ witness_keys }}"
+audit_mode = "{{ audit_mode }}"
+audit_canary = "{{ audit_canary }}"
+
+[component.bus.build]
+command = "cargo build -p plasma-core-core --target wasm32-wasip2 --release"
+workdir = "../.."

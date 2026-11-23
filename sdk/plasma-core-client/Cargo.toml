@@ -1,0 +1,32 @@
+[package]
+name = "plasma-core-client"
+description = "plasma-core client SDK types and signer state machine (spec/client-api.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+plasma-core-crypto = { path = "../../crypto/plasma-core-crypto" }
+plasma-core-proto = { path = "../../proto/plasma-core-proto" }
+serde.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+ciborium.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] } # the journal (client-api §4.1)
+ureq = { version = "3", default-features = false }
+
+[features]
+# Test hooks on the signer (kill points, clock, auditor pins, writable journal). Never enabled
+# by a dependent's normal build; the crate's own tests turn it on below.
+testkit = []
+
+[dev-dependencies]
+plasma-core-client = { path = ".", features = ["testkit"] }
+serde_json.workspace = true
+plasma-core-core = { path = "../../core/plasma-core-core", features = ["testkit"] } # an in-process bus for the view and signer tests
+plasma-core-store = { path = "../../store/plasma-core-store" } # plain HTTP: TLS between a client and the bus is a deployment duty (threat-model B2)

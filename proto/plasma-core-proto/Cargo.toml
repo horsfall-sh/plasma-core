@@ -1,0 +1,21 @@
+[package]
+name = "plasma-core-proto"
+description = "plasma-core protocol objects: envelope header and Message codecs with every §5 rule, ids, topics (spec/protocol.md). Shared by the bus, the signer and the SDK."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+plasma-core-crypto = { path = "../../crypto/plasma-core-crypto", default-features = false }
+ed25519-dalek.workspace = true   # VerifyingKey for the §7.4 signature step
+ciborium.workspace = true
+serde.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+plasma-core-crypto = { path = "../../crypto/plasma-core-crypto", features = ["kem-libcrux", "seal"] } # the vector generator seals a real body
+ed25519-dalek.workspace = true
+serde_json.workspace = true

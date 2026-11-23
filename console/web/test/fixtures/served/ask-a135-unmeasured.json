@@ -1,0 +1,77 @@
+{
+  "ask": {
+    "id": "A-135",
+    "title": "Hook chain and measurement",
+    "status": "building",
+    "owner": "kyle, quinn",
+    "open": true
+  },
+  "trails": [],
+  "edges": [],
+  "waiting_on": [],
+  "unseen_txns": [
+    "a1350000000000000000000000000000",
+    "a1350000000000000000000000000001",
+    "a1350000000000000000000000000002",
+    "a1350000000000000000000000000003",
+    "a13500000000000000000000000000ff"
+  ],
+  "measure": {
+    "ask": "A-135",
+    "total": {
+      "cell": null,
+      "messages": 0,
+      "held": 0,
+      "flagged": 0,
+      "bytes": null,
+      "bytes_measured": 0,
+      "first_sent": null,
+      "last_sent": null,
+      "to_pickup": {
+        "measured": 0,
+        "of": 0,
+        "median": null,
+        "max": null
+      },
+      "to_ack": {
+        "measured": 0,
+        "of": 0,
+        "median": null,
+        "max": null
+      },
+      "rounds": null,
+      "commits": [],
+      "merged": {
+        "count": 0,
+        "first": null,
+        "last": null,
+        "after": null
+      },
+      "live": {
+        "count": 0,
+        "first": null,
+        "last": null,
+        "after": null
+      }
+    },
+    "cells": [],
+    "tokens": null,
+    "stuck": [],
+    "results_measured": false,
+    "results_claimed": 0
+  },
+  "measure_left_out": 0,
+  "listed": true,
+  "index": {
+    "folded": 0,
+    "next": 0,
+    "size": 0,
+    "refused": 0,
+    "unknown": 0,
+    "unattributed": 0,
+    "owner_channel": 0,
+    "chain_ok": true,
+    "behind": 0
+  },
+  "refresh_error": null
+}

@@ -1,0 +1,54 @@
+# DO NOT APPLY THIS FILE UNTIL THE CERT SECRET EXISTS.
+# Required first: Secret `console-example-tls` in namespace istio-system (the
+# ingressgateway's namespace -- a `credentialName` for SIMPLE TLS is read from there, not from
+# the application namespace). It comes from a Let's Encrypt DNS-01 certificate at the DNS provider,
+# which waits on an operator-supplied API token; the cluster administrator adds the issuer and the Certificate.
+#
+# WHY A SECOND GATEWAY INSTEAD OF A SERVER BLOCK ON `istio-frontdoor`.
+# As read live, istio-frontdoor (istio-system) serves ONLY
+# `*.example.net`:
+#   443/HTTPS  SIMPLE, credentialName wildcard-example-net-tls
+#   80/HTTP    httpsRedirect: true
+# A VirtualService host must intersect its Gateway's hosts, so `console.example.com` cannot
+# route through it as it stands. Adding a server block to that object would put the new
+# certificate on the same resource as every
+# other host the cluster already serves: a missing or malformed
+# `console-example-tls` would then be a defect in the object that programs the working
+# front door. Isolated here, the worst case is that this one host does not resolve while
+# everything already served keeps serving.
+#
+# Applying this before the Secret exists does not break example.net either -- it is a separate
+# resource -- but the 443 server will not program, so verify the Secret first and expect the
+# example.net mirror to be the working host until it does.
+#
+# DNS: example.com is DNS-only -> 192.0.2.240 (the istio-ingressgateway
+# LoadBalancer IP, read live). NEVER proxied: a proxying CDN would terminate TLS at the CDN
+# and publish a LAN-only console to the internet, which is exactly the exposure the v0 decision
+# rules out.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: console-example
+  namespace: istio-system
+  labels:
+    app.kubernetes.io/name: plasma-core-console
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+    - hosts: ["console.example.com"]
+      port:
+        name: https
+        number: 443
+        protocol: HTTPS
+      tls:
+        mode: SIMPLE
+        credentialName: console-example-tls
+    - hosts: ["console.example.com"]
+      port:
+        name: http
+        number: 80
+        protocol: HTTP
+      tls:
+        httpsRedirect: true

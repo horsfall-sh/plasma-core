@@ -1,0 +1,1843 @@
+{
+ "suite": "plasma-core/1",
+ "file": "call/path.json",
+ "generator": "spec/vectors/call/gen_path.py",
+ "rules": [
+  {
+   "id": "mem-read-all",
+   "effect": "allow",
+   "who": [
+    "*"
+   ],
+   "path": "/s/svc/memory/*/*",
+   "classes": [
+    "read"
+   ]
+  },
+  {
+   "id": "mem-write-homelab",
+   "effect": "allow",
+   "who": [
+    "group:agents"
+   ],
+   "path": "/s/svc/memory/homelab/*",
+   "classes": [
+    "write"
+   ]
+  },
+  {
+   "id": "mem-destroy-rk",
+   "effect": "allow",
+   "who": [
+    "heidi"
+   ],
+   "path": "/s/svc/memory/homelab/*",
+   "classes": [
+    "destroy"
+   ]
+  },
+  {
+   "id": "canary-deny",
+   "effect": "deny",
+   "who": [
+    "canary"
+   ],
+   "path": "/s/**",
+   "classes": [
+    "read",
+    "write",
+    "destroy",
+    "admin"
+   ]
+  },
+  {
+   "id": "council-no-write",
+   "effect": "deny",
+   "who": [
+    "*"
+   ],
+   "path": "/s/svc/memory/council/*",
+   "classes": [
+    "write",
+    "destroy"
+   ]
+  },
+  {
+   "id": "a-allow-dup",
+   "effect": "allow",
+   "who": [
+    "heidi"
+   ],
+   "path": "/s/svc/memory/**",
+   "classes": [
+    "read"
+   ]
+  },
+  {
+   "id": "mem-write-any-rk",
+   "effect": "allow",
+   "who": [
+    "heidi"
+   ],
+   "path": "/s/svc/memory/**",
+   "classes": [
+    "write"
+   ]
+  }
+ ],
+ "vectors": [
+  {
+   "name": "path-ok-0",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "path-ok-1",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/memory_remember"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "path-ok-2",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/council/council/ask"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "path-ok-3",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/noscope/mcp-tools"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "path-ok-4",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/a/b/c"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "path-ok-5",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/m-1/s_2/t-3_4"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "path-ok-6",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/cccccccccccccccccccccccccccccccc"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "path-bad-0",
+   "source": "generated",
+   "inputs": {
+    "path": ""
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "empty"
+  },
+  {
+   "name": "path-bad-1",
+   "source": "generated",
+   "inputs": {
+    "path": "/"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "root"
+  },
+  {
+   "name": "path-bad-2",
+   "source": "generated",
+   "inputs": {
+    "path": "s/svc/memory/homelab/x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "no leading slash"
+  },
+  {
+   "name": "path-bad-3",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "four segments"
+  },
+  {
+   "name": "path-bad-4",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/a/b"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "six segments"
+  },
+  {
+   "name": "path-bad-5",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/x/"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "trailing slash"
+  },
+  {
+   "name": "path-bad-6",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory//x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "empty segment"
+  },
+  {
+   "name": "path-bad-7",
+   "source": "generated",
+   "inputs": {
+    "path": "//s/svc/memory/homelab/x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "doubled slash"
+  },
+  {
+   "name": "path-bad-8",
+   "source": "generated",
+   "inputs": {
+    "path": "/S/svc/memory/homelab/x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "upper case root"
+  },
+  {
+   "name": "path-bad-9",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/Memory/homelab/x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "upper case"
+  },
+  {
+   "name": "path-bad-10",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/SVC/memory/homelab/x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "upper case svc"
+  },
+  {
+   "name": "path-bad-11",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/topic/memory/homelab/x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "not the svc branch"
+  },
+  {
+   "name": "path-bad-12",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/.."
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "dot dot"
+  },
+  {
+   "name": "path-bad-13",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/./x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "dot"
+  },
+  {
+   "name": "path-bad-14",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/home.lab/x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "dot inside a segment"
+  },
+  {
+   "name": "path-bad-15",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/%78"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "percent escape"
+  },
+  {
+   "name": "path-bad-16",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/home%2Flab/x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "escaped slash"
+  },
+  {
+   "name": "path-bad-17",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/x?y=1"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "query"
+  },
+  {
+   "name": "path-bad-18",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/x#f"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "fragment"
+  },
+  {
+   "name": "path-bad-19",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/*"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "star in a path"
+  },
+  {
+   "name": "path-bad-20",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/**"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "double star in a path"
+  },
+  {
+   "name": "path-bad-21",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/x y"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "space"
+  },
+  {
+   "name": "path-bad-22",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/x\u0000"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "nul"
+  },
+  {
+   "name": "path-bad-23",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/x\n"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "newline"
+  },
+  {
+   "name": "path-bad-24",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/\u0445"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "cyrillic kha, not x"
+  },
+  {
+   "name": "path-bad-25",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/\uff58"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "fullwidth x"
+  },
+  {
+   "name": "path-bad-26",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/_x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "leading underscore"
+  },
+  {
+   "name": "path-bad-27",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/-x"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "leading dash"
+  },
+  {
+   "name": "path-bad-28",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/ccccccccccccccccccccccccccccccccc"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "segment of 33"
+  },
+  {
+   "name": "path-bad-29",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory\\homelab/x/y"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "backslash"
+  },
+  {
+   "name": "path-bad-30",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/memory/homelab/x;v=1"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "semicolon parameter"
+  },
+  {
+   "name": "path-bad-31",
+   "source": "generated",
+   "inputs": {
+    "path": "/s/svc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/cccccccccccccccccccccccccccccccc/dddddddddddddddddddddddddddddddd"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "six segments, over 128"
+  },
+  {
+   "name": "pathbytes-0",
+   "source": "generated",
+   "inputs": {
+    "path_hex": "2f732f7376632f6d656d6f72792f686f6d656c61622f78ff"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_cbor"
+   },
+   "negative": true,
+   "note": "a lone ff byte"
+  },
+  {
+   "name": "pathbytes-1",
+   "source": "generated",
+   "inputs": {
+    "path_hex": "2f732f7376632f6d656d6f72792f686f6d65c3286c61622f78"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_cbor"
+   },
+   "negative": true,
+   "note": "a broken two-byte sequence"
+  },
+  {
+   "name": "pathbytes-2",
+   "source": "generated",
+   "inputs": {
+    "path_hex": "2f732f7376632f6d656d6f72792f686f6d656c61622fd185"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_path"
+   },
+   "negative": true,
+   "note": "valid UTF-8, cyrillic kha"
+  },
+  {
+   "name": "pathbytes-3",
+   "source": "generated",
+   "inputs": {
+    "path_hex": "2f732f7376632f6d656d6f72792f686f6d656c61622f78"
+   },
+   "expected": {
+    "valid": true,
+    "code": null
+   },
+   "negative": false,
+   "note": "plain"
+  },
+  {
+   "name": "pattern-ok-0",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/**"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "pattern-ok-1",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/**"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "pattern-ok-2",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/**"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "pattern-ok-3",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/**"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "pattern-ok-4",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/*"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "pattern-ok-5",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/*/memory_recall"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "pattern-ok-6",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/*/*/*"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "pattern-ok-7",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "pattern-ok-8",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/*/memory/**"
+   },
+   "expected": {
+    "valid": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "pattern-bad-0",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/**"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "must start /s"
+  },
+  {
+   "name": "pattern-bad-1",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "no branch"
+  },
+  {
+   "name": "pattern-bad-2",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "short without **"
+  },
+  {
+   "name": "pattern-bad-3",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/**/memory_recall"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "** not last"
+  },
+  {
+   "name": "pattern-bad-4",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/home*"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "star inside a segment"
+  },
+  {
+   "name": "pattern-bad-5",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/***"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "three stars"
+  },
+  {
+   "name": "pattern-bad-6",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/x/**"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "** as a sixth segment"
+  },
+  {
+   "name": "pattern-bad-7",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/#"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "topic wildcard"
+  },
+  {
+   "name": "pattern-bad-8",
+   "source": "generated",
+   "inputs": {
+    "pattern": "s/**"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "no leading slash"
+  },
+  {
+   "name": "pattern-bad-9",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/Memory/**"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "upper case"
+  },
+  {
+   "name": "pattern-bad-10",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/**/"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "trailing slash"
+  },
+  {
+   "name": "pattern-bad-11",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/t/**"
+   },
+   "expected": {
+    "valid": false,
+    "code": "bad_pattern"
+   },
+   "negative": true,
+   "note": "not the s root"
+  },
+  {
+   "name": "match-0",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/**",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-1",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/**",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-2",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/**",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-3",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/**",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-4",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/*",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-5",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/*/memory_recall",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-6",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/*/*/*",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-7",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/memory_recall",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-8",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/council/**",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": false
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-9",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/council/**",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": false
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-10",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/*/memory_remember",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": false
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-11",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/memory_reca",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": false
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-12",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/homelab/memory_recall",
+    "path": "/s/svc/memory/homelab/memory_recall2"
+   },
+   "expected": {
+    "match": false
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-13",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/mem/**",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": false
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-14",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/*/memory/**",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": true
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "match-15",
+   "source": "generated",
+   "inputs": {
+    "pattern": "/s/svc/memory/home/**",
+    "path": "/s/svc/memory/homelab/memory_recall"
+   },
+   "expected": {
+    "match": false
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "decide-0",
+   "source": "generated",
+   "inputs": {
+    "identity": "peggy",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/memory/homelab/memory_recall",
+    "class": "read"
+   },
+   "expected": {
+    "allow": true,
+    "rule": "mem-read-all",
+    "code": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "decide-1",
+   "source": "generated",
+   "inputs": {
+    "identity": "cron-job",
+    "groups": [],
+    "path": "/s/svc/memory/homelab/memory_recall",
+    "class": "read"
+   },
+   "expected": {
+    "allow": true,
+    "rule": "mem-read-all",
+    "code": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "decide-2",
+   "source": "generated",
+   "inputs": {
+    "identity": "peggy",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/memory/homelab/memory_remember",
+    "class": "write"
+   },
+   "expected": {
+    "allow": true,
+    "rule": "mem-write-homelab",
+    "code": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "decide-3",
+   "source": "generated",
+   "inputs": {
+    "identity": "cron-job",
+    "groups": [],
+    "path": "/s/svc/memory/homelab/memory_remember",
+    "class": "write"
+   },
+   "expected": {
+    "allow": false,
+    "rule": null,
+    "code": "acl_denied"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "decide-4",
+   "source": "generated",
+   "inputs": {
+    "identity": "peggy",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/memory/homelab/memory_delete",
+    "class": "destroy"
+   },
+   "expected": {
+    "allow": false,
+    "rule": null,
+    "code": "acl_denied"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "decide-5",
+   "source": "generated",
+   "inputs": {
+    "identity": "heidi",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/memory/homelab/memory_delete",
+    "class": "destroy"
+   },
+   "expected": {
+    "allow": true,
+    "rule": "mem-destroy-rk",
+    "code": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "decide-6",
+   "source": "generated",
+   "inputs": {
+    "identity": "canary",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/memory/homelab/memory_recall",
+    "class": "read"
+   },
+   "expected": {
+    "allow": false,
+    "rule": "canary-deny",
+    "code": "policy_denied"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "decide-7",
+   "source": "generated",
+   "inputs": {
+    "identity": "canary",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/council/council/ask",
+    "class": "write"
+   },
+   "expected": {
+    "allow": false,
+    "rule": "canary-deny",
+    "code": "policy_denied"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "decide-8",
+   "source": "generated",
+   "inputs": {
+    "identity": "heidi",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/memory/council/memory_remember",
+    "class": "write"
+   },
+   "expected": {
+    "allow": false,
+    "rule": "council-no-write",
+    "code": "policy_denied"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "decide-9",
+   "source": "generated",
+   "inputs": {
+    "identity": "heidi",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/memory/ticam/memory_remember",
+    "class": "write"
+   },
+   "expected": {
+    "allow": true,
+    "rule": "mem-write-any-rk",
+    "code": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "decide-10",
+   "source": "generated",
+   "inputs": {
+    "identity": "heidi",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/memory/homelab/memory_recall",
+    "class": "read"
+   },
+   "expected": {
+    "allow": true,
+    "rule": "a-allow-dup",
+    "code": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "decide-11",
+   "source": "generated",
+   "inputs": {
+    "identity": "heidi",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/memory/homelab/memory_promote",
+    "class": "admin"
+   },
+   "expected": {
+    "allow": false,
+    "rule": null,
+    "code": "acl_denied"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "decide-12",
+   "source": "generated",
+   "inputs": {
+    "identity": "peggy",
+    "groups": [
+     "agents"
+    ],
+    "path": "/s/svc/council/council/ask",
+    "class": "read"
+   },
+   "expected": {
+    "allow": false,
+    "rule": null,
+    "code": "acl_denied"
+   },
+   "negative": true,
+   "note": ""
+  },
+  {
+   "name": "rule-ok-0",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "aaaaaaaaaaaaaaaaaaa",
+     "effect": "allow",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/svc/memory/**",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": true,
+    "field": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "rule-ok-1",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "*"
+     ],
+     "path": "/s/svc/memory/*/*",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": true,
+    "field": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "rule-ok-2",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "deny",
+     "who": [
+      "*"
+     ],
+     "path": "/s/**",
+     "classes": [
+      "read",
+      "write",
+      "destroy",
+      "admin"
+     ]
+    }
+   },
+   "expected": {
+    "valid": true,
+    "field": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "rule-ok-3",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "deny",
+     "who": [
+      "canary"
+     ],
+     "path": "/s/svc/**",
+     "classes": [
+      "write"
+     ]
+    }
+   },
+   "expected": {
+    "valid": true,
+    "field": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "rule-ok-4",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "group:agents",
+      "heidi"
+     ],
+     "path": "/s/svc/memory/homelab/memory_remember",
+     "classes": [
+      "write"
+     ]
+    }
+   },
+   "expected": {
+    "valid": true,
+    "field": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "rule-ok-5",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/svc/memory/**",
+     "classes": []
+    }
+   },
+   "expected": {
+    "valid": true,
+    "field": null
+   },
+   "negative": false,
+   "note": ""
+  },
+  {
+   "name": "rule-bad-0",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "aaaaaaaaaaaaaaaaaaaa",
+     "effect": "allow",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/svc/memory/**",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "id"
+   },
+   "negative": true,
+   "note": "id of 20"
+  },
+  {
+   "name": "rule-bad-1",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "Up",
+     "effect": "allow",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/svc/memory/**",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "id"
+   },
+   "negative": true,
+   "note": "upper case id"
+  },
+  {
+   "name": "rule-bad-2",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "permit",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/svc/memory/**",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "effect"
+   },
+   "negative": true,
+   "note": "unknown effect"
+  },
+  {
+   "name": "rule-bad-3",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [],
+     "path": "/s/svc/memory/**",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "who"
+   },
+   "negative": true,
+   "note": "empty who"
+  },
+  {
+   "name": "rule-bad-4",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "group:"
+     ],
+     "path": "/s/svc/memory/**",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "who"
+   },
+   "negative": true,
+   "note": "empty group name"
+  },
+  {
+   "name": "rule-bad-5",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "*"
+     ],
+     "path": "/s/svc/memory/**",
+     "classes": [
+      "write"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "who"
+   },
+   "negative": true,
+   "note": "allow to everyone for write"
+  },
+  {
+   "name": "rule-bad-6",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "peggy",
+      "*"
+     ],
+     "path": "/s/svc/memory/**",
+     "classes": [
+      "read",
+      "destroy"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "who"
+   },
+   "negative": true,
+   "note": "star beside a name, destroy"
+  },
+  {
+   "name": "rule-bad-7",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "*"
+     ],
+     "path": "/s/svc/memory/**",
+     "classes": [
+      "admin"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "who"
+   },
+   "negative": true,
+   "note": "allow to everyone for admin"
+  },
+  {
+   "name": "rule-bad-8",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/**",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "path"
+   },
+   "negative": true,
+   "note": "allow on the root"
+  },
+  {
+   "name": "rule-bad-9",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/svc/**",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "path"
+   },
+   "negative": true,
+   "note": "allow across services"
+  },
+  {
+   "name": "rule-bad-10",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/svc/*/homelab/*",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "path"
+   },
+   "negative": true,
+   "note": "allow with a wildcard service"
+  },
+  {
+   "name": "rule-bad-11",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "allow",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/*/memory/**",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "path"
+   },
+   "negative": true,
+   "note": "allow with a wildcard branch"
+  },
+  {
+   "name": "rule-bad-12",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "deny",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/svc/memory/home*",
+     "classes": [
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "path"
+   },
+   "negative": true,
+   "note": "bad pattern"
+  },
+  {
+   "name": "rule-bad-13",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "deny",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/**",
+     "classes": [
+      "read",
+      "read"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "classes"
+   },
+   "negative": true,
+   "note": "repeated class"
+  },
+  {
+   "name": "rule-bad-14",
+   "source": "generated",
+   "inputs": {
+    "rule": {
+     "id": "r1",
+     "effect": "deny",
+     "who": [
+      "peggy"
+     ],
+     "path": "/s/**",
+     "classes": [
+      "exec"
+     ]
+    }
+   },
+   "expected": {
+    "valid": false,
+    "field": "classes"
+   },
+   "negative": true,
+   "note": "unknown class"
+  }
+ ]
+}

@@ -1,0 +1,95 @@
+# Console network policy: THREE rules, not two.
+#
+# `plasma-core-dev` has a `default-deny-all` policy (podSelector {}, Ingress+Egress), so every path
+# the console needs is additive and absent means denied. Read live 2026-11-11: the namespace also
+# has `allow-dns-egress` with podSelector {} -- EVERY pod -- for UDP+TCP 53 to
+# kube-system/k8s-app=kube-dns, so DNS is already granted and is deliberately NOT repeated here.
+# A duplicate DNS rule is harmless but it teaches the next reader that each new pod needs one.
+#
+# The third rule is the one that gets forgotten: allowing the console OUT to the bus does nothing
+# unless the BUS also allows the console IN. Missing it fails as a connect timeout with nothing
+# naming a policy, which reads as a bus fault and sent two POC runs down the wrong path.
+#
+# Selectors were read from the live cluster rather than assumed. The bus is a SpinApp, so its pods
+# carry SpinKube's own labels (`core.spinkube.dev/app-name`) alongside the conventional ones; the
+# namespace's existing `allow-agent-to-bus` selects `app.kubernetes.io/name: plasma-core-bus`
+# on port 80, and the bus container's only port is `http-app=80/TCP`, so this follows it. Note
+# that NetworkPolicy ports are POD ports: the Service's 80 maps to the named port `http-app`, and
+# it is the pod's 80 that matters here.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: plasma-core-console-from-ingressgateway
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-console
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: plasma-core-console
+  policyTypes: [Ingress]
+  ingress:
+    # Only the mesh's front door. Nothing else in the cluster has any business reaching the
+    # console: it is a browser surface, not an API other services call.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: istio-system
+          podSelector:
+            matchLabels:
+              istio: ingressgateway
+      ports:
+        - port: 8088
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: plasma-core-console-egress-to-bus
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-console
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: plasma-core-console
+  policyTypes: [Egress]
+  egress:
+    # The bus, and only the bus. The console reaches no store, no internet and no other namespace:
+    # three read ops over one hop is its entire outward surface. DNS comes from the namespace-wide
+    # `allow-dns-egress`, deliberately not repeated -- see the header.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: plasma-core-bus
+      ports:
+        - port: 80
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: plasma-core-bus-from-console
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-console
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  # THE ONE THAT IS EASY TO MISS. Selects the BUS, not the console: an egress allow on one side is
+  # not a connection. Additive, so it does not touch `allow-bus-to-store`, `allow-smoke-to-bus`,
+  # `allow-agent-to-bus` or the rest of the namespace's set.
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: plasma-core-bus
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: plasma-core-console
+      ports:
+        - port: 80
+          protocol: TCP

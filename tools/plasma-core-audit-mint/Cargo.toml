@@ -1,0 +1,20 @@
+[package]
+name = "plasma-core-audit-mint"
+description = "The one-shot deployment auditor key minter (protocol §6.4 Custody): seals the seed to the auditor master and the verifier, zeroizes it, emits only public values"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "plasma-core-audit-mint"
+path = "src/main.rs"
+
+[dependencies]
+plasma-core-crypto = { path = "../../crypto/plasma-core-crypto", default-features = false, features = ["kem-libcrux", "seal"] }
+plasma-core-proto = { path = "../../proto/plasma-core-proto" }
+ciborium.workspace = true
+hex.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true

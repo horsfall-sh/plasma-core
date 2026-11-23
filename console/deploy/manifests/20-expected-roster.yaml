@@ -1,0 +1,35 @@
+# The agents the operator expects to see on this bus.
+#
+# WHY THIS IS A ConfigMap AND NOT CODE. The roster changes when the cluster gains an agent, which
+# has nothing to do with the console's own release cycle. Keeping it here means whoever administers
+# the cluster adds a name -- the console re-reads this file on every request, so a name added by
+# `kubectl apply` or `kubectl edit` shows up without a rebuild, a new image, or a pod restart.
+#
+# FORMAT: one identity per line, then optional free text describing it. `#` starts a comment.
+# A line that is not a plain identity (letters, digits, '-', '_') is skipped by the console rather
+# than shown to the operator as if the bus knew it.
+#
+# An agent listed here appears on the console's Roster tab as "not yet" until the bus records a
+# registry entry for it, at which point it moves to "enrolled" on its own. That transition is the
+# thing the operator is watching for.
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plasma-core-console-expected
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-console
+    app.kubernetes.io/part-of: plasma-core
+data:
+  expected-roster: |
+    # identity          what it is
+    # An example roster: replace these names with the agents your bus is meant to carry.
+    # A name goes here only when an agent was created for it, never to quiet the card.
+    # Test identities are deliberately absent: they show as unexpected until removed.
+    lead                sets the priorities for the other agents
+    admin               cluster administrator; owns every change to the cluster itself
+    engineer-a          builds the console
+    engineer-b          builds the bus and its security policy
+    qa                  QA and audits
+    console             the console's own read-only auditor identity

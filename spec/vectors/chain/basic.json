@@ -1,0 +1,1971 @@
+{
+  "file": "chain/basic.json",
+  "generator": "plasma-core-proto 1.1.0 examples/gen-proto-vectors",
+  "suite": "plasma-core/1",
+  "vectors": [
+    {
+      "expected": {
+        "msg_id": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+        "outcome": "fresh"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 0,
+          "last_step": 0,
+          "last_step_hash": null,
+          "parties": []
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0590154a60101026473656e6403646976616e0450b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1051a6b49d21406a201590111d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0588db00101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060107010850a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1091a6b49d2140a67726571756573740c582005cd9508d65b477bac4f8099a2dc2dbeb27cabbe52672102e38831d6b8b085af0d140ef60ff6106a746578742f706c61696e121a6b49e02458400e7930c49d91874c3161c7a882841c0533fc64d21931e6b336a47b65d70b4c5033f2570e9e06278b10231f24942cff98199135dbc8ff35481ab87c4c51535b0f025473706c65617365207665726966792066697820335840a2607862f883e00abec15e844b62c0210f4da761e7db4796dcb38d3931bcf4190849cf77c0c8fdb10d3c0d3d03b3cdf9bd9dcb86024cfb89502d157622cb8a04",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "step1-ivan-opens",
+      "negative": false,
+      "note": "step 1 opens the transaction; anyone may; psh null",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fresh"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059019ba60101026473656e64036568656964690450b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2051a6b49d21406a20159014ed284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec0602581c781a76657269666965643a206c697665206f6e2075707374616972735840ee18fbdcd0996c4e818e2da7c5377ed8bf632734f905cd23ebd04b347588a117bb44e2244fef6cf1aa114e546550b7a26734619e4289a9ebf480b42bc2c37b0b",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "step2-heidi-replies",
+      "negative": false,
+      "note": "heidi's seq 1; psh = step 1's id",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "9a5971615429ea930f300818d762c91672390a578731a5d218fc20ea7287fa9c",
+        "outcome": "fresh"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 1,
+          "last_step": 2,
+          "last_step_hash": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0590167a60101026473656e6403646976616e0450b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060307020850a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3091a6b49d2140a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb0ff6106a746578742f706c61696e58409e83d75d3252a3f1aa06caeca753c9050d69b430cfe2a4e68433522f15b87b3da926572465966d70212752f6470a35f397771bd3e8ab69dfa40e9d4a33ec0d0102506f7468616e6b732c20636c6f73696e6758405a419495590abe1e49dce4dca4fc4c1fb8036bf1b02fc0f4cfcd5e270b0f6adc23958468f69ee4ffb0c7322b090323b60309a88c34831d160a414031511bcc06",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "step3-ivan-fyi",
+      "negative": false,
+      "note": "ivan's seq 2",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "d92c2532bf67be756c4f8ff354fe135924c06f38bc94c98ec58868d3c331b8e4",
+        "outcome": "fresh"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 1,
+          "last_step": 3,
+          "last_step_hash": "9a5971615429ea930f300818d762c91672390a578731a5d218fc20ea7287fa9c",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059017da60101026473656e64036568656964690450b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4051a6b49d21406a20159012dd284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058a9af0101026363746c03656865696469046a696e626f783a6a7564790550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060407020850a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4091a6b49d2140a6768616e646f66660c5820567f63c1268cd861bf58973b9340f6847e91d32c275676cd5b86f4130fa8493c0d181f0e58209a5971615429ea930f300818d762c91672390a578731a5d218fc20ea7287fa9c0ff6106a746578742f706c61696e58408270ac8a0080099765a980230778aba0fe5957345909d25dba060317eb12b45d18a116b9c3b8c45ed2d696c54524ce74052f7037fa66950ff1a6e6eb9500460c02581f781d68616e64696e672074686520666f6c6c6f772d757020746f206a75647958404fbcf067daefb7aed3e03866ecde946162f84a2ffe9ef9006aa2142217f69e79b2fab554015d413964d9ba8e94e9cad337f642302034c21573d52daf11363604",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "step4-heidi-handoff",
+      "negative": false,
+      "note": "a handoff to a third identity makes it a party",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "exact_retry"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059019ba60101026473656e64036568656964690450b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2051a6b49d21406a20159014ed284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec0602581c781a76657269666965643a206c697665206f6e2075707374616972735840ee18fbdcd0996c4e818e2da7c5377ed8bf632734f905cd23ebd04b347588a117bb44e2244fef6cf1aa114e546550b7a26734619e4289a9ebf480b42bc2c37b0b",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "exact-retry-step2",
+      "negative": false,
+      "note": "identical bytes resent: exact_retry, nothing written (§8.4)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "22e7859441ab9ce50d08af556b144c8d4accc89b359ef6c41ef7702d833abcfc",
+        "outcome": "step_taken",
+        "resign": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 1,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0590167a60101026473656e6403646976616e0450b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207020850a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5091a6b49d2140a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e58406f5d44d8650c8d93226ee0a7576b3333fa3869db7cad1ccdc3cdb72f486fc37ba894974f6b834db49c18301bdf20b393ec9e8b4aca5a17e9c5040f355785f30d02506f7468616e6b732c20636c6f73696e675840b466490ec0cd5e11c3cf5a0b790e3c04eb2bb5cd0341480510023e867391bf659680bf5fa601e7376bfe8b7c497cc2f6879f5f8ceeba7215188502f9a55f0800",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "step-taken-other-sender",
+      "negative": false,
+      "note": "ivan races for step 2 after heidi took it: step_taken, resign false",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "f539637cc68984634bcf175e21a2330c5f4ff085123a02032f0d766c3442f0cc",
+        "outcome": "step_taken",
+        "resign": true
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059019ba60101026473656e64036568656964690450b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6051a6b49d21406a20159014ed284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6091a6b49d2150a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad584080b02c257f3ccbff27c5b6910743f10c3313fb8bda2a50eff3e4c260bcaacdefe40e67ae237c904404786c2f32d8cbc4cb22d6eff6a289d60db8dacc64dda10302581c781a76657269666965643a206c697665206f6e2075707374616972735840c1edcc1418f6c928dabafa50695ee1a18ed214d20dea9a808c6ee5ca67fd4968e79585a7ded49ed62bc0c1c6226678917fcbcec8a961e76239ec4028e433da09",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "step-taken-resigned-same-content",
+      "negative": false,
+      "note": "same statement, new nonce/ts: step_taken with resign (a signer defect, §8.7), not a fork",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "6249dffd77f54e4b064ffd8593972b4e1c3d4b55d337e00697e2b104f1825b87",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059018aa60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a20159014dd284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058c9b00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790c582097b223c2e168813cf69e16273aa94624a73cdeb269c9f9d368edb95bf58fdc070d0d0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840f492b3918d565cb6dde47acb878721a16d6422a830bc174bb3662ab9251a38d6f482c5c4075cb5276c9aafe43db631660b80b339a97884a5cf1966d9df4e2907024d6c4e4f5420766572696669656458400662a7fb353cda726f65f3be7e6d575380e7f4417dfaf5dd421c62ffd46bcd60628315781a0f9bcdd0297a3905af6ef0c0bcaa84a3101a86802a660093537107",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-bh",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "898f2d5647b60fd8184f954dab6e625b03ca100795ae7f2216adc19a7f7eb9c7",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059019ba60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a20159014ed284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6a7564790550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840ac1ce1e60c37e1993c9e0a6ddc3c0fa78ff0531aa5526ed73b52e966a4f12b9c60dc3f8e5dde9ad4874400e108df8f9c7282312211bca34df22cafd574e86b0302581c781a76657269666965643a206c697665206f6e20757073746169727358404fe16914f740da92bc1143b4cb9839c68ca2a1c8ea736cd59dae67ca711c4e990b4aa383e57cd62cf10dd2612e132270e1c060e384919d969efd920f22243300",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-rcp",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "2cc86b933c40f07b5f987ea783f3fe1fbbd4edfb9f03548ccc35ad2765ea3506",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059019ba60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a20159014ed284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e582011111111111111111111111111111111111111111111111111111111111111110ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad58406c451210e93fed71c80980056e9591e4d2e774824bc36159e9a079cd2f1f670257fcc1feceffd5365440bc5fee886d5a76453ba15919a947ccada85d8200a40702581c781a76657269666965643a206c697665206f6e2075707374616972735840e5866177de5ba4c34d9de263f908ca22a1c4ddb50efb5793d1da258663d733bef7bd72a1a2703d4e868ea1215b98c291b5a2a4329a6d9088f79fecde050f8601",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-psh",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "e0afd321474109f6e76fe413f2dfd3b2c9986ed700b265933f7e5384fa853499",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a0590176a60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a201590129d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058a5af0101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a636679690c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e58403184adeb8eb3cd58dfeab8292b65c739bf4cd936202976c5d2549ed5df7e051fa78ea56a4b904439de08541f91898ce40360fa264b0a2628c12256419eba500c02581c781a76657269666965643a206c697665206f6e2075707374616972735840b44468919b714f7e5ce53f14af0437f2cb2a633bf925b6b6d15b036cf3ed29d427ecc9fa8dbefdf95ebfc05b65484b8095352c527becc02cb4f76af0f9cfef0d",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-kind",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "275e006f3b5417d60c587074f3bf5b6c8dee3d2cb3831ddecf76f0b4e8d75607",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059019ba60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a20159014ed284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820222222222222222222222222222222222222222222222222222222222222222258407263624fc68e778fbab8244581b0cf45a5b28cf6892722b4f4992846800108648cab1c816bd2749f97913f47595cd3835961a976b1262b35fc9cbfe62da9940a02581c781a76657269666965643a206c697665206f6e2075707374616972735840b20f82653fb48ba8e2580b670f8c1bf730ceb7c662967fe1655e0c0cb497623021bf468ff164f838ddc4c870638adb79e7f53e12bc42bee0b02f05cb557bfb0f",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-reply_to",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "d8ccd0c79301abfb9e566112dd7dce8097754f923279a1112bd201c1a5c04d4f",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059019ba60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a20159014ed284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207020850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840573ec05421864452b2bc321b291033809bda423b10bcacd48bcef3c31553a0168d11b450194508a2dc7988f78e1d54dd74fcc0a092bd843558d76037c254990c02581c781a76657269666965643a206c697665206f6e2075707374616972735840e466ff117a0542aa443531e68c6a92cb5eba0c1f27d6028ea4ed64bf3586fa496ee84e7c31db5b311c7e481664a414c2d3744cd9e4bfe1c8d3898da8fed2cd08",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-seq",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "9b0bfe08440c384a2e435abb4439a321d7eac250389baeb95ff8729ba83713d7",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05901a6a60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a201590159d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058d5b10101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790b6973656e7369746976650c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad584053a314406dd6aea2577d8baba1efc65c6cc411384d67bc374851dde4cf6aedbfacfb4cec379aadcf89837c99075d5c3e68d0f5866322b06f056a66e08f6eea0602581c781a76657269666965643a206c697665206f6e2075707374616972735840ec749cba8b31f4120fc1ad1ab50efea952af0d0016576beddfd516c7ead77a226f64b3d11912a1fce85154420a22f5aa7d85abf9f57fae41e55e33851b59320b",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-class",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "a17627888dddc68f56660ae4d1c8de65338d2fff83231fc7e0852dd360d68f4f",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05901a7a60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a20159015ad284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058d6b10101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e11a16361736b65412d303732135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad58408ee4716d9a268a3e9843479a2526505b4861f83ae6fe2766268e6aac80697f70742b9209f7d6c2be27063937e6b539e4af8ec628c072fd662201225bf031db0302581c781a76657269666965643a206c697665206f6e2075707374616972735840c714079b6f3dab14e21855fca4b049b881a7430fdd92dd8bfd58f01949bbe30193752aa9ac55691be10255daa09c85fcc0843e9b0893bc73bb2bff1c0d9a7f07",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-ref",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "c8255907320c9fdfa40d09ec2b7cada07e3fac123e2e5a80fdf35257dca44b9e",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05901a1a60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a201590154d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058d0b00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff610706170706c69636174696f6e2f6a736f6e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840486c2094254c8b5b1c34188636363a15ce2e012f4007c1c94685721b587729e1b84062e4149832affa5a4fb361daca60d7ba19873ff3bacc78407379da121e0c02581c781a76657269666965643a206c697665206f6e2075707374616972735840791f6935468c4a84b740987c96049b58c8b2934fe17085c6449627369e74f17e17f8c0a3ee31446474c64ef6f0c686668931ab8b141a84a887d5dfdc731cb807",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-bct",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "691afd685eab5dde49956fc7cb0aa85bd1d422247a013ee83ceb8f75c8207f3a",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a059019da60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a201590150d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058ccb10101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad15f55840a847f72143941267c410e6d6e22c39f4e522be17bd33a66a4e33a6fea68993688af0e0176624c2499ce7ec8be0ceeded6dff51feeb70dcf2adfd4bbd0155610e02581c781a76657269666965643a206c697665206f6e207570737461697273584030b5fef499f0d4f5730adc3f6b5d2eebedbd737fe165961ddcf4c846c50c0287709ce7427aa331c6602d26c232d4c3c64d18d37037d23073914bd8dcf2dfe301",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-rcpt",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "b0678cf3e29f67ea3082c975fd6df2a33442971e78825431f27754b67864e043",
+        "other": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+        "outcome": "fork"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a05901bea60101026473656e64036568656964690450b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7051a6b49d21406a201590171d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058edb10101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad14582061616161616161616161616161616161616161616161616161616161616161615840b3315adc2d629930131cb2dc257261e53d8d5abfa8d87b59c4743c6488f527111eeb6a439e53e3acf03f7b5c3b9dac2f437a74a24695746310a44acd25eca50b02581c781a76657269666965643a206c697665206f6e2075707374616972735840e949f1ba0b131d9d054f5c549d03ee7da14e6eb4999cf50a25472edaad20b5ee9d1c292e75835a522815882bac4488031a74f53cc6eb5708fc5fb71860235007",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "fork-att",
+      "negative": false,
+      "note": "same sender, same (txn, step), a different statement: fork, security, freeze (§8.6)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_step",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 1,
+          "last_step": 2,
+          "last_step_hash": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0590167a60101026473656e6403646976616e0450b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060407020850a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8091a6b49d2140a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb0ff6106a746578742f706c61696e584010c683df14feef69426772854734426edab5eb331292c6cdc8e4d9171096838738c9578db7c371a9fb10b6abf76c644b7e1fd2c09fe6a020ac7bcd520bc27d0d02506f7468616e6b732c20636c6f73696e6758403854c90041dec66f42cda88e472d05f7db41acdfbec05f4603d73eeab4ab338e6cc0c474006a561091d1d8e70fcb4ff13bc647fd5b8715c86de2c5ad78ccaf04",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "bad-step-skips-3",
+      "negative": true,
+      "note": "step 4 when the head is 2",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "bad_prev",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 1,
+          "last_step": 2,
+          "last_step_hash": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0590167a60101026473656e6403646976616e0450b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060307020850a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9091a6b49d2140a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e58400dad9ddb15a09d3d8cffbd245cf0f09fa6d4a1a17cd9ac6d3ddf09edda2c6d3bf54743e3ac6b1503769117f65f66943a39c825b2d452ccf4e6d73d6f1baa880102506f7468616e6b732c20636c6f73696e675840baefc0e5ad9ab9363ab0bef7536813525d2fd9939483faef48669aa3e8c0cb74254d79c77a0368efe401f73c5bcd72c331b1705fd9d6bb17488cff755efec408",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "bad-prev",
+      "negative": true,
+      "note": "psh names step 1 instead of step 2",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "seq_gap",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 1,
+          "last_step": 2,
+          "last_step_hash": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0590167a60101026473656e6403646976616e0450babababababababababababababababa051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060307030850aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa091a6b49d2140a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb0ff6106a746578742f706c61696e5840edca86cc59883748b95a10f4093fbb9dfe08c7f1c5cacab08c570b4cc2f17ac423a4411c07f54b71e64dd226a0e4d14afbdc99c4ee357a447d0fe288af57640302506f7468616e6b732c20636c6f73696e675840ccf9bc046c3394af1b07010ea05655713fba3d338fe6008d211654c552ddc094b396aa5c3be449ce17a884a5323d27e4dd39717c05a6a12ff3d92899afc11907",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "seq-gap",
+      "negative": true,
+      "note": "ivan's next seq is 2, not 3",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "not_party",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 0,
+          "last_step": 2,
+          "last_step_hash": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f72045051d53691575b17e32587f41e5b9c85fe3a0001117001a0590167a60101026473656e6403646a7564790450bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f72045051d53691575b17e32587f41e5b9c85fe3a0001117001a058a4af0101026363746c03646a756479046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060307010850abababababababababababababababab091a6b49d2140a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb0ff6106a746578742f706c61696e5840021fe7f774b64d8fe4962d7780b0183ad72a0f939ff08d010eb2b915d9e89d0d58475fb6665ec30646987fae35b830b3f8f683e0b437b841a98ca8004f174e0a02506f7468616e6b732c20636c6f73696e675840113b4af716ecf6d4fb97b38de174a2f5f84dd69c2b5132c0f272c44ffa04c5bb3cad2a3bc310f66914435ba50793974c8bbeb94675ca7afae19ae1a96d2b1e0f",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "not-party",
+      "negative": true,
+      "note": "judy is not yet a party (it becomes one at step 4)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "not_party",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a058cab00101026363746c03656865696469046a696e626f783a6976616e0550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2091a6b49d2140a657265706c790c58202a627c778300bad3b927df4bbd5b2eb48c30afc76633420fb6a32e1b8daae0700d181c0e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e135820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad5840bf48f74f2c6a0e1ab37ea364a2eeffe8c8da7c04d5a94584161dcdfc665f16402fe0e1ef6d69476ddab11068a92acde91391219e05f8c6669209d4d9944cec06",
+            "msg_id": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+            "sender": "heidi"
+          },
+          "last_seq_of_sender": 0,
+          "last_step": 1,
+          "last_step_hash": "eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f72045051d53691575b17e32587f41e5b9c85fe3a0001117001a0590167a60101026473656e6403646a7564790450bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f72045051d53691575b17e32587f41e5b9c85fe3a0001117001a058a4af0101026363746c03646a756479046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060207010850acacacacacacacacacacacacacacacac091a6b49d2140a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820eec68f2dfc2972e433128038889e707e51d56b93b12a5b90d14214cc963397ad0ff6106a746578742f706c61696e5840292cf28086aed21734b6fc4c855b85cdc0fa6862d8df28396251777083080cd013ba1cf7e0ffa26df7b075758bf4e2c0b7ee755db32a207e8e0e6c1d34b3340402506f7468616e6b732c20636c6f73696e6758409a6b30bb3546c63276daea42b874d81c3387c590df4aaf2d3732e5bf408fed43442cbf2e54e17f175da674c743b82ddce416c37a8b572a07d611a8e04552200e",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "not-party-probes-taken-step",
+      "negative": true,
+      "note": "judy sends step 2, which heidi took: not_party, never step_taken (§7.4 step 6 before 8)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "caller_mismatch",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 1,
+          "last_step": 2,
+          "last_step_hash": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f720450866eefbd6718c8846cd7ddfe43fc74ab3a0001117001a0590168a60101026473656e64036568656964690450bdbdbdbdbdbdbdbdbdbdbdbdbdbdbdbd051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060307020850a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3091a6b49d2140a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb0ff6106a746578742f706c61696e58409e83d75d3252a3f1aa06caeca753c9050d69b430cfe2a4e68433522f15b87b3da926572465966d70212752f6470a35f397771bd3e8ab69dfa40e9d4a33ec0d0102506f7468616e6b732c20636c6f73696e67584014c6657470c1f842efe523f49da2a4102c75b1fa4d604e45eb9e10bdbe31e67573c86d7e4d9751b41293ba84e91829bb770cf99f4c10c35cceb3c05c30c1520e",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "caller-mismatch",
+      "negative": true,
+      "note": "heidi submits ivan's step-3 envelope: caller_mismatch (§7.1)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "stale_ts",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 1,
+          "last_step": 2,
+          "last_step_hash": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0590167a60101026473656e6403646976616e0450bebebebebebebebebebebebebebebebe051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060307020850a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3091a6b49d1d70a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb0ff6106a746578742f706c61696e58403f27e8711cc281bfb3327c23e7ce4a47df4d328cf485a1c0b307a5b7348b01128efc4220aac36b72af42d5012998d5560f09743c3964672c091b440dad57590a02506f7468616e6b732c20636c6f73696e6758405ced99404dd9c14ada0bd5e8026b637fa935b5894fc389e2a2efe8066ce0375a041a4b5b6147054544879d118128af8b1f1e9d0fd63f5a32a9f7caccb61ca70b",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "envelope-stale-ts",
+      "negative": true,
+      "note": "request ts fine, envelope signed 61 s ago: stale_ts (H3)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "msg_id": "9802a9100b0645ff1c37b0734cb94d49433c1bb49cceb051ab6cbc56f8ca7273",
+        "outcome": "exact_retry"
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": {
+            "envelope": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060307020850a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3091a6b49d1d70a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb0ff6106a746578742f706c61696e58403f27e8711cc281bfb3327c23e7ce4a47df4d328cf485a1c0b307a5b7348b01128efc4220aac36b72af42d5012998d5560f09743c3964672c091b440dad57590a",
+            "msg_id": "9802a9100b0645ff1c37b0734cb94d49433c1bb49cceb051ab6cbc56f8ca7273",
+            "sender": "ivan"
+          },
+          "last_seq_of_sender": 1,
+          "last_step": 2,
+          "last_step_hash": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0590167a60101026473656e6403646976616e0450c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060307020850a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3091a6b49d1d70a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb0ff6106a746578742f706c61696e58403f27e8711cc281bfb3327c23e7ce4a47df4d328cf485a1c0b307a5b7348b01128efc4220aac36b72af42d5012998d5560f09743c3964672c091b440dad57590a02506f7468616e6b732c20636c6f73696e675840975cb0b75ab7325cbb5d6c8a8ae4da92191821991a56f591aaa63b25d41ff16f96d560005a8b95224021e7ce5b22d5153e34dc1cafb7a14bb21cb20698d0850e",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "exact-retry-of-a-stale-envelope",
+      "negative": false,
+      "note": "envelope signed 61 s ago but already accepted: exact_retry, not stale_ts (§8.4)",
+      "source": "generated"
+    },
+    {
+      "expected": {
+        "error": "body_mismatch",
+        "security": false
+      },
+      "inputs": {
+        "bus_id": "vectors",
+        "chain": {
+          "existing": null,
+          "last_seq_of_sender": 1,
+          "last_step": 2,
+          "last_step_hash": "e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb",
+          "parties": [
+            "ivan",
+            "heidi"
+          ]
+        },
+        "now": 1800000020,
+        "request": "d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d7265712b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a0590167a60101026473656e6403646976616e0450bfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbf051a6b49d21406a201590128d284583ba4012703781d6170706c69636174696f6e2f7761626269746d712d6d73672b63626f7204505c840f7a40230170abdee5151a594efd3a0001117001a058a4af0101026363746c03646976616e046b696e626f783a68656964690550c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4060307020850a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3091a6b49d2140a636679690c58207414691920e32b643d6a63fc7ef1c5e12c290e2ec2a8f6541daf804ca33f15790d100e5820e42950c04b14b61e6be89070c284e00a8f3af5b1a70bdc348a10603197157bbb0ff6106a746578742f706c61696e58409e83d75d3252a3f1aa06caeca753c9050d69b430cfe2a4e68433522f15b87b3da926572465966d70212752f6470a35f397771bd3e8ab69dfa40e9d4a33ec0d0102506f7568616e6b732c20636c6f73696e675840a13c82e00ddd244295e1a8b7658c35b2e850e9a1e5a16aea750f384b6d862da4b716dff198b4920435ab8c2c4a0e41af7b05f32b674e22c98ac376eb3919d00c",
+        "view": {
+          "identities": [
+            {
+              "id": "heidi",
+              "status": "active"
+            },
+            {
+              "id": "ivan",
+              "status": "active"
+            },
+            {
+              "id": "judy",
+              "status": "active"
+            }
+          ],
+          "keys": [
+            {
+              "alg": -8,
+              "kid": "866eefbd6718c8846cd7ddfe43fc74ab",
+              "owner": "heidi",
+              "pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "5c840f7a40230170abdee5151a594efd",
+              "owner": "ivan",
+              "pk": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            },
+            {
+              "alg": -8,
+              "kid": "51d53691575b17e32587f41e5b9c85fe",
+              "owner": "judy",
+              "pk": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+              "retired_at": null,
+              "revoked_at": null,
+              "valid_from": 0
+            }
+          ]
+        }
+      },
+      "name": "body-mismatch",
+      "negative": true,
+      "note": "body bytes differ from bh",
+      "source": "generated"
+    }
+  ]
+}

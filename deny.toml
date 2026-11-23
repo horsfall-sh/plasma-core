@@ -1,0 +1,125 @@
+# cargo-deny policy (acceptance A0.8). `ci.sh` runs `cargo deny check`.
+# Supply-chain rules for an in-house security product: crates.io only, no git or unknown
+# registries, permissive licences only, no yanked crates, no known vulnerabilities.
+
+[graph]
+all-features = true
+targets = [
+  { triple = "x86_64-unknown-linux-gnu" },
+  { triple = "wasm32-wasip2" },
+]
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/RustSec/advisory-db"]
+yanked = "deny"
+# CORRECTED 2026-11-11: this comment used to claim cargo-deny v2 reports `unmaintained` only for
+# the workspace's DIRECT dependencies. That is false for cargo-deny 0.20.2, measured — run against
+# another workspace's lockfile with no ignores, it reports two unmaintained advisories and BOTH
+# are transitive. Nobody should reason from the old claim. Why this file was nevertheless green with `ignore = []` is NOT "directness":
+# `paste`, the crate that fires over there, is simply absent from this lockfile (`grep -c` = 0).
+#
+# Measured 2026-11-22 (Q1-01; cargo-deny 0.22.0, advisory-db 55e1c3df of 2026-11-21): the old
+# "unexplained" note is settled. `proc-macro-error2` (RUSTSEC-2026-0173, unmaintained, no patched
+# version) is in Cargo.lock only through `libcrux-intrinsics 0.0.9`, whose
+# `[target."cfg(hax)".dependencies]` pull `core-models` -> `hax-lib 0.3.7` -> `hax-lib-macros 0.3.7`.
+# `cfg(hax)` is set only by the hax verification toolchain, so no build of ours compiles the crate:
+# `cargo tree -i proc-macro-error2` is empty for the host target and shows the path only with
+# `--target all`. cargo-deny resolves real targets, so it is right to pass with `ignore = []`;
+# cargo-audit reads the lockfile alone, so it reports the crate and carries the one exception in
+# ci.sh. Replacing the crate would mean dropping libcrux (ADR 0002), for a crate we never build.
+# Review by 2027-02-22, or when libcrux-intrinsics moves, whichever is first.
+#
+# RECORDED EXCEPTION, A-135, lead ruling 2026-11-17 20:40Z. ONE advisory id, nothing wider.
+#   id      RUSTSEC-2026-0543, chrono, class `unmaintained` (informational, not a vulnerability)
+#   why     no fixed version exists (`patched = []`, all versions affected), so there is nothing
+#           to upgrade to. chrono 0.4.45 is in the root lockfile through third-party crates only:
+#           spin-sdk (core) and turso_core / turso_ext (store-turso, store-server).
+#           No crate of this workspace names chrono in its own manifest.
+#   review  2026-12-17. On that date: is there a spin-sdk or turso release without chrono?
+#           If yes, upgrade and DELETE this entry. If no, renew with a new date, by ruling.
+#   limits  do not add ids to this list without a lead ruling and a non-author review; do not
+#           turn the advisories check off. A NEW chrono advisory (a real vulnerability) has its
+#           own id and still fails the build, which is the point of naming the id.
+#   also    the same id is on the `cargo audit` line in ci.sh, with the same review date.
+#   not covered: the console UI workspace names chrono directly and is vetted by neither tool
+#           (see the GAP note in ci.sh). This exception says nothing about that tree.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fixed version; third-party only (spin-sdk, turso). Review 2026-12-17. A-135 lead ruling 2026-11-17." },
+]
+
+[licenses]
+version = 2
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "Unlicense",
+]
+confidence-threshold = 0.8
+# r-efi offers "MIT OR Apache-2.0 OR LGPL-2.1-or-later": we take MIT. No copyleft-only crate is allowed.
+
+[bans]
+# Q1-02: duplicates fail. The versions below were duplicated in Cargo.lock when the row
+# was fixed (read from the lockfile, not from a cargo-deny run; the rule-9 build checks it).
+# Each skips one older version only, so a NEW duplicate fails. Remove an entry when it goes.
+multiple-versions = "deny"
+skip = [
+  { crate = "aead:0.5.2", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "base64:0.22.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "bindgen:0.69.5", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "cipher:0.4.4", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "cpufeatures:0.2.17", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "crypto-common:0.1.7", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "fallible-iterator:0.2.0", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "getrandom:0.2.17", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "getrandom:0.3.4", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "hax-lib:0.3.7", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "hax-lib-macros:0.3.7", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "hax-lib-macros-types:0.3.7", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "inout:0.1.4", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "itertools:0.12.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "linux-raw-sys:0.4.15", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "r-efi:5.3.0", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "rand:0.8.8", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "rand:0.9.5", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "rand_chacha:0.3.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "rand_core:0.6.4", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "rand_core:0.9.5", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "rustc-hash:1.1.0", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "rustix:0.38.44", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "shlex:1.3.0", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "syn:1.0.109", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "syn:2.0.119", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "universal-hash:0.5.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "windows-core:0.62.2", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "windows-implement:0.60.2", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "windows-interface:0.59.3", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "windows-link:0.2.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "windows-result:0.4.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "windows-strings:0.5.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+  { crate = "windows-sys:0.59.0", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
+]
+wildcards = "deny"
+allow-wildcard-paths = true   # workspace members reference each other by path; nothing is published
+highlight = "all"
+# Nothing here may ever be a dependency: non-reviewed crypto or anything that phones home.
+deny = [
+  { crate = "openssl", reason = "RustCrypto, dalek and libcrux only (ADR 0002)" },
+  { crate = "openssl-sys", reason = "RustCrypto, dalek and libcrux only (ADR 0002)" },
+  { crate = "ring", reason = "RustCrypto, dalek and libcrux only (ADR 0002)" },
+  { crate = "rust-crypto", reason = "unmaintained" },
+  { crate = "sodiumoxide", reason = "unmaintained" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

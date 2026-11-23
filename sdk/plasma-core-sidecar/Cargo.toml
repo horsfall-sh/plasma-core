@@ -1,0 +1,33 @@
+[package]
+name = "plasma-core-sidecar"
+description = "plasma-core signer sidecar: holds keys, seals/opens, signs, journals, checks in; serves the local socket and the MCP wrapper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "plasma_core_sidecar"
+path = "src/lib.rs"
+
+[[bin]]
+name = "plasma-core-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+plasma-core-client = { path = "../plasma-core-client" }
+plasma-core-crypto = { path = "../../crypto/plasma-core-crypto" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+plasma-core-proto = { path = "../../proto/plasma-core-proto" }
+ciborium.workspace = true
+
+[dev-dependencies]
+plasma-core-client = { path = "../plasma-core-client", features = ["testkit"] } # the shared test rig sets the signer's clock
+plasma-core-core = { path = "../../core/plasma-core-core", features = ["testkit"] } # the bus under the e2e HTTP server
+plasma-core-store = { path = "../../store/plasma-core-store" }
+ed25519-dalek.workspace = true                                                 # the checkpoint and witness keys the pin test signs with
+

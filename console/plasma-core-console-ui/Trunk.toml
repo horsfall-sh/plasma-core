@@ -1,0 +1,16 @@
+# Trunk's own config. The build is driven by console/build-ui.sh; this file exists so that a bare
+# `trunk build` in this directory produces the same thing the script does.
+[build]
+target = "index.html"
+dist = "../web-ui"
+public_url = "/ui/"
+# Release builds run wasm-opt. If binaryen cannot be fetched in a sealed environment, set
+# `data-wasm-opt="0"` on the rust link in index.html and report the un-optimised size instead —
+# do not silently report a number from a different pipeline.
+release = true
+
+[serve]
+# Not used: the console's own std-only server serves /ui/. Trunk's dev server would bypass the
+# proxy and there would be no /api to read.
+address = "127.0.0.1"
+port = 8098

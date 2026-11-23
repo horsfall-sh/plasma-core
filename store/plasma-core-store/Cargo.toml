@@ -1,0 +1,12 @@
+[package]
+name = "plasma-core-store"
+description = "plasma-core store traits (Queue, Registry, Ledger, Payload), the in-memory reference, and the conformance harness every backend must pass"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+sha2.workspace = true   # Digest of the in-memory stores for the harness's "a failed check writes nothing" rows

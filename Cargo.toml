@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+members = [
+  "console/plasma-core-console",
+  "console/plasma-core-console-verify",
+  "core/plasma-core-core",
+  "core/plasma-core-recall",
+  "crypto/plasma-core-crypto",
+  "proto/plasma-core-proto",
+  "sdk/plasma-core-client",
+  "sdk/plasma-core-sidecar",
+  "store/plasma-core-store",
+  "store/plasma-core-store-server",
+  "store/plasma-core-store-turso",
+  "tools/plasma-core-checkpoint",
+  "tools/plasma-core-audit-mint",
+  "tools/plasma-core-smoke",
+  "tools/plasma-core-witness",
+  "conformance/gen-topics",
+  "conformance/wasm32-probe",
+]
+# Probes, not product: they depend on crates we do not ship (the libSQL client) and have their
+# own lockfile. See research/storage-libsql/README.md.
+# The console UI is its own workspace: its leptos/wasm-bindgen tree is allowed for the UI only
+# (D55) and must never enter this lockfile or be buildable as a dependency of the bus.
+exclude = ["research/storage-libsql", "research/a120-recall-probe", "research/f215-wasm-bench", "console/plasma-core-console-ui"]
+
+[workspace.package]
+version = "1.1.0"   # MAJOR = the wire version (A-161); CHANGELOG.md; ci.sh checks a v* tag against it
+edition = "2024"
+rust-version = "1.94"   # floor set by libcrux-platform (safe __cpuid) and spin-sdk 6 (1.93); let-chains need 1.88. ci.sh checks with this toolchain (A0.8)
+license = "AGPL-3.0-only"
+publish = false          # in-house: never published (operator rule 2026-11-08); cargo-deny relies on it too
+
+[workspace.dependencies]
+# crypto: RustCrypto + dalek + libcrux only (ADR 0002)
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "zeroize"] }
+curve25519-dalek = { version = "5", default-features = false }                                # raw-byte Ed25519 checks (protocol §4 rule)
+x25519-dalek  = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+sha2 = { version = "0.11", default-features = false }
+sha3 = { version = "0.12", default-features = false }
+hkdf = { version = "0.13", default-features = false }
+hmac = { version = "0.13", default-features = false } # already in the tree under hkdf
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "hkdfsha2", "chacha"] } # x25519: the crate insists on one built-in KEM; ours is plugged in via its Kem trait
+shake = { version = "0.1", default-features = false }                                                      # SHAKE256 for HPKE-PQ DeriveKeyPair (LabeledDerive)
+subtle = { version = "2.6", default-features = false }
+hybrid-array = { version = "0.4", default-features = false, features = ["extra-sizes"] }           # U1120 / U1216 for the hpke Kem impl
+x-wing = { version = "0.1", default-features = false, features = ["zeroize"] }   # the RustCrypto backend wipes its DecapsulationKey on drop (Q1-05)
+ml-kem = { version = "0.3", default-features = false }
+libcrux-kem = "0.0.10"
+libcrux-ml-kem = "0.0.11"
+zeroize = { version = "1", features = ["derive"] }
+rand_core = "0.10"
+getrandom = "0.3"
+# encoding
+ciborium = "0.2"
+coset = "0.4"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# runtime
+spin-sdk = "6"
+anyhow = "1"
+thiserror = "2"

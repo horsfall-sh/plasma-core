@@ -1,0 +1,105 @@
+/* Dark by default: this is read beside a terminal. Colour is never the only signal —
+   a failed signature is also crossed out, and every amber state says why in words. */
+:root {
+  --bg: #0f1419;
+  --panel: #141b21;
+  --line: #1d2730;
+  --ink: #c8d3da;
+  --dim: #7d8c97;
+  --ok: #5ad19a;
+  --bad: #ff6b6b;
+  --warn: #ffd166;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif;
+}
+code, .mono, td.mono { font-family: var(--mono); font-size: 12.5px; }
+.muted, .mono.muted { color: var(--dim); }
+.ok { color: var(--ok); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+
+header {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 16px; border-bottom: 1px solid var(--line);
+  background: #0c1116; position: sticky; top: 0; z-index: 5;
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand .dot {
+  width: 9px; height: 9px; border-radius: 50%; background: var(--ok);
+  box-shadow: 0 0 10px var(--ok);
+}
+.brandr { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.chip {
+  border: 1px solid var(--line); border-radius: 999px;
+  padding: 2px 10px; font-size: 12px; color: var(--dim); white-space: nowrap;
+}
+.chip.ok   { color: var(--ok);   border-color: rgba(90,209,154,.45); background: rgba(90,209,154,.07); }
+.chip.bad  { color: var(--bad);  border-color: rgba(255,107,107,.5); background: rgba(255,107,107,.08); }
+.chip.warn { color: var(--warn); border-color: rgba(255,209,102,.5); background: rgba(255,209,102,.08); }
+
+button {
+  background: #16202a; color: var(--ink); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12.5px; cursor: pointer;
+}
+button:hover { border-color: #2b3a46; }
+button.on { color: #0f1419; background: var(--ink); border-color: var(--ink); }
+
+.verdict {
+  display: flex; gap: 8px; flex-wrap: wrap;
+  padding: 12px 16px; border-bottom: 1px solid var(--line);
+}
+.verdict .chip { font-size: 13px; padding: 4px 12px; }
+
+.banner { margin: 12px 16px; padding: 10px 14px; border-radius: 8px; border: 1px solid; }
+.banner.bad { border-color: rgba(255,107,107,.5); background: rgba(255,107,107,.07); color: var(--bad); }
+.banner p { margin: 6px 0 0; }
+
+nav.tabs {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 10px 16px; border-bottom: 1px solid var(--line);
+}
+nav.tabs .grow { flex: 1; }
+
+main { padding: 16px; }
+.panel {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; padding: 14px;
+}
+canvas.tl { width: 100%; display: block; border-radius: 8px; background: var(--bg); }
+
+.legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+.lg { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--dim); }
+.lg i, .step i, .ev {
+  width: 9px; height: 9px; border-radius: 50%; display: inline-block;
+}
+.ev { margin-right: 6px; }
+
+table.grid { width: 100%; border-collapse: collapse; }
+table.grid th {
+  text-align: left; font-weight: 600; font-size: 12px; color: var(--dim);
+  border-bottom: 1px solid var(--line); padding: 6px 8px;
+}
+table.grid td { padding: 5px 8px; border-bottom: 1px solid rgba(29,39,48,.6); }
+table.grid tbody tr:hover { background: rgba(255,255,255,.02); }
+table.grid tbody tr.sel { background: rgba(106,169,255,.08); }
+
+dl.kv { display: grid; grid-template-columns: 210px 1fr; gap: 6px 14px; margin: 0; }
+dl.kv dt { color: var(--dim); font-size: 12.5px; }
+dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+
+.txn { border-top: 1px solid var(--line); padding: 8px 0; }
+.steps { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.step {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 12px;
+  color: var(--dim); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px;
+}
+.prose { max-width: 78ch; }
+.prose h3 { margin: 0 0 8px; }
+.prose li { margin-bottom: 6px; }

@@ -1,0 +1,5 @@
+{
+  "code": "not_found",
+  "detail": "ask: A-999 is not in the list, not in the map and on no message",
+  "retryable": false
+}
