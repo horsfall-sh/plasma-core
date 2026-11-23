@@ -3,7 +3,7 @@
 """kb: the knowledge store tool (docs/design/knowledge-store.md). Stdlib only.
 
 Run it as `python3 -I tools/kb/kb.py <command>`. This build has `status`,
-`audit` and the keyword lane's `index`; the other lanes, search and the
+`audit`, the keyword lane's `index` and the code graph's `code`; the semantic lane, search and the
 creators arrive in later steps (design §12).
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from kblib import audit, config, keyword  # noqa: E402
+from kblib import audit, code, config, keyword  # noqa: E402
 
 
 def _overlay_gate(cfg: config.Config) -> int | None:
@@ -43,28 +43,37 @@ def cmd_audit(cfg: config.Config) -> int:
     return 1 if probs else 0
 
 
-def cmd_index(cfg: config.Config, action: str) -> int:
+LANES = {"index": ("keyword", keyword), "code": ("code", code)}
+
+
+def _summary(name: str, idx: dict) -> str:
+    files = idx["files"].values()
+    if name == "keyword":
+        return f"{len(idx['files'])} files, {sum(len(f['chunks']) for f in files)} chunks"
+    return (f"{len(idx['files'])} files, {sum(len(f['defs']) for f in files)} definitions "
+            f"({idx['defs_from']}), {sum(len(f['calls']) for f in files)} call sites (approximate)")
+
+
+def cmd_lane(cfg: config.Config, cmd: str, action: str) -> int:
     rc = _overlay_gate(cfg)
     if rc is not None:
         return rc
+    name, mod = LANES[cmd]
     tracked = config.tracked_files(cfg.root)
     if action == "build":
-        idx = keyword.build(cfg, tracked)
-        print(f"keyword index built: {len(idx['files'])} files, "
-              f"{sum(len(f['chunks']) for f in idx['files'].values())} chunks")
+        print(f"{name} index built: {_summary(name, mod.build(cfg, tracked))}")
         return 0
     if action == "update":
-        idx, n = keyword.update(cfg, tracked)
-        print(f"keyword index updated: {n['reread']} re-read, {n['unchanged']} unchanged, "
+        idx, n = mod.update(cfg, tracked)
+        print(f"{name} index updated: {n['reread']} re-read, {n['unchanged']} unchanged, "
               f"{n['removed']} removed")
         return 0
-    idx = keyword.load(cfg)
-    st = keyword.staleness(cfg, tracked, idx)
+    idx = mod.load(cfg)
+    st = mod.staleness(cfg, tracked, idx)
     if idx is not None:
-        cur = (st.cursor or "no commit")[:12]
-        print(f"keyword index: {len(idx['files'])} files, cursor {cur}")
+        print(f"{name} index: {_summary(name, idx)}, cursor {(st.cursor or 'no commit')[:12]}")
     banner = st.banner()
-    print(banner or "keyword index current")
+    print(banner or f"{name} index current")
     return 0 if banner is None else 1
 
 
@@ -77,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("audit", help="check the store's structural rules")
     ix = sub.add_parser("index", help="the keyword lane's index under .kb/ (design §5)")
     ix.add_argument("action", choices=["build", "update", "status"])
+    cx = sub.add_parser("code", help="the code graph's index under .kb/ (design §5)")
+    cx.add_argument("action", choices=["build", "update", "status"])
     args = ap.parse_args(argv)
     try:
         cfg = config.load(args.root)
@@ -84,8 +95,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"kb: {e}", file=sys.stderr)
         return 2
     try:
-        if args.cmd == "index":
-            return cmd_index(cfg, args.action)
+        if args.cmd in LANES:
+            return cmd_lane(cfg, args.cmd, args.action)
         return {"status": cmd_status, "audit": cmd_audit}[args.cmd](cfg)
     except config.ConfigError as e:
         print(f"kb: {e}", file=sys.stderr)

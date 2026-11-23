@@ -154,7 +154,10 @@ citations after.
 **Staleness.** Each lane compares its cursor with `HEAD` and the working tree.
 A stale lane prints a banner (`keyword index 14 commits behind; run /kb-reindex`)
 and is still used. **Search never rebuilds an index**; only `kb-reindex` does.
-A missing lane is reported, never silently skipped.
+A missing lane is reported, never silently skipped. An index that will not
+parse, or parses to the wrong shape, is an error (exit 2) naming the rebuild
+command; it is never treated as stale and rebuilt quietly. A lane refuses to
+write its index unless `git check-ignore` confirms `.kb/` is ignored.
 
 **Overlay line.** Every `kb search` and `kb status` output starts with one
 line naming the overlay state: `local overlay: none`, or `local overlay: <n>

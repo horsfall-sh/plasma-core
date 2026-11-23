@@ -1,33 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The keyword lane (design §5 item 1): BM25 over heading chunks, trigram fuzzy matching.
 
-The index is generated under .kb/, which must be gitignored, and is never
-committed. It records the commit it was built at (its cursor) and a content
-hash per file, so `update` re-reads only the files that changed.
+The index is .kb/keyword.json; lane.py holds the cursor, staleness and the
+fail-closed load and write every lane shares.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import math
-import os
 import re
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import frontmatter, links
+from . import frontmatter, lane, links
 from .config import Config, ConfigError
 
 VERSION = 1
-INDEX_DIR = ".kb"
 INDEX_NAME = "keyword.json"
 EXTS = {".md", ".toml", ".yaml", ".yml"}
 K1, B = 1.2, 0.75
 FUZZY_MIN_LEN, FUZZY_MIN_SIM, FUZZY_MAX = 4, 0.45, 3
 
 _WORD = re.compile(r"[a-z0-9]+(?:[_-][a-z0-9]+)*")
-_FIELD = re.compile(r"^([a-z][a-z0-9_-]*):([a-z0-9][a-z0-9_.-]*)$")
+_FIELD = re.compile(r"^([a-z][a-z0-9_-]*):([a-z0-9][a-z0-9_./-]*)$")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _TOML_TABLE = re.compile(r"^\s*\[\[?([^\]]+)\]\]?\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
@@ -178,34 +172,16 @@ def corpus(cfg: Config, tracked: list[str]) -> list[Source]:
 # ---- the index ---------------------------------------------------------------------------
 
 def index_path(cfg: Config) -> Path:
-    return cfg.root / INDEX_DIR / INDEX_NAME
-
-
-def head(root: Path) -> str | None:
-    r = subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", "HEAD"],
-                       capture_output=True, text=True)
-    return r.stdout.strip() or None if r.returncode == 0 else None
-
-
-def _stat(p: Path) -> tuple[int, int]:
-    s = p.stat()
-    return s.st_mtime_ns, s.st_size
+    return lane.index_path(cfg, INDEX_NAME)
 
 
 def _entry(src: Source) -> dict:
-    data = src.path.read_bytes()
-    text = data.decode("utf-8", errors="replace")
-    mtime, size = _stat(src.path)
-    return {
-        "origin": src.origin,
-        "hash": hashlib.sha256(data).hexdigest(),
-        "mtime": mtime,
-        "size": size,
-        "chunks": [
-            {"line": c.line, "heading": c.heading, "len": len(c.words), "tf": _tf(c.words)}
-            for c in chunk(src.key, text)
-        ],
-    }
+    entry, data = lane.file_entry(src.path, src.origin)
+    entry["chunks"] = [
+        {"line": c.line, "heading": c.heading, "len": len(c.words), "tf": _tf(c.words)}
+        for c in chunk(src.key, data.decode("utf-8", errors="replace"))
+    ]
+    return entry
 
 
 def _tf(words: list[str]) -> dict[str, int]:
@@ -215,50 +191,27 @@ def _tf(words: list[str]) -> dict[str, int]:
     return tf
 
 
-def _check_ignored(cfg: Config) -> None:
-    """Fail closed: never write an index git would track (it can hold overlay text)."""
-    p = index_path(cfg)
-    r = subprocess.run(["git", "-C", str(cfg.root), "check-ignore", "-q", str(p)])
-    if r.returncode != 0:
-        raise ConfigError(f"{INDEX_DIR}/ is not gitignored; refusing to write an index git would track")
-
-
-def _write(cfg: Config, idx: dict) -> None:
-    _check_ignored(cfg)
-    p = index_path(cfg)
-    p.parent.mkdir(exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(idx, separators=(",", ":"), sort_keys=True), encoding="utf-8")
-    os.replace(tmp, p)
+def _chunk_ok(c) -> bool:
+    return (isinstance(c, dict) and isinstance(c.get("line"), int) and isinstance(c.get("heading"), str)
+            and isinstance(c.get("len"), int) and isinstance(c.get("tf"), dict)
+            and all(isinstance(v, int) for v in c["tf"].values()))
 
 
 def load(cfg: Config) -> dict | None:
-    p = index_path(cfg)
-    try:
-        idx = json.loads(p.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as e:
-        raise ConfigError(f"{INDEX_DIR}/{INDEX_NAME}: unreadable ({e}); run kb index build") from None
-    if idx.get("version") != VERSION:
-        raise ConfigError(f"{INDEX_DIR}/{INDEX_NAME}: version {idx.get('version')!r}; run kb index build")
+    idx = lane.load(cfg, INDEX_NAME, VERSION, ("chunks",))
+    if idx is not None:
+        for key, f in idx["files"].items():
+            if not all(_chunk_ok(c) for c in f["chunks"]):
+                raise ConfigError(f"{lane.INDEX_DIR}/{INDEX_NAME}: malformed chunk in {key!r}; "
+                                  "run kb index build")
     return idx
 
 
 def build(cfg: Config, tracked: list[str]) -> dict:
-    idx = {"version": VERSION, "cursor": head(cfg.root),
+    idx = {"version": VERSION, "cursor": lane.head(cfg.root),
            "files": {s.key: _entry(s) for s in corpus(cfg, tracked)}}
-    _write(cfg, idx)
+    lane.write(cfg, INDEX_NAME, idx)
     return idx
-
-
-def _changed(src: Source, old: dict | None) -> bool:
-    """Stat first; hash only on a stat mismatch, so an unchanged file is never re-read."""
-    if old is None or old.get("origin") != src.origin:
-        return True
-    if list(_stat(src.path)) == [old["mtime"], old["size"]]:
-        return False
-    return hashlib.sha256(src.path.read_bytes()).hexdigest() != old["hash"]
 
 
 def update(cfg: Config, tracked: list[str]) -> tuple[dict, dict[str, int]]:
@@ -269,57 +222,21 @@ def update(cfg: Config, tracked: list[str]) -> tuple[dict, dict[str, int]]:
     files, counts = {}, {"reread": 0, "unchanged": 0, "removed": 0}
     for src in corpus(cfg, tracked):
         prev = old["files"].get(src.key)
-        if _changed(src, prev):
+        if lane.changed(src.path, src.origin, prev):
             files[src.key] = _entry(src)
             counts["reread"] += 1
         else:
-            mtime, size = _stat(src.path)
+            mtime, size = lane.stat(src.path)
             files[src.key] = dict(prev, mtime=mtime, size=size)
             counts["unchanged"] += 1
     counts["removed"] = len(set(old["files"]) - set(files))
-    idx = {"version": VERSION, "cursor": head(cfg.root), "files": files}
-    _write(cfg, idx)
+    idx = {"version": VERSION, "cursor": lane.head(cfg.root), "files": files}
+    lane.write(cfg, INDEX_NAME, idx)
     return idx, counts
 
 
-@dataclass
-class Staleness:
-    present: bool
-    cursor: str | None = None
-    behind: int | None = None   # commits from cursor to HEAD; None if the cursor is not an ancestor
-    changed: int = 0            # files added, removed or edited since the build
-
-    def banner(self) -> str | None:
-        if not self.present:
-            return "keyword index missing; run /kb-reindex"
-        parts = []
-        if self.behind is None:
-            parts.append("built at a commit not in this history")
-        elif self.behind:
-            parts.append(f"{self.behind} commit{'s' if self.behind != 1 else ''} behind")
-        if self.changed:
-            parts.append(f"{self.changed} file{'s' if self.changed != 1 else ''} changed")
-        return f"keyword index {', '.join(parts)}; run /kb-reindex" if parts else None
-
-
-def staleness(cfg: Config, tracked: list[str], idx: dict | None) -> Staleness:
-    if idx is None:
-        return Staleness(False)
-    cur, now = idx.get("cursor"), head(cfg.root)
-    behind: int | None = 0
-    if cur != now:
-        behind = None
-        if cur and now:
-            r = subprocess.run(["git", "-C", str(cfg.root), "rev-list", "--count", f"{cur}..{now}"],
-                               capture_output=True, text=True)
-            anc = subprocess.run(["git", "-C", str(cfg.root), "merge-base", "--is-ancestor", cur, now])
-            if r.returncode == 0 and anc.returncode == 0:
-                behind = int(r.stdout.strip())
-    srcs = corpus(cfg, tracked)
-    keys = {s.key for s in srcs}
-    changed = len(set(idx["files"]) ^ keys)
-    changed += sum(1 for s in srcs if s.key in idx["files"] and _changed(s, idx["files"][s.key]))
-    return Staleness(True, cur, behind, changed)
+def staleness(cfg: Config, tracked: list[str], idx: dict | None) -> lane.Staleness:
+    return lane.staleness(cfg, "keyword", idx, [(s.key, s.path, s.origin) for s in corpus(cfg, tracked)])
 
 
 # ---- search ------------------------------------------------------------------------------
