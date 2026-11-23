@@ -1,4 +1,17 @@
+---
+date: 2026-11-14
+type: finding
+tags: [finding, core-wire]
+status: shelved
+topic: core-wire
+related: [docs/spaces-spec.md]
+code: []
+---
+
 # A-120 v0 errata
+
+> **Status: SHELVED.** The roadmap shelves the spaces work. These rulings stand, and the next
+> v0.x fold takes them in when the work resumes.
 
 v0 is FROZEN at draft 18. An erratum corrects text that is wrong or in conflict. It
 does not change a rule, and changes to a rule go to v0.1. The architect rules

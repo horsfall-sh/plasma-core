@@ -95,7 +95,7 @@ Every note starts with YAML front matter. Always required: `date` (ISO),
 |---|---|---|---|---|
 | `adr` | `templates/adr.md` | proposed, accepted, superseded, deprecated | `decision-date`, `deciders` (roles, not names) | `adr-NNNN-slug.md`, the existing numbering kept |
 | `spec` | `templates/spec.md` | draft, review, accepted, superseded | `acceptance` (section anchor) | `slug.md` |
-| `finding` | `templates/finding.md` | open, mitigated, fixed, wontfix | `severity` (low, medium, high, critical), `found` (date@commit), `fixed-in` | `finding-slug.md` |
+| `finding` | `templates/finding.md` | open, mitigated, fixed, wontfix, shelved | `severity` (low, medium, high, critical), `found` (date@commit), `fixed-in` | `finding-slug.md` |
 | `release-record` | `templates/release-record.md` | planned, in-progress, released, withdrawn | `version`, `exit-criteria` (list), `gates` (count run, count skipped, each skip with its reason) | `release-X.Y.Z.md` |
 | `runbook` | `templates/runbook.md` | draft, verified, stale | `verified` (date@commit) | `runbook-slug.md` |
 | `lesson` | `templates/lesson.md` | (none) | month | `lessons-learned/YYYY-MM.md` |
@@ -257,7 +257,12 @@ by file name:
 |---|---|---|
 | `spec/adr/0001-envelope-format.md` | `knowledge/core-wire/adr-0001-envelope-format.md` | accepted; a Follow-ups row for its pending review |
 | `spec/adr/0002-kem-crates.md` | `knowledge/crypto/adr-0002-kem-crates.md` | accepted; a Follow-ups row for its pending review |
-| `docs/a120-errata.md` | `knowledge/security/a120-errata.md` | type finding; status from its text, owner confirms |
+| `docs/a120-errata.md` | `knowledge/core-wire/finding-spaces-errata.md` | type finding; `shelved` (owner's ruling: the roadmap shelves the spaces work) |
+
+The errata correct the spaces protocol text, so they file under core-wire,
+not security, and the name carries no tracker id (§4 file names).
+`shelved` means the work it belongs to is paused by the roadmap: not fixed,
+not refused, and its rulings stand for when the work resumes.
 
 "accepted (pending review)" is not a status. The ADRs keep `accepted`, and
 the pending review becomes a `- [ ]` row under `## Follow-ups`.

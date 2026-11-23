@@ -26,6 +26,7 @@ when its first note lands.
 ## core-wire
 
 - [ADR 0001: envelopes are COSE_Sign1 over deterministic CBOR](core-wire/adr-0001-envelope-format.md)
+- [Spaces v0 errata (shelved)](core-wire/finding-spaces-errata.md)
 
 ## crypto
 
