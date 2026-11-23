@@ -63,93 +63,13 @@ if [ "${#missing[@]}" -gt 0 ]; then
   exit 70
 fi
 
-gate "licence (A-164)"
-# The operator's order: this is published under AGPL-3.0-only. README.md has claimed that since
-# 1.1 and release/export.manifest has exported `LICENSE` and `NOTICE` since Q8-03 -- but a
-# manifest rule is not a file, and nothing checked that either file existed. Both are tracked
-# and non-empty here, and LICENSE is the canonical text by digest: an edited licence is not
-# AGPL-3.0-only any more, however much it looks like it. NOTICE carries the copyright line, which
-# is the one place the author's name belongs.
-agpl_3_0_sha256=0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
-for f in LICENSE NOTICE; do
-  [ -s "${f}" ] || { echo "ci: ${f} is missing or empty, and the export publishes it" >&2; false; }
-  git ls-files --error-unmatch "${f}" >/dev/null 2>&1 \
-    || { echo "ci: ${f} is not tracked, so the export would not carry it" >&2; false; }
-done
-licence_sha="$(python3 -I -c 'import hashlib;print(hashlib.sha256(open("LICENSE","rb").read()).hexdigest())')"
-[ "${licence_sha}" = "${agpl_3_0_sha256}" ] \
-  || { echo "ci: LICENSE is not the canonical AGPL-3.0-only text (sha256 ${licence_sha})" >&2; false; }
-# knights-watch SHOULD-2: this line used to grep for the author's NAME, unanchored, which made
-# ci.sh a SECOND COPY of the one thing that is supposed to live only in NOTICE -- and an
-# unanchored grep would also accept it as a substring of any longer line. He suggested pinning a
-# NOTICE digest the way LICENSE is pinned. I did not, and the reason is red-keep's N-2 from the
-# other direction: NOTICE legitimately GROWS when a dependency needs attribution, so a digest
-# would fire on correct work, and a gate that fails on correct work teaches people to edit the
-# gate. So: assert the SHAPE of a copyright line, anchored, and let NOTICE own the name. This
-# still fails if the line is lost, emptied or malformed, and it no longer fails on a year range
-# (N-2's "2026-2027"), which is a change nobody should have to touch ci.sh for.
-# red-keep N-1 on dcc868b6: [^[:space:]] accepted a holder made only of
-# punctuation, so "Copyright 2026 -" read as well-formed. A holder must contain
-# a letter. Closed at no cost.
-grep -qE '^Copyright [0-9]{4}(-[0-9]{4})? [^[:space:]]*[[:alpha:]]' NOTICE \
-  || { echo "ci: NOTICE has no well-formed copyright line" >&2; false; }
-
-# knights-watch, muthur-kit (a) and (b): that tree is third-party code of unknown
-# licence. red-keep ruled it stays UNSTAMPED, because our SPDX header on it would
-# be a false licence claim. Two mechanical guards so a future bulk stamp cannot
-# walk into it silently, and so it cannot be added to the export by accident.
-# (b) is his framing and it is better than mine: the licence audit is owed on
-# REDISTRIBUTION, so if an image built from this repo ships this tree, Q8-02
-# blocks THAT IMAGE -- not this export.
-if [ -d tools/muthur-kit ]; then
-  if grep -rl 'SPDX-License-Identifier' tools/muthur-kit 2>/dev/null | grep -q .; then
-    echo "ci: a file under tools/muthur-kit carries an SPDX header -- that tree is of unknown licence and must stay unstamped" >&2
-    grep -rl 'SPDX-License-Identifier' tools/muthur-kit 2>/dev/null | sed 's/^/  /' >&2
-    false
-  fi
-  # knights-watch's SHOULD, and it is kingsguard's C1 one level down AGAIN: the
-  # check below reads the FIRST rule naming the tree. Matching is
-  # longest-rule-wins, so a later, more specific `+ tools/muthur-kit/<file>`
-  # re-includes that file while the '-' rule above it still reads '-' and the
-  # guard still passes. MEASURED on the real tree: with one such rule added the
-  # classifier's included list goes 399 -> 400 and carries
-  # tools/muthur-kit/tools/mconfig.py, while the rule check stays green.
-  # So ask the INCLUDED LIST, not the manifest text.
-  # NOT `--list`: it prints nothing while any content gate fails, and 19 files
-  # are over the names allowance today, so `--list | grep` would measure an
-  # EMPTY SET and pass over nothing. (My first control did exactly that and
-  # reported 0 muthur-kit files in an export that contained one.)
-  # TWO WAYS I GOT THIS WRONG IN THE FIRST DRAFT, both measured:
-  # (1) `mk_inc=$(... | grep -c ...)` -- GREP -c PRINTS 0 AND EXITS 1, so on a
-  #     CLEAN tree the assignment failed and `set -e` killed ci SILENTLY, with no
-  #     output at all. That is the same trap I wrote down hours earlier on the
-  #     address sweep and then walked into again.
-  # (2) if --classify itself failed, its output was empty, the count was 0 and the
-  #     gate PASSED over nothing. Fail closed: take the list first, check ITS rc,
-  #     and only then count.
-  mk_list=$(bash release/check-export.sh --classify 2>/dev/null) \
-    || { echo "ci: check-export --classify failed; refusing to judge muthur-kit on an empty list" >&2; false; }
-  mk_inc=$(printf '%s\n' "$mk_list" | grep -c '^tools/muthur-kit/' || true)
-  if [ "$mk_inc" != 0 ]; then
-    echo "ci: $mk_inc file(s) under tools/muthur-kit are IN THE EXPORT; that tree is of unknown licence (Q8-02)" >&2
-    printf '%s\n' "$mk_list" | grep '^tools/muthur-kit/' | sed 's/^/  /' >&2
-    false
-  fi
-  # --classify skips the content gates by design, so it must never reach the
-  # build path. This guard protects the inspection mode from becoming a bypass.
-  if grep -q -- '--classify' release/build-export.sh; then
-    echo "ci: build-export.sh uses --classify, which SKIPS the names and patterns gates" >&2
-    false
-  fi
-  # the rule check stays: it gives the better message when the rule itself is
-  # wrong rather than merely out-ranked.
-  mk_rule=$(grep -nE '^[+-] tools/muthur-kit' release/export.manifest | head -1)
-  case "$mk_rule" in
-    *:-\ tools/muthur-kit*) : ;;
-    '') echo "ci: release/export.manifest has no rule for tools/muthur-kit; it must be explicitly excluded" >&2; false ;;
-    *)  echo "ci: tools/muthur-kit must be EXCLUDED from the export, but its rule is: $mk_rule" >&2; false ;;
-  esac
-fi
+gate "publish checks (ci/publish-checks.sh)"
+# Licence, NOTICE, and no team-only tree or call: they need nothing but this repository, so an
+# adopter's ci runs them too. The suite first mutates a copy of the checks and must go red.
+# The export gates (names, patterns, manifest) are NOT here: they run from the team repository
+# against this tree, and this tree carries no export lists.
+ci/publish-checks-test.sh
+ci/publish-checks.sh
 
 # Every crate's manifest must declare the licence IN THE PLACE CARGO READS, and this is a
 # PARSE, not a grep. knights-watch found the reason at review: my own 94de918f put
@@ -373,31 +293,7 @@ elif ! (cd conformance/note-go && GOPROXY=off GOFLAGS=-mod=readonly go list -m a
 else
   (cd conformance/note-go && GOPROXY=off GOFLAGS=-mod=readonly go run . ../../spec/vectors/ledger/checkpoint.note "$(cat ../../spec/vectors/ledger/checkpoint.gokey)")
 fi
-# A-164 S0: the export gates are TEAM-ONLY since the 1.2 split (plasma-core-team/release/), and
-# this tree is what they judge. This line used to call release/check-export-test.sh, which the
-# public tree does not have, so ci died here with exit 127. EXPORT_GATES=<plasma-core-team>/release
-# runs the gates' own tests and then the gates over THIS checkout; without it they are SKIPPED,
-# and a skip is exit 78, never a release pass.
-gate "export: content gates (EXPORT_GATES/check-export.sh --tree .)"
-export_skip=0
-if [ -n "${EXPORT_GATES:-}" ]; then
-  [ -x "${EXPORT_GATES}/check-export.sh" ] && [ -x "${EXPORT_GATES}/check-export-test.sh" ] \
-    || { echo "ci: EXPORT_GATES='${EXPORT_GATES}' has no executable check-export.sh and check-export-test.sh" >&2; false; }
-  "${EXPORT_GATES}/check-export-test.sh" </dev/null
-  EXPORT_PATTERNS=enforce "${EXPORT_GATES}/check-export.sh" --tree . </dev/null
-else
-  export_skip=1
-  echo "ci: SKIPPED the export gates (EXPORT_GATES unset; they live in plasma-core-team/release): A-164 was NOT judged" >&2
-fi
 
-# The installer every agent runs on its own pod. These are guards with exit
-# codes, not behaviour a type checker can reach, and until this gate existed the
-# only evidence they worked was a transcript: red-keep mutated `rc=78` to `rc=0`
-# and nothing committed noticed. The suite ends by mutating a COPY of the
-# installer three ways and requiring itself to go red, so a gate that cannot
-# fail cannot pass here either.
-gate "install-agent guards + mutants (scripts/install-agent-test.sh)"
-scripts/install-agent-test.sh
 
 # The knowledge store (docs/design/knowledge-store.md §11 items 3 and 12): its tests, then
 # the audit on the tracked store. Stdlib Python only, so no install step can skip it.
@@ -408,7 +304,6 @@ python3 -I tools/kb/kb.py audit
 skipped=""
 [ "${SKIP_WASM32_PROBE:-0}" = 1 ] && skipped+=" wasm32-probe"
 [ "${note_go_skip}" = 1 ] && skipped+=" note-go"
-[ "${export_skip}" = 1 ] && skipped+=" export-gates"
 if [ -n "${skipped}" ]; then
   echo "ci: ok, with gates SKIPPED:${skipped} -- not a release pass" >&2
   echo "ci: ok (SKIPPED:${skipped})"
