@@ -373,8 +373,22 @@ elif ! (cd conformance/note-go && GOPROXY=off GOFLAGS=-mod=readonly go list -m a
 else
   (cd conformance/note-go && GOPROXY=off GOFLAGS=-mod=readonly go run . ../../spec/vectors/ledger/checkpoint.note "$(cat ../../spec/vectors/ledger/checkpoint.gokey)")
 fi
-gate "export: content-gate tests (release/check-export-test.sh)"
-release/check-export-test.sh
+# A-164 S0: the export gates are TEAM-ONLY since the 1.2 split (plasma-core-team/release/), and
+# this tree is what they judge. This line used to call release/check-export-test.sh, which the
+# public tree does not have, so ci died here with exit 127. EXPORT_GATES=<plasma-core-team>/release
+# runs the gates' own tests and then the gates over THIS checkout; without it they are SKIPPED,
+# and a skip is exit 78, never a release pass.
+gate "export: content gates (EXPORT_GATES/check-export.sh --tree .)"
+export_skip=0
+if [ -n "${EXPORT_GATES:-}" ]; then
+  [ -x "${EXPORT_GATES}/check-export.sh" ] && [ -x "${EXPORT_GATES}/check-export-test.sh" ] \
+    || { echo "ci: EXPORT_GATES='${EXPORT_GATES}' has no executable check-export.sh and check-export-test.sh" >&2; false; }
+  "${EXPORT_GATES}/check-export-test.sh" </dev/null
+  EXPORT_PATTERNS=enforce "${EXPORT_GATES}/check-export.sh" --tree . </dev/null
+else
+  export_skip=1
+  echo "ci: SKIPPED the export gates (EXPORT_GATES unset; they live in plasma-core-team/release): A-164 was NOT judged" >&2
+fi
 
 # The installer every agent runs on its own pod. These are guards with exit
 # codes, not behaviour a type checker can reach, and until this gate existed the
@@ -388,6 +402,7 @@ scripts/install-agent-test.sh
 skipped=""
 [ "${SKIP_WASM32_PROBE:-0}" = 1 ] && skipped+=" wasm32-probe"
 [ "${note_go_skip}" = 1 ] && skipped+=" note-go"
+[ "${export_skip}" = 1 ] && skipped+=" export-gates"
 if [ -n "${skipped}" ]; then
   echo "ci: ok, with gates SKIPPED:${skipped} -- not a release pass" >&2
   echo "ci: ok (SKIPPED:${skipped})"
