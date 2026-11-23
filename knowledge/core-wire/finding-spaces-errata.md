@@ -8,7 +8,7 @@ related: [docs/spaces-spec.md]
 code: []
 ---
 
-# A-120 v0 errata
+# Spaces v0 errata
 
 > **Status: SHELVED.** The roadmap shelves the spaces work. These rulings stand, and the next
 > v0.x fold takes them in when the work resumes.
