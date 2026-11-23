@@ -16,8 +16,8 @@ git -C "$REPO" worktree add -q -B "$BR" "$WT" origin/main || { echo "worktree fa
 cd "$WT"
 # Bounded record-doc set: docs that assert placement/hosts. Specs are listed
 # separately, read-only, for cluster-drift detection.
-mapfile -t RECORD < <(git ls-files 'README.md' 'deploy/**/*.md' 'docs/runbooks/*.md' 'docs/pm/STATE.md' | xargs grep -l -E 'node-[0-9]' 2>/dev/null | head -25)
-mapfile -t SPECS < <(git ls-files 'docs/pm/specs/**/*.md' | xargs grep -l -E 'node-[0-9]' 2>/dev/null | head -25)
+mapfile -t RECORD < <(git ls-files 'README.md' 'deploy/**/*.md' 'docs/runbooks/*.md' 'docs/pm/STATE.md' | xargs grep -l -E 'node-[0-9]' 2>/dev/null | sed -n 1,25p)
+mapfile -t SPECS < <(git ls-files 'docs/pm/specs/**/*.md' | xargs grep -l -E 'node-[0-9]' 2>/dev/null | sed -n 1,25p)
 {
   cat <<'P'
 You maintain the ops-repo docs. Below is a LIVE, read-only snapshot of the
@@ -37,8 +37,8 @@ An empty result is correct when nothing is proven wrong.
 facts.json:
 P
   jq -c . "$FACTS"
-  for f in "${RECORD[@]}"; do echo; echo "=== RECORD $f"; grep -n -E -B1 -A1 'node-[0-9]|replica|kernel|k3s v' "$f" | head -60; done
-  for f in "${SPECS[@]}"; do echo; echo "=== SPEC $f"; grep -n -E -B1 -A1 'node-[0-9]' "$f" | head -30; done
+  for f in "${RECORD[@]}"; do echo; echo "=== RECORD $f"; grep -n -E -B1 -A1 'node-[0-9]|replica|kernel|k3s v' "$f" | sed -n 1,60p; done
+  for f in "${SPECS[@]}"; do echo; echo "=== SPEC $f"; grep -n -E -B1 -A1 'node-[0-9]' "$f" | sed -n 1,30p; done
 } > "$WT/.drift-prompt"
 out=$(bash -c "$AUTOLEARN_JUDGE_CMD" < "$WT/.drift-prompt" 2>/dev/null)
 rm -f "$WT/.drift-prompt"
@@ -52,7 +52,8 @@ while IFS= read -r e; do
   [[ -z "$e" ]] && continue
   f=$(jq -r .file <<<"$e"); old=$(jq -r .old <<<"$e"); new=$(jq -r .new <<<"$e")
   case "$f" in docs/pm/specs/*|*..*|/*|"") refused=$((refused+1)); continue;; esac
-  printf '%s\n' "${RECORD[@]}" | grep -qxF "$f" || { refused=$((refused+1)); continue; }
+  in_record=0; for __r in "${RECORD[@]}"; do [ "$__r" = "$f" ] && { in_record=1; break; }; done
+  [ "$in_record" = 1 ] || { refused=$((refused+1)); continue; }
   [[ -n "$old" && "$old" != "$new" ]] || { refused=$((refused+1)); continue; }
   if python3 -I - "$f" "$old" "$new" <<'PY'
 import sys
@@ -70,8 +71,8 @@ if [[ "$ndrift" -gt 0 ]]; then
     echo "Fix the cluster (or amend the spec deliberately, with an ADR if a principle moves)."; echo
     jq -r '.cluster_drift[] | "- **\(.file)**: spec says “\(.claim)”; live: \(.fact)"' <<<"$json"; } > "docs/findings/$DATE-autolearn-cluster-drift.md"
 fi
-if git status --porcelain | grep -q .; then
-  git add -A && git -c user.name=memory-autolearn -c user.email=memory-autolearn@example.test commit -q -m "docs(drift): autolearn drift fixes $DATE (run $RUN)
+if [ -n "$(git status --porcelain)" ]; then
+  git add -A && git -c user.name=memory-autolearn -c user.email="${GIT_IDENTITY_EMAIL:?git-identity ConfigMap not wired}" commit -q -m "docs(drift): autolearn drift fixes $DATE (run $RUN)
 
 $applied record-doc edit(s) proven by the live facts snapshot; $ndrift spec≠live
 mismatch(es) reported as a finding (specs are never edited automatically).
