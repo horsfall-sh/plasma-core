@@ -40,6 +40,8 @@ else bad "team-only: tracked here and would be published: $(printf '%s' "$hits" 
 # 4. ci.sh executes nothing from those trees. It used to call release/check-export-test.sh and
 #    scripts/install-agent-test.sh, which this tree does not have, so standalone ci died at the
 #    first one with exit 127. Comments may name them; commands may not.
+#    This is a TRIPWIRE on path tokens, not a proof: `cd release && ./x` or `"$R"/x` would pass
+#    it. The real guarantee is check 3, which keeps those trees out of this repository.
 calls="$(noncomment ci.sh | grep -nE '(^|[[:space:]"'"'"'(=])(release/|tools/muthur-kit|scripts/)' || true)"
 if [ -z "$calls" ]; then ok "ci.sh: calls nothing team-only"
 else bad "ci.sh calls a team-only path: $(printf '%s' "$calls" | head -2 | tr '\n' ' ')"; fi
