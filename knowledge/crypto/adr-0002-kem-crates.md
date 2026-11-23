@@ -11,7 +11,7 @@ related: []
 
 # ADR 0002: the hybrid KEM is X-Wing; ML-KEM comes from libcrux behind a trait, with RustCrypto as the cross-check
 
-> **Status: ACCEPTED.** Decided 2026-11-08; the review is still open (see Follow-ups).
+> **Status: ACCEPTED.** Decided 2026-11-08; its security review is still open (see Follow-ups).
 
 ## Context
 The security model requires hybrid X25519 + ML-KEM-768 sealing from version 1. "RustCrypto
@@ -78,4 +78,4 @@ through the hpke crate over our KEM trait are kept in the maintainers' notes, no
 
 ## Follow-ups
 
-- [ ] Review of this decision (owner: security reviewer)
+- [ ] Security review of the KEM choice: the X-Wing combiner, libcrux ML-KEM as the default, and the RustCrypto cross-check (owner: security reviewer)

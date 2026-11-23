@@ -130,6 +130,13 @@ class TestStorePaths(Fixture):
         with self.assertRaisesRegex(config.ConfigError, "store.home.*leaves the repository"):
             config.load(self.root)
 
+    def test_store_root_cannot_be_repo_root(self):
+        for value in ('"."', '"knowledge/.."'):
+            with self.subTest(value=value):
+                self.set_store("root = " + value)
+                with self.assertRaisesRegex(config.ConfigError, "store.root.*repository root"):
+                    config.load(self.root)
+
     def test_inner_dotdot_allowed(self):
         self.set_store('anchors = "templates/../knowledge/anchors.md"')
         cfg = config.load(self.root)

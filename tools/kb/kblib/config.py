@@ -60,6 +60,14 @@ def _inside(root: Path, value, where: str) -> Path:
     return full
 
 
+def _store_root(root: Path, value) -> Path:
+    """The store is a folder inside the repository, never the repository itself."""
+    store = _inside(root, value, "store.root")
+    if store == root:
+        raise ConfigError(f"store.root: {value!r} is the repository root; the store must be a folder in it")
+    return store
+
+
 def local_path(cfg: "Config") -> Path:
     return cfg.store / LOCAL_NAME
 
@@ -97,7 +105,7 @@ def load(root: Path) -> Config:
         raise ConfigError("kb.toml: no topics or no types")
     cfg = Config(
         root=root,
-        store=_inside(root, st.get("root", "knowledge"), "store.root"),
+        store=_store_root(root, st.get("root", "knowledge")),
         home=_inside(root, st.get("home", "knowledge/home.md"), "store.home"),
         anchors=_inside(root, st.get("anchors", "knowledge/anchors.md"), "store.anchors"),
         templates=_inside(root, st.get("templates", "templates"), "store.templates"),
