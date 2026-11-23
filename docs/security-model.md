@@ -102,7 +102,7 @@ Details that matter:
   records traffic today has to break both to read it later.
 - **Two KEM implementations.** The default ML-KEM is libcrux's formally verified one. The
   RustCrypto implementation is kept as a cross-check, and the two must decapsulate each other's
-  ciphertexts in the tests ([ADR 0002](../spec/adr/0002-kem-crates.md)).
+  ciphertexts in the tests ([ADR 0002](../knowledge/crypto/adr-0002-kem-crates.md)).
 - **Sealing is bound to its place.** The HPKE `info` names the bus, sender, recipient and
   recipient key, and the AEAD's associated data is the message's slot
   `[txn, step, seq, snd, rcp]`, so a ciphertext cannot be moved to another message or another
@@ -114,7 +114,7 @@ Details that matter:
   false`): it has no code path that seals or opens a body.
 
 Why COSE over CBOR rather than JWS is recorded in
-[ADR 0001](../spec/adr/0001-envelope-format.md).
+[ADR 0001](../knowledge/core-wire/adr-0001-envelope-format.md).
 
 ## Actors: who can do what
 

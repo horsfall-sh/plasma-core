@@ -10,7 +10,7 @@ from collections import deque
 from pathlib import Path, PurePosixPath
 
 from . import frontmatter, links
-from .config import Config
+from .config import Config, local_path
 
 STORE_FILES = {"home.md": "moc", "anchors.md": "meta", "coverage.md": "meta"}
 FOLDERS = {"proposed", "assessments", "lessons-learned"}
@@ -166,7 +166,8 @@ def _holdback(cfg: Config, tracked: list[str], probs: list) -> None:
         words = [w.strip() for w in cfg.holdback_names.read_text(encoding="utf-8").splitlines()]
     except OSError as e:
         # Fail closed: a configured list that cannot be read is not an empty list.
-        probs.append(Problem("knowledge/kb.local.toml", 1, "holdback", f"holdback_names unreadable: {e.strerror}"))
+        local = local_path(cfg).relative_to(cfg.root).as_posix()
+        probs.append(Problem(local, 1, "holdback", f"holdback_names unreadable: {e.strerror}"))
         return
     words = [w for w in words if w and not w.startswith("#")]
     if not words:
@@ -178,7 +179,9 @@ def _holdback(cfg: Config, tracked: list[str], probs: list) -> None:
             continue
         try:
             text = (cfg.root / p).read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as e:
+            # Fail closed: a tracked note the scan cannot read is not a clean note.
+            probs.append(Problem(p, 1, "holdback", f"unreadable, not scanned: {e.strerror}"))
             continue
         for n, line in enumerate(text.splitlines(), 1):
             if pat.search(line):

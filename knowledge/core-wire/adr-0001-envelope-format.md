@@ -1,6 +1,17 @@
+---
+date: 2026-11-08
+type: adr
+tags: [adr, core-wire]
+status: accepted
+topic: core-wire
+decision-date: 2026-11-08
+deciders: [architect]
+related: []
+---
+
 # ADR 0001: envelopes are COSE_Sign1 over deterministic CBOR, not JWS
 
-Date: 2026-11-08. Status: accepted (pending adversarial review). 
+> **Status: ACCEPTED.** Decided 2026-11-08; the adversarial review is still open (see Follow-ups).
 
 ## Decision
 Every signed protocol object (envelope header, request, registry entry, ledger entry) is a
@@ -29,6 +40,10 @@ only as a derived, read-only view.
 
 ## Consequences
 - Humans need a decoder (`plasma-core decode`, the console JSON view). Accepted.
-- MCP/JSON clients never touch envelopes; the sidecar does (`client-api.md`).
+- MCP/JSON clients never touch envelopes; the sidecar does (`spec/client-api.md`).
 - Test vectors are hex-encoded byte strings, which is the right form for a signed-bytes
   protocol anyway.
+
+## Follow-ups
+
+- [ ] Adversarial review of this decision (owner: security reviewer)

@@ -1,12 +1,23 @@
+---
+date: 2026-11-08
+type: adr
+tags: [adr, crypto]
+status: accepted
+topic: crypto
+decision-date: 2026-11-08
+deciders: [architect]
+related: []
+---
+
 # ADR 0002: the hybrid KEM is X-Wing; ML-KEM comes from libcrux behind a trait, with RustCrypto as the cross-check
 
-Date: 2026-11-08. Status: accepted (pending review). 
+> **Status: ACCEPTED.** Decided 2026-11-08; the review is still open (see Follow-ups).
 
 ## Context
 The security model requires hybrid X25519 + ML-KEM-768 sealing from version 1. "RustCrypto
 and dalek crates only, no custom primitives" is an operator constraint, not a preference of
 this document — per operator ruling 2026-11-08, relayed by the project lead, and recorded in
-`../protocol.md` §0.1 — and the same ruling asked for libcrux to be evaluated as an audited
+`spec/protocol.md` §0.1 — and the same ruling asked for libcrux to be evaluated as an audited
 ML-KEM alternative. The research notes flagged: RustCrypto `ml-kem` is explicitly
 unaudited; wasm32 builds, randomness and constant-time behaviour in Wasm were unverified.
 
@@ -64,3 +75,7 @@ exactly protocol suite 1. Both backends, and the hpke 0.15.1 key schedule over t
 `tests/vectors.rs`). The libcrux default therefore extends to sealing, and X-Wing draft-06 and the
 hpke-pq name are one wire format for this suite. The measurement and the decision on sealing
 through the hpke crate over our KEM trait are kept in the maintainers' notes, not in this repository.
+
+## Follow-ups
+
+- [ ] Review of this decision (owner: security reviewer)

@@ -72,7 +72,7 @@ them decide protocol questions and the index that holds all of them (`../docs/de
 | ruling | relayed | what it binds here |
 |---|---|---|
 | plasma-core is a **general primitive**; a host's conditions are deployment assumptions, never protocol changes and never a block | per operator ruling 2026-11-09, relayed by the project lead | this section; A6; `threat-model.md` §5 |
-| **No custom primitives**: cryptography comes from RustCrypto, dalek and libcrux only, and no rule is called done before it verifies against the published RFC or FIPS vectors | per operator ruling 2026-11-08, relayed by the project lead | the algorithm choices in §2, §4, §6 and §10; the evidence bar in §14 and `vectors/README.md`; `adr/0002-kem-crates.md` |
+| **No custom primitives**: cryptography comes from RustCrypto, dalek and libcrux only, and no rule is called done before it verifies against the published RFC or FIPS vectors | per operator ruling 2026-11-08, relayed by the project lead | the algorithm choices in §2, §4, §6 and §10; the evidence bar in §14 and `vectors/README.md`; `../knowledge/crypto/adr-0002-kem-crates.md` |
 | **No deadline; quality over speed**: a rule that is not yet verified is written as not yet verified rather than shipped as settled | per operator ruling 2026-11-08, relayed by the project lead | the status line at the head of this document, and D38's rule that where the code is stricter the code is right |
 | plasma-core was **developed privately** before its first public release (v0.1.0) | per project-owner ruling 2026-11-08 | nothing on the wire — distribution only. Recorded so that the unpublished pre-release history (cited in places as "not published") reads as a decision, not an omission |
 
@@ -111,7 +111,7 @@ the bytewise lexicographic order of their deterministic encodings, no duplicate 
 are **forbidden** anywhere in the protocol. Text strings are valid UTF-8; byte strings are
 `bstr`. Timestamps are integers (seconds since the Unix epoch, UTC).
 
-**Why CBOR and COSE, not JSON and JWS** (decision, see `adr/0001-envelope-format.md`):
+**Why CBOR and COSE, not JSON and JWS** (decision, see `../knowledge/core-wire/adr-0001-envelope-format.md`):
 1. Bodies and KEM ciphertexts are binary (an X-Wing ciphertext is 1120 bytes). CBOR carries
    them as-is; JWS would base64 them (+33 %) in every message and ledger entry.
 2. Deterministic encoding is part of the CBOR standard. JSON needs an extra canonicalisation
@@ -340,7 +340,7 @@ Sealing is **HPKE** (RFC 9180), **base mode**, single-shot, with this ciphersuit
 
 X-Wing is chosen over a home-made "hash both secrets" combiner because it is a specified
 KEM with a security proof, test vectors, two independent Rust implementations that we have
-run against each other (`adr/0002-kem-crates.md`), and an HPKE KEM id. Its combiner is
+run against each other (`../knowledge/crypto/adr-0002-kem-crates.md`), and an HPKE KEM id. Its combiner is
 `SHA3-256(ss_ML ‖ ss_X ‖ ct_X ‖ pk_X ‖ "\.//^\")`, which binds the X25519 ciphertext and
 public key into the shared secret. The `enc` value is the X-Wing ciphertext: 1120 bytes
 (1088 ML-KEM-768 ct ‖ 32 X25519 ephemeral public key). An X-Wing public key is 1216 bytes.

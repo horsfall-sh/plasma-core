@@ -47,6 +47,23 @@ def _str_list(v, where: str) -> list[str]:
     return v
 
 
+def _inside(root: Path, value, where: str) -> Path:
+    """A kb.toml path, confined to the repository: no absolute path, no ../ escape."""
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{where}: expected a relative path")
+    p = Path(value)
+    if p.is_absolute():
+        raise ConfigError(f"{where}: {value!r} is absolute; kb.toml paths are relative to the repository")
+    full = (root / p).resolve()
+    if full != root and root not in full.parents:
+        raise ConfigError(f"{where}: {value!r} leaves the repository")
+    return full
+
+
+def local_path(cfg: "Config") -> Path:
+    return cfg.store / LOCAL_NAME
+
+
 def load(root: Path) -> Config:
     root = root.resolve()
     path = root / "knowledge" / "kb.toml"
@@ -80,10 +97,10 @@ def load(root: Path) -> Config:
         raise ConfigError("kb.toml: no topics or no types")
     cfg = Config(
         root=root,
-        store=root / st.get("root", "knowledge"),
-        home=root / st.get("home", "knowledge/home.md"),
-        anchors=root / st.get("anchors", "knowledge/anchors.md"),
-        templates=root / st.get("templates", "templates"),
+        store=_inside(root, st.get("root", "knowledge"), "store.root"),
+        home=_inside(root, st.get("home", "knowledge/home.md"), "store.home"),
+        anchors=_inside(root, st.get("anchors", "knowledge/anchors.md"), "store.anchors"),
+        templates=_inside(root, st.get("templates", "templates"), "store.templates"),
         stays=_str_list(st.get("stays", []), "store.stays"),
         topics=topics,
         types=types,
@@ -93,7 +110,7 @@ def load(root: Path) -> Config:
 
 
 def _load_local(cfg: Config) -> None:
-    path = cfg.store / LOCAL_NAME
+    path = local_path(cfg)
     if not path.is_file():
         return
     try:

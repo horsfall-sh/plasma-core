@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -107,6 +108,32 @@ class Fixture(unittest.TestCase):
 
     def rules(self):
         return sorted({p[2] for p in self.audit()})
+
+
+class TestStorePaths(Fixture):
+    """kb.toml paths stay inside the repository (N-3)."""
+
+    def set_store(self, line):
+        key = line.split(" ", 1)[0]
+        p = self.root / "knowledge" / "kb.toml"
+        text, n = re.subn(rf"(?m)^{key} = .*$", line, p.read_text(encoding="utf-8"), count=1)
+        self.assertEqual(n, 1)
+        p.write_text(text, encoding="utf-8")
+
+    def test_absolute_path_refused(self):
+        self.set_store('templates = "/etc"')
+        with self.assertRaisesRegex(config.ConfigError, "store.templates.*absolute"):
+            config.load(self.root)
+
+    def test_escape_refused(self):
+        self.set_store('home = "../outside.md"')
+        with self.assertRaisesRegex(config.ConfigError, "store.home.*leaves the repository"):
+            config.load(self.root)
+
+    def test_inner_dotdot_allowed(self):
+        self.set_store('anchors = "templates/../knowledge/anchors.md"')
+        cfg = config.load(self.root)
+        self.assertEqual(cfg.anchors, (self.root / "knowledge" / "anchors.md").resolve())
 
 
 class TestRealTree(unittest.TestCase):
@@ -214,7 +241,20 @@ class TestAuditRules(Fixture):
 
     def test_holdback_list_unreadable_fails_closed(self):
         self.write("knowledge/kb.local.toml", 'holdback_names = "../absent.txt"\n')
-        self.assertEqual(self.rules(), ["holdback"])
+        probs = self.audit()
+        self.assertEqual([p[2] for p in probs], ["holdback"])
+        # The problem names the local file where config says it is, not a fixed path.
+        cfg = config.load(self.root)
+        self.assertEqual(probs[0][0], config.local_path(cfg).relative_to(cfg.root).as_posix())
+
+    def test_holdback_unreadable_note_fails_closed(self):
+        (self.tmp / "names.txt").write_text("zorblax\n")
+        self.write("knowledge/kb.local.toml", 'holdback_names = "../names.txt"\n')
+        # A tracked file in the store that cannot be read: a dangling symlink.
+        (self.root / "knowledge" / "store" / "gone.txt").symlink_to(self.tmp / "nowhere.txt")
+        probs = [p for p in self.audit() if p[2] == "holdback"]
+        self.assertEqual([p[0] for p in probs], ["knowledge/store/gone.txt"])
+        self.assertIn("not scanned", probs[0][3])
 
     def test_overlay_leaves_tracked_tree_clean(self):
         (self.tmp / "overlay").mkdir()

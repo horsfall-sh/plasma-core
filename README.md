@@ -80,7 +80,7 @@ The code has not yet been independently audited. Do not rely on it to protect an
 | [Client API](spec/client-api.md) | The `/v1/<op>` operations |
 | [Threat model](spec/threat-model.md) | Threats, assets and trust boundaries |
 | [Decisions](docs/decisions.md) | Every decision the project has taken, and where it is argued |
-| [ADRs](spec/adr/) | Architecture decision records for the format and dependency choices |
+| [Knowledge store](knowledge/home.md) | ADRs, findings and notes, organised by topic |
 | [Naming](NAMING.md) | How the project name maps to crate, binary and variable names |
 | [Contributing](CONTRIBUTING.md) | How to build, test and send changes |
 | [Security policy](SECURITY.md) | How to report a vulnerability |

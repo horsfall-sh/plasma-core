@@ -22,6 +22,17 @@ when its first note lands.
 
 - core-wire: envelope, wire format, protocol, bus core
 - crypto: primitives, KEM and HPKE, key ids, vectors
+
+## core-wire
+
+- [ADR 0001: envelopes are COSE_Sign1 over deterministic CBOR](core-wire/adr-0001-envelope-format.md)
+
+## crypto
+
+- [ADR 0002: the hybrid KEM is X-Wing, ML-KEM from libcrux](crypto/adr-0002-kem-crates.md)
+
+## Other topics
+
 - store: storage engines, ledger, store server
 - sidecar: the client SDK and sidecar
 - console: the console and its verifier

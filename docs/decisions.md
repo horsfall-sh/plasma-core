@@ -42,8 +42,8 @@ because each one needed a survey of alternatives, not a paragraph.
 
 | # | Title | Date | Status | Milestone | Where |
 |---|---|---|---|---|---|
-| ADR 0001 | Envelopes are `COSE_Sign1` over deterministic CBOR, not JWS | 2026-11-08 | accepted (pending adversarial review) | M0 | [spec/adr/0001](../spec/adr/0001-envelope-format.md) |
-| ADR 0002 | The hybrid KEM is X-Wing; ML-KEM from libcrux behind a trait, RustCrypto as the cross-check | 2026-11-08 | accepted (pending review) | M0 | [spec/adr/0002](../spec/adr/0002-kem-crates.md) |
+| ADR 0001 | Envelopes are `COSE_Sign1` over deterministic CBOR, not JWS | 2026-11-08 | accepted (pending adversarial review) | M0 | [knowledge/core-wire/adr-0001](../knowledge/core-wire/adr-0001-envelope-format.md) |
+| ADR 0002 | The hybrid KEM is X-Wing; ML-KEM from libcrux behind a trait, RustCrypto as the cross-check | 2026-11-08 | accepted (pending review) | M0 | [knowledge/crypto/adr-0002](../knowledge/crypto/adr-0002-kem-crates.md) |
 
 ## 2. Design decisions
 
@@ -222,7 +222,7 @@ stays because "we once asked this" is worth as much as the answer.
 
 | # | Question | Answer | Answered |
 |---|---|---|---|
-| O8 | The operator rulings in §4 are recorded in agent memory and in this index, but not in any spec. The ones that constrain the protocol belong in `spec/`. | The three that constrain the protocol are now stated in the spec: [`protocol.md` §0.1](../spec/protocol.md) gives the scope rule and all four rulings with what each binds, [`threat-model.md` §5](../spec/threat-model.md) carries the general-primitive ruling as the rule its deployment-assumption table runs on, and [`adr/0002`](../spec/adr/0002-kem-crates.md) now attributes "RustCrypto and dalek only, no custom primitives" to the ruling rather than to itself. Each is marked as relayed, with its date. The fourth (in-house distribution) is recorded in §0.1 as binding nothing on the wire, so that its absence from the protocol is a stated choice. | 2026-11-11, the protocol author |
+| O8 | The operator rulings in §4 are recorded in agent memory and in this index, but not in any spec. The ones that constrain the protocol belong in `spec/`. | The three that constrain the protocol are now stated in the spec: [`protocol.md` §0.1](../spec/protocol.md) gives the scope rule and all four rulings with what each binds, [`threat-model.md` §5](../spec/threat-model.md) carries the general-primitive ruling as the rule its deployment-assumption table runs on, and [`adr/0002`](../knowledge/crypto/adr-0002-kem-crates.md) now attributes "RustCrypto and dalek only, no custom primitives" to the ruling rather than to itself. Each is marked as relayed, with its date. The fourth (in-house distribution) is recorded in §0.1 as binding nothing on the wire, so that its absence from the protocol is a stated choice. | 2026-11-11, the protocol author |
 
 ## 4. Operator rulings
 
@@ -231,7 +231,7 @@ several of them decide protocol questions, and because until now they existed on
 memory, which is exactly the failure this index is meant to end. **These are recorded from the
 operator's instructions as relayed to this repo's sessions, and the ones that constrain the
 protocol are now stated in the spec itself — `spec/protocol.md` §0.1, with `threat-model.md` §5
-and `spec/adr/0002` — rather than only here (O8, §3.1).**
+and `knowledge/crypto/adr-0002` — rather than only here (O8, §3.1).**
 
 | Ruling | Date | Effect |
 |---|---|---|
