@@ -71,7 +71,14 @@ if [[ "$ndrift" -gt 0 ]]; then
     echo "Fix the cluster (or amend the spec deliberately, with an ADR if a principle moves)."; echo
     jq -r '.cluster_drift[] | "- **\(.file)**: spec says “\(.claim)”; live: \(.fact)"' <<<"$json"; } > "docs/findings/$DATE-autolearn-cluster-drift.md"
 fi
-if [ -n "$(git status --porcelain)" ]; then
+# red-keep N-2 on 1a9e5a61, the rc-141 class one level down: this was
+# `[ -n "$(git status --porcelain)" ]`. There is no `set -e` here, so if git
+# status ITSELF errored -- a corrupt index, a lock, a broken repo -- the
+# substitution came back EMPTY, the test read "nothing to commit", and the run
+# announced pushed=no-changes. A failure that reports success is worse than a
+# crash: the CronJob goes green having committed nothing.
+st="$(git status --porcelain)" || { echo "drift-fix: git status failed (rc $?); refusing to report no-changes" >&2; exit 1; }
+if [ -n "$st" ]; then
   git add -A && git -c user.name=memory-autolearn -c user.email="${GIT_IDENTITY_EMAIL:?git-identity ConfigMap not wired}" commit -q -m "docs(drift): autolearn drift fixes $DATE (run $RUN)
 
 $applied record-doc edit(s) proven by the live facts snapshot; $ndrift spec≠live
