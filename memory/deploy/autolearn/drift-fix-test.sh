@@ -106,12 +106,20 @@ c7c=0; c7cout="$( cd "$d" && PATH="$d/bin:$PATH" "$d/bin/git" -C "$d/repo" rev-p
 # the guard's own case PASSED under it).
 if [ "${DRIFT_FIX_TEST_MUTANTS:-1}" = 1 ]; then
   echo "mutants (the named case must go red; hygiene must stay fully GREEN)"
+  # red-keep N-1 on 2075715c: the results went `printf | while ... > mut.txt`
+  # and the tally counted '^  ok'/'^  FAIL' in that file. IF THE LOOP EXITED
+  # EARLY, mut.txt was SHORT, fail stayed 0 and the suite went GREEN OVER
+  # FEWER MUTANTS -- the same fault as the six tests I once appended BELOW
+  # the verdict line. The spec list now goes to a file, the loop reads THAT
+  # file, and one verdict per spec is asserted.
   printf '%s\n' \
     'st="$(git status --porcelain)" || { echo "drift-fix: git status failed (rc $?); refusing to report no-changes" >&2; exit 1; }%%NL%%if [ -n "$st" ]; then	if git status --porcelain | grep -q .; then	C7' \
     'in_record=0; for __r in "${RECORD[@]}"; do [ "$__r" = "$f" ] && { in_record=1; break; }; done	printf "%s\\n" "${RECORD[@]}" | grep -qxF -- "$f" && in_record=1 || in_record=0	hygiene' \
     'sed -n 1,25p	head -25	hygiene' \
     'set -uo pipefail	set -uo  pipefail	hygiene' \
-  | while IFS=$'\t' read -r from to want; do
+  > "$_run_tmp/specs.txt"
+  nspecs=$(grep -c . "$_run_tmp/specs.txt")
+  while IFS=$'\t' read -r from to want; do
       M="$(mktemp)"; cp "$SUT" "$M"
       if ! python3 -I -c '
 import sys
@@ -133,17 +141,28 @@ open(p, "w", encoding="utf-8").write(s.replace(a, b, 1))' "$M" "$from" "$to"; th
                        || echo "  FAIL '${from:0:30}' went RED (rc $crc, $reds case(s)) -- it is no longer hygiene; something made it load-bearing"
       elif [ "$crc" != 1 ]; then
         echo "  FAIL mutant '${from:0:30}' gave rc $crc, not 1 -- broken harness, not a red test"
-      elif printf '%s\n' "$cout" | grep -q "^  FAIL $want"; then
+      # red-keep N-2: "^  FAIL C7" ALSO MATCHES "  FAIL C7-control", so a mutant
+      # that broke only the CONTROL would have been credited as "turns C7 red".
+      # Anchor on the end of the label: cases emit "FAIL C7 <text>" or "FAIL <n>: <text>".
+      elif printf '%s\n' "$cout" | grep -qE "^  FAIL $want[ :]"; then
         if [ "$reds" = 1 ]; then echo "  ok   reverting '${from:0:30}' turns $want red, and ONLY $want"
         else echo "  ok   reverting '${from:0:30}' turns $want red (plus $((reds-1)) other case(s))"; fi
       else
         echo "  FAIL mutant '${from:0:30}' went red ($reds case(s)) but NOT on $want -- it fails for the wrong reason"
         printf '%s\n' "$cout" | grep '^  FAIL' | sed -n 1,2p | sed 's/^/       /'
       fi
-    done > "$_run_tmp/mut.txt"
+    done < "$_run_tmp/specs.txt" > "$_run_tmp/mut.txt"
   cat "$_run_tmp/mut.txt"
-  pass=$((pass + $(grep -c '^  ok' "$_run_tmp/mut.txt")))
-  fail=$((fail + $(grep -c '^  FAIL' "$_run_tmp/mut.txt")))
+  # One verdict per spec, or the tally is counting a truncated file.
+  # `grep -c` PRINTS 0 AND EXITS 1, so every count here is `|| true`-guarded.
+  verdicts=$(grep -cE '^  (ok|FAIL)' "$_run_tmp/mut.txt" || true)
+  if [ "$verdicts" = "${nspecs}" ]; then
+    ok "mutant tally: $verdicts verdict(s) for $nspecs spec(s)"
+  else
+    bad "mutant tally: $verdicts verdict(s) for $nspecs spec(s) -- the loop stopped early, so the green was over fewer mutants"
+  fi
+  pass=$((pass + $(grep -c '^  ok' "$_run_tmp/mut.txt" || true)))
+  fail=$((fail + $(grep -c '^  FAIL' "$_run_tmp/mut.txt" || true)))
 fi
 
 echo "drift-fix tests: $pass passed, $fail failed"
