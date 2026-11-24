@@ -11,12 +11,20 @@ git is allowed only for a fixed set of subcommands. `git push` is allowed only a
 server-side credential must enforce the same rule; this check is the agent's half
 of it, not the only one. Commands such as python3 run arbitrary code, so the real
 limit on where the clone can go is the runner's network egress.
+
+Patch-out mode (`remote=None`): the clone has no git network. fetch and push are refused,
+and the work leaves only as a patch: the loop calls the `mark` op at task start and the
+`patch` op at the end (`git format-patch` of the commits since the mark). Ops are not
+model tools: the model cannot call them, only the loop can.
 """
+import json
 import os
 import re
 import subprocess
 
 MAX_OUT = 20000
+PATCH_MAX = 2_000_000    # bytes; a bigger patch is refused, not cut (a cut patch does not apply)
+SHA_RE = re.compile(r"[0-9a-f]{40}")
 SAFE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
             "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_SSH_COMMAND", "GIT_CONFIG_GLOBAL",
             "PYTHONDONTWRITEBYTECODE", "CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOCACHE")
@@ -55,10 +63,14 @@ class Workspace:
         self.root = os.path.realpath(root)
         if not push_suffix or not re.fullmatch(r"-[A-Za-z0-9._-]+", push_suffix):
             raise ValueError("push_suffix must look like -name")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", remote):
+        if remote is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", remote):
             raise ValueError("remote must be a remote name, not a URL or a path")
         self.commands, self.push_suffix, self.timeout = set(commands), push_suffix, timeout
-        self.remote = remote
+        self.remote = remote          # None: patch-out mode, no fetch or push
+
+    @property
+    def patch_out(self):
+        return self.remote is None
 
     def _path(self, p, write=False):
         full = os.path.realpath(os.path.join(self.root, p))
@@ -146,6 +158,9 @@ class Workspace:
             if sub not in GIT_OK:
                 raise ToolError(f"git {sub} not allowed; allowed: {', '.join(sorted(GIT_OK))}")
             rest = argv[2:]
+            if self.remote is None and sub in ("fetch", "push"):
+                raise ToolError(f"git {sub} not allowed: this clone has no git network. Commit on a branch "
+                                f"ending in {self.push_suffix}; your commits are returned with your report as a patch")
             if sub == "fetch":
                 if any(a.startswith("-") for a in rest) or len(rest) > 2 \
                         or (rest and rest[0] != self.remote):
@@ -158,6 +173,65 @@ class Workspace:
                         or not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or branch.startswith("refs/"):
                     raise ToolError(f"push only as: git push {self.remote} HEAD:<branch>{self.push_suffix}")
         return argv
+
+    # -- ops: called by the loop, never by the model ----------------------------------------------
+    def op(self, name, base=None):
+        """Stateless: `mark` returns HEAD, and the loop hands that sha back to `patch`."""
+        if name == "mark" and base is None:
+            fn = self.op_mark
+        elif name == "patch" and isinstance(base, str) and SHA_RE.fullmatch(base):
+            fn = lambda: self.op_patch(base)
+        elif name == "patch":
+            return "patch needs base: a 40-hex commit sha from mark", True
+        else:
+            return f"unknown op {name}", True
+        try:
+            return fn(), False
+        except ToolError as e:
+            return str(e), True
+        except OSError as e:
+            return f"{type(e).__name__}: {e.strerror or e}", True
+
+    def _git(self, *args):
+        env = {k: os.environ[k] for k in SAFE_ENV if k in os.environ}
+        try:
+            p = subprocess.run(["git", *args], cwd=self.root, env=env, capture_output=True,
+                               timeout=self.timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise ToolError(f"git {args[0]} timed out after {self.timeout}s")
+        if p.returncode != 0:
+            raise ToolError(f"git {args[0]} failed: exit {p.returncode}: "
+                            f"{p.stderr.decode(errors='replace').strip()[:500]}")
+        return p.stdout
+
+    def op_mark(self):
+        return self._git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+
+    def op_patch(self, base):
+        """The commits from base to HEAD as one mbox (`git am` applies it), and a summary.
+        Refused when the range holds a merge (format-patch would drop it silently)."""
+        base = self._git("rev-parse", "--verify", f"{base}^{{commit}}").decode().strip()
+        head = self._git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+        anc = subprocess.run(["git", "merge-base", "--is-ancestor", base, head], cwd=self.root,
+                             env={k: os.environ[k] for k in SAFE_ENV if k in os.environ},
+                             capture_output=True, timeout=self.timeout, stdin=subprocess.DEVNULL)
+        if anc.returncode not in (0, 1):
+            raise ToolError(f"git merge-base failed: exit {anc.returncode}")
+        warnings = [] if anc.returncode == 0 else \
+            ["HEAD does not descend from the task start; the patch holds only base..HEAD"]
+        if self._git("rev-list", "--merges", f"{base}..{head}").strip():
+            raise ToolError("the commits since the task start include a merge; "
+                            "a patch cannot carry it: not returned")
+        commits = int(self._git("rev-list", "--count", f"{base}..{head}").decode().strip() or 0)
+        dirty = bool(self._git("status", "--porcelain", "--untracked-files=normal").strip())
+        patch = b""
+        if commits:
+            patch = self._git("format-patch", "--stdout", "--binary", "--no-ext-diff", "--no-textconv",
+                              "--no-signature", f"{base}..{head}")
+        if len(patch) > PATCH_MAX:
+            raise ToolError(f"patch is {len(patch)} bytes, over the {PATCH_MAX}-byte cap; not returned")
+        return json.dumps({"base": base, "head": head, "commits": commits, "dirty": dirty,
+                           "warnings": warnings, "patch": patch.decode(errors="replace")})
 
     def t_run(self, argv):
         self.check_argv(argv)

@@ -39,7 +39,7 @@ class FakeBus:
 class FakeAgent:
     def __init__(self, text="answer"):
         self.state, self.progress, self.cancel, self.interrupt = "idle", {}, None, False
-        self.gate, self.text, self.calls = threading.Event(), text, []
+        self.gate, self.text, self.calls, self.patch = threading.Event(), text, [], None
 
     def run_task(self, text, task_id=None, timeout_s=None):
         self.calls.append((text, task_id, timeout_s))
@@ -48,6 +48,7 @@ class FakeAgent:
         self.state, self.progress = "idle", {}
         st = "cancelled" if self.cancel else "done"
         r = TaskResult(st, self.text, turns=1)
+        r.patch = self.patch
         return r
 
 
@@ -207,6 +208,59 @@ class ServiceTest(unittest.TestCase):
         reports = [s for s in self.bus.sent if s[2].startswith("DAILY SPEND")]
         self.assertEqual(len(reports), 1)
         self.assertIn("2026-11-23", reports[0][2])
+
+
+    def test_patch_rides_in_the_reply(self):
+        from plasma_agent.service import PATCH_MARK
+        p = {"base": "b" * 40, "head": "c" * 40, "commits": 1, "dirty": False, "size": 6,
+             "sha256": "d" * 64, "patch": "From x"}
+        self.agent.text, self.agent.patch = "ok", p
+        self.svc.inline_max = 5000
+        self.bus.inbox = [item("aa" * 32, "fix it")]
+        self.svc.step(wait_ms=0)
+        self.run_until_idle()
+        res = [b for m, b in self.bus.replies if m == "aa" * 32][0]
+        self.assertTrue(res.startswith("result: done\n\npatch: 1 commits bbbbbbbbbbbb..cccccccccccc, 6 bytes, "
+                                       "sha256 " + "d" * 64), res)
+        self.assertIn(f"ok\n\n{PATCH_MARK}\nFrom x\n\n", res)
+
+    def test_big_patch_kept_by_reference_with_the_report_as_head(self):
+        from plasma_agent.service import PATCH_MARK
+        p = {"base": "b" * 40, "head": "c" * 40, "commits": 2, "dirty": False, "size": 80,
+             "sha256": "d" * 64, "patch": "P" * 80}
+        self.agent.text, self.agent.patch = "report", p
+        self.bus.inbox = [item("aa" * 32, "fix it")]
+        self.svc.step(wait_ms=0)
+        self.run_until_idle()
+        res = [b for m, b in self.bus.replies if m == "aa" * 32][0]
+        self.assertIn("patch: 2 commits", res)
+        self.assertIn("report\n\n[... result kept by reference", res)
+        self.assertIn("the patch follows the line " + PATCH_MARK, res)
+        self.assertNotIn("PPP", res)
+        stored = open(os.path.join(self.d, "res", "aaaaaaaaaaaa.txt")).read()
+        self.assertEqual(stored, f"report\n\n{PATCH_MARK}\n" + "P" * 80)
+
+    def test_no_commits_says_so(self):
+        self.agent.patch = {"base": "b" * 40, "head": "b" * 40, "commits": 0, "dirty": False, "size": 0,
+                            "sha256": "e" * 64, "patch": ""}
+        self.bus.inbox = [item("aa" * 32, "look")]
+        self.svc.step(wait_ms=0)
+        self.run_until_idle()
+        res = [b for m, b in self.bus.replies if m == "aa" * 32][0]
+        self.assertTrue(res.startswith("result: done\n\npatch: no commits\n\nanswer"), res)
+
+    def test_long_report_without_commits_has_no_patch_note(self):
+        """The FETCH note names the patch only when there is one."""
+        self.agent.text = "R" * 400
+        self.agent.patch = {"base": "b" * 40, "head": "b" * 40, "commits": 0, "dirty": False, "size": 0,
+                            "sha256": "e" * 64, "patch": ""}
+        self.bus.inbox = [item("aa" * 32, "look")]
+        self.svc.step(wait_ms=0)
+        self.run_until_idle()
+        res = [b for m, b in self.bus.replies if m == "aa" * 32][0]
+        self.assertIn("patch: no commits", res)
+        self.assertIn("result kept by reference", res)
+        self.assertNotIn("the patch follows", res)
 
 
 class PaceTest(unittest.TestCase):
