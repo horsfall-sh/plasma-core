@@ -132,8 +132,9 @@ class SpendTests(unittest.TestCase):
         rid = L.reserve(0.40)
         self.clock.t = at("2026-11-25T00:00:05")   # the call straddles midnight UTC
         L.settle(rid, 0.05)
-        self.assertAlmostEqual(L.spent_day("2026-11-24"), 0.05)
-        self.assertAlmostEqual(L.spent_day("2026-11-25"), 0.0)
+        for led in (L, self.L()):                  # live, and after a reload
+            self.assertAlmostEqual(led.spent_day("2026-11-24"), 0.05)
+            self.assertAlmostEqual(led.spent_day("2026-11-25"), 0.0)
 
     def test_torn_last_line_tolerated_corrupt_middle_refused(self):
         L = self.L()

@@ -27,7 +27,7 @@ from plasma_agent.pace import Pace  # noqa: E402
 from plasma_agent.providers import AnthropicProvider, OllamaChatProvider, OpenAIChatProvider  # noqa: E402
 from plasma_agent.spend import SpendLedger  # noqa: E402
 from plasma_agent.runner import RemoteWorkspace  # noqa: E402
-from plasma_agent.service import Results, Service  # noqa: E402
+from plasma_agent.service import INLINE_MAX, Results, Service  # noqa: E402
 from plasma_agent.tools import Workspace  # noqa: E402
 
 
@@ -74,7 +74,8 @@ def main(argv=None):
     ap.add_argument("--report-at", default="00:05")
     ap.add_argument("--sock", help="bus helper socket (default: $PLASMA_BUS_SOCK)")
     ap.add_argument("--heartbeat-s", type=int, default=120, help="progress fyi interval while a task runs")
-    ap.add_argument("--inline-max", type=int, default=20000, help="longer results are kept by reference")
+    ap.add_argument("--inline-max", type=int, default=INLINE_MAX,
+                    help="results longer than this many bytes are kept by reference")
     ap.add_argument("--default-eta", type=int, default=120, help="ETA before any task has been measured")
     ap.add_argument("--min-timeout", type=int, default=600)
     ap.add_argument("--max-timeout", type=int, default=3 * 3600)

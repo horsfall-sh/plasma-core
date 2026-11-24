@@ -15,7 +15,7 @@ A task's first body lines may carry directives (case-insensitive):
 Async semantics, as they work on the bus today:
   accepted  an fyi to the sender (its own transaction) with the ETA and the timeout
   progress  an fyi every `heartbeat_s` while the task runs: calls, elapsed, spend
-  result    the reply in the task's own thread; above `inline_max` chars it is kept by
+  result    the reply in the task's own thread; above `inline_max` bytes it is kept by
             reference: a head, the size, a sha256, and how to FETCH the parts. In patch-out
             mode the commits ride in the result after PATCH_MARK, with a summary line
             (commits, base..head, size, sha256) right after the status
@@ -78,6 +78,24 @@ def directives(body, now=None):
     return limit, None
 
 
+# The bus client renders at most this many bytes of a message body; a larger body reaches the
+# reader only as a placeholder and its text is lost to them. Every reply must fit.
+RENDER_MAX = 16 * 1024
+PART_BYTES = 12000      # one FETCH part; the header and decoding slack stay well under RENDER_MAX
+INLINE_MAX = 12000      # bytes; a longer result is kept by reference
+
+
+def fit(text, limit=RENDER_MAX):
+    """Cut `text` to at most `limit` UTF-8 bytes, keeping the head and the last line (the spend line)."""
+    data = text.encode()
+    if len(data) <= limit:
+        return text
+    tail = text.rsplit("\n", 1)[-1].encode()[-400:]
+    mark = f"\n[... {len(data)} bytes cut to fit the bus render limit of {limit} bytes]\n".encode()
+    head = data[:limit - len(tail) - len(mark)]
+    return (head.decode(errors="ignore") + mark.decode() + tail.decode(errors="ignore"))
+
+
 def spend_line(ledger, r=None):
     head = ""
     if r is not None:
@@ -91,7 +109,7 @@ def spend_line(ledger, r=None):
 class Results:
     """Results too large for one message, kept on the agent's data volume, fetched in parts."""
 
-    def __init__(self, root, part=40000):
+    def __init__(self, root, part=PART_BYTES):
         self.root, self.part = root, part
         os.makedirs(root, mode=0o700, exist_ok=True)
 
@@ -174,7 +192,7 @@ class Finished:
 
 class Service:
     def __init__(self, bus, agent, ledger, pace, results, allow_from, model="", provider="",
-                 heartbeat_s=120, inline_max=20000, report_to=None, report_at=(0, 5),
+                 heartbeat_s=120, inline_max=INLINE_MAX, report_to=None, report_at=(0, 5),
                  report_file=None, clock=time.monotonic, utcnow=None, finished_dir=None):
         self.bus, self.agent, self.ledger, self.pace, self.results = bus, agent, ledger, pace, results
         self.allow_from, self.model, self.provider = set(allow_from), model, provider
@@ -364,7 +382,7 @@ class Service:
                 text = f"{text}\n\n{PATCH_MARK}\n{p['patch']}"
             elif p:
                 pline = "patch: no commits"
-            if len(text) > self.inline_max:
+            if len(text.encode()) > self.inline_max:
                 ref = self.results.put(mid[:12], text)
                 head = text[:2000] if not pline else r.text[:2000]
                 text = (f"{head}\n\n[... result kept by reference: {ref['size']} bytes, sha256 {ref['sha256']}, "
@@ -373,7 +391,7 @@ class Service:
             pline = f"\n\n{pline}" if pline else ""
             out = f"result: {r.status}{pline}\n\n{text}\n\n{spend_line(self.ledger, r)}; wall {elapsed:.0f}s.{warn}"
             log("task_end", task=mid[:12], status=r.status, usd=round(r.usd, 4), turns=r.turns)
-        out = out[:60000]
+        out = fit(out)
         self.finished.finished(mid, out)   # before the reply: a crash after it re-sends, never re-runs
         self._safe("reply", self.bus.reply, mid, out)
         self._safe("done", self.bus.done, mid)

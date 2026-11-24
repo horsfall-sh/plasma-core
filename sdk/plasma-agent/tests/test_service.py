@@ -7,7 +7,8 @@ import unittest
 
 from plasma_agent.loop import TaskResult
 from plasma_agent.pace import Pace
-from plasma_agent.service import Results, Service, directives, inner_body
+from plasma_agent.service import (INLINE_MAX, PART_BYTES, RENDER_MAX, Results, Service, directives, fit,
+                                   inner_body)
 from plasma_agent.spend import SpendLedger
 
 NOW = dt.datetime(2026, 11, 24, 1, 0, tzinfo=dt.timezone.utc)
@@ -158,6 +159,46 @@ class ServiceTest(unittest.TestCase):
         self.svc.step(wait_ms=0)
         self.assertEqual(self.bus.replies[-2][1], "result aaaaaaaaaaaa part 8/8\n\nRRRRR")
         self.assertIn("out of range", self.bus.replies[-1][1])
+
+    def test_every_reply_fits_the_bus_render_limit(self):
+        # The bus client shows at most RENDER_MAX bytes of a body; a larger reply reaches the reader as a
+        # placeholder only. Real defaults, multi-byte text, and a result that straddles the inline limit.
+        self.assertLess(PART_BYTES + 200, RENDER_MAX)
+        self.assertLess(INLINE_MAX + 2000, RENDER_MAX)
+        d = self._tmp()
+        led = SpendLedger(os.path.join(d, "l.jsonl"), total_stop=190.0, target_date=dt.date(2026, 12, 3),
+                          clock=lambda: NOW)
+        svc = Service(self.bus, self.agent, led, self.pace, Results(os.path.join(d, "res")), ["orchestrator"],
+                      heartbeat_s=60, clock=self.clock, utcnow=lambda: NOW, finished_dir=os.path.join(d, "tasks"))
+        self.svc = svc
+        cases = [("a1" * 32, "\u00e9" * 7000),                # 14000 bytes, 7000 chars: by reference
+                 ("a2" * 32, "x" * (INLINE_MAX - 10)),       # inline, just under
+                 ("a3" * 32, "\u20ac" * 30000)]               # 90000 bytes: 8 parts
+        for mid, text in cases:
+            self.agent.text = text
+            self.bus.inbox = [item(mid, "go")]
+            svc.step(wait_ms=0)
+            self.run_until_idle()
+        res = {m: b for m, b in self.bus.replies}
+        self.assertIn("kept by reference", res["a1" * 32])
+        self.assertNotIn("kept by reference", res["a2" * 32])
+        self.assertIn("8 parts", res["a3" * 32])
+        for n in range(1, 9):
+            self.bus.inbox = [item(f"{n:02x}" * 32, f"FETCH a3a3a3a3 {n}")]
+            svc.step(wait_ms=0)
+            self.assertTrue(self.bus.replies[-1][1].startswith(f"result a3a3a3a3a3a3 part {n}/8"))
+        joined = "".join(b.split("\n\n", 1)[1] for _, b in self.bus.replies[-8:]).encode()
+        self.assertEqual(len(joined), 90000)                 # parts split mid-character still reassemble
+        for _, b in self.bus.replies:
+            self.assertLessEqual(len(b.encode()), RENDER_MAX)
+
+    def test_fit_keeps_head_and_spend_line(self):
+        self.assertEqual(fit("short\nspend: x"), "short\nspend: x")
+        out = fit("\u00e9" * 20000 + "\nspend: total $1 of $38", limit=1000)
+        self.assertLessEqual(len(out.encode()), 1000)
+        self.assertTrue(out.startswith("\u00e9"))
+        self.assertTrue(out.endswith("\nspend: total $1 of $38"))
+        self.assertIn("cut to fit the bus render limit", out)
 
     def test_malformed_control_is_never_a_task(self):
         self.bus.inbox = [item("f1" * 32, "CANCEL ab"), item("f2" * 32, "fetch x"), item("f3" * 32, "status now")]

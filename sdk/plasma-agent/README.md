@@ -164,7 +164,7 @@ These are for slow agents, such as a local model taking minutes per task.
 | Status | `STATUS` gives the state, task progress, queue, spend and burn line, without a model call. | No |
 | Deadline | Mail the bus marks as past its deadline is refused. The `TIMEOUT <s>` and `DEADLINE <ISO-8601 Z>` directives shorten the timeout. | Reading the item's own deadline needs the core item fields. |
 | Timeout | Measured for each agent: 4 × p90 of past successful tasks, clamped to [`--min-timeout`, `--max-timeout`]. The ETA is the median of the last 20. | No |
-| Result by reference | A result above `--inline-max` characters is stored on the data volume and the reply gives the head, size, sha256 and part count. `FETCH <id> <n>` returns part n. | No |
+| Result by reference | A result above `--inline-max` bytes (default 12000) is stored on the data volume and the reply gives the head, size, sha256 and part count. `FETCH <id> <n>` returns part n (12000 bytes). Every reply fits the bus client's 16 KiB render limit; a larger body would reach the reader only as a placeholder. | No |
 | Redelivery | Durable: started and answered task ids are kept on the data volume (`tasks/`, mode 0600). A redelivered answered task gets its stored reply again; one that started before a restart and never finished is refused, never re-run. While running, a redelivery is ignored. | No |
 | Lease extension | Not done. The core protocol has a `hold` that renews the lease, but no helper verb exposes it yet. Keep `--max-timeout` below the bus lease × its max deliveries, or a long task can be dead-lettered while it runs. | Yes |
 
