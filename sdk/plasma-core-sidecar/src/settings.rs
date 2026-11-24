@@ -195,8 +195,19 @@ impl Settings {
     /// schema 2 the bus lives in the file, so a flag that contradicts the `send_on` bus is
     /// refused rather than preferred.
     pub fn resolve(home: PathBuf, f: &Flags) -> Result<Settings, String> {
+        Self::resolve_with(home, f, true)
+    }
+
+    /// [`Settings::resolve`], with the schema-2 migration on start made optional. With `migrate`
+    /// false the file is read as it is (schema 1 stays one bus) and [`migrate_in_place`] is left
+    /// for the caller to run once it is safe to.
+    pub fn resolve_with(home: PathBuf, f: &Flags, migrate: bool) -> Result<Settings, String> {
         let path = config_path(&home);
-        let migration = migrate_in_place(&path).map_err(|e| format!("schema-2 migration: {e}"))?;
+        let migration = if migrate {
+            migrate_in_place(&path).map_err(|e| format!("schema-2 migration: {e}"))?
+        } else {
+            Migration::Skipped
+        };
         let config = Config::read(&path).map_err(|e| e.to_string())?.unwrap_or_default();
         if config.schema == Some(2) {
             let bad = conflicts(f, &config);
@@ -499,6 +510,10 @@ mod tests {
             format!("id = \"a\"\nbus = \"http://b\"\nbus_id = \"bid\"\nbootstrap = \"{pin}\"\n"),
         )
         .unwrap();
+        let s = Settings::resolve_with(home.clone(), &Flags::default(), false).unwrap();
+        assert_eq!((s.migration, s.buses.len(), s.send_on.as_str()), (Migration::Skipped, 1, "bid"));
+        assert!(!std::fs::read_to_string(config_path(&home)).unwrap().contains("schema"), "untouched");
+        assert!(!home.join("config.lock").exists());
         let s = Settings::resolve(home.clone(), &Flags::default()).unwrap();
         assert!(matches!(s.migration, Migration::Migrated { .. }), "{:?}", s.migration);
         assert_eq!((s.buses.len(), s.send_on.as_str()), (1, "bid"));

@@ -683,6 +683,9 @@ pub enum Migration {
     Incomplete,
     /// Rewritten at schema 2; the old file is at `bak`.
     Migrated { bak: PathBuf },
+    /// Not looked at: the caller asked to resolve without migrating (an upgrade that must keep
+    /// schema 1 readable by the binary it may roll back to, until it is known to work).
+    Skipped,
 }
 
 /// The edit lock, a sibling of the config. Held only for the length of one edit: the running
