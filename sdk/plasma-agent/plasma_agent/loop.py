@@ -65,10 +65,12 @@ class Agent:
         return text
 
     def run_task(self, task_text, task_id=None, timeout_s=None):
-        """Run one task. `timeout_s` ends it at the first turn boundary after that many seconds."""
+        """Run one task. `timeout_s` ends it at the first turn boundary after that many seconds;
+        the provider also sees the deadline and may bound a single call by it."""
         r = TaskResult("done", "")
         self.cancel = None
         self.deadline = time.monotonic() + timeout_s if timeout_s else None
+        self.p.deadline = self.deadline     # a provider may bound one call by it (Ollama does)
         self.progress = {"task": task_id, "turns": 0, "started": time.monotonic()}
         conv = self.p.new_conversation(
             self.system + f"\n\nRequired branch suffix: {self.ws.push_suffix}", TOOL_SPECS)
@@ -113,6 +115,8 @@ class Agent:
                 t = self.p.call(conv, self.max_tokens)
             except APIStatusFailure as e:
                 self.ledger.settle(rid, 0.0, model=self.p.model, task=task_id, note=str(e))
+                if self.deadline is not None and time.monotonic() > self.deadline - 1:
+                    return self._end(r, "timeout", f"task timeout during model call {r.turns + 1}: {e}")
                 return self._end(r, "api_error", str(e))
             except Exception as e:  # outcome unknown: the call may have been billed
                 self.ledger.settle_worst(rid, note=f"unknown outcome: {type(e).__name__}")

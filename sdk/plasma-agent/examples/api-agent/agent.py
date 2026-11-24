@@ -61,6 +61,8 @@ def main(argv=None):
     ap.add_argument("--task-usd-cap", type=float, default=3.0)
     ap.add_argument("--task-token-cap", type=int, default=1_000_000)
     ap.add_argument("--max-tokens", type=int, default=8000)
+    ap.add_argument("--max-predict", type=int, default=1024,
+                    help="ollama only: cap on num_predict per call (a CPU model is ~15 tokens/s)")
     ap.add_argument("--max-turns", type=int, default=40)
     ap.add_argument("--push-suffix", required=True, help="pushes go only to branches ending in this")
     ap.add_argument("--allow-from", action="append", default=[])
@@ -92,7 +94,7 @@ def main(argv=None):
         if not a.base_url:
             ap.error("--base-url is required for the ollama provider")
         provider = OllamaChatProvider(a.base_url, a.model, think=a.think, keep_alive=a.keep_alive,
-                                      num_ctx=a.num_ctx, logger=log)
+                                      num_ctx=a.num_ctx, max_predict=a.max_predict, logger=log)
     else:
         if not a.base_url:
             ap.error("--base-url is required for the openai provider")
