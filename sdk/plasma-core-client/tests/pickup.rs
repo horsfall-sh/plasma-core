@@ -1000,3 +1000,56 @@ fn a_later_step_from_a_non_party_is_refused_and_the_chain_does_not_move() {
     assert_eq!(row.last_step, 1, "the chain head did not move");
     assert!(!row.parties.iter().any(|p| p == "carol"), "{:?}", row.parties);
 }
+
+/// Bob's journal already holds `txn` at step 1, as a transaction on another bus.
+fn bob_holds_txn_on_another_bus(w: &World, txn: [u8; 16]) {
+    let mut j = Journal::open(&w.dir.join("bob.sqlite")).unwrap();
+    j.adopt_bus("otherbus").unwrap();
+    j.open_txn(&txn, &["alice", "bob"], None, T0).unwrap();
+    j.observe_head(&txn, 1, &[0x21; 32], T0).unwrap();
+    assert_eq!(j.txn(&txn).unwrap().unwrap().bus_id, "otherbus");
+}
+
+/// A-139 S7: chains and gaps are per bus. Step 3 of a transaction this journal holds at step 1
+/// on another bus would be a gap if the two buses' chains met in one row; it is refused
+/// `txn_other_bus` instead, so a merged pickup reports no gap and no fork, and the row is
+/// untouched. A transaction of this bus in the same reply is delivered as usual.
+#[test]
+fn a_step_for_a_transaction_on_another_bus_is_refused_not_a_gap() {
+    let w = world("pickup-other-bus");
+    let (theirs, ours) = ([0x5a; 16], [0x5b; 16]);
+    bob_holds_txn_on_another_bus(&w, theirs);
+    let crossing = alice_ctl(theirs, 3, 3, Some([0x11; 32]), b"third", 3, T0);
+    let first = alice_ctl(ours, 1, 1, None, b"first", 1, T0);
+    let mut bob = bob_on_crafted(&w, vec![crossing, first]);
+    let picked = bob.pickup(8, 0).unwrap();
+    assert!(picked.gaps.is_empty() && picked.forks.is_empty(), "{picked:?}");
+    assert_eq!(picked.rejected.len(), 1, "{:?}", picked.rejected);
+    let r = &picked.rejected[0];
+    assert_eq!(r.code, "txn_other_bus", "{r:?}");
+    assert!(!r.journaled && !r.security, "{r:?}");
+    assert_eq!(picked.items.len(), 1, "{picked:?}");
+    assert_eq!(picked.items[0].txn, ours.to_vec());
+    let row = bob.journal().txn(&theirs).unwrap().unwrap();
+    assert_eq!((row.last_step, row.bus_id.as_str()), (1, "otherbus"), "the other bus's chain did not move");
+    assert_eq!(bob.journal().txn(&ours).unwrap().unwrap().bus_id, "", "this journal is not adopted here");
+}
+
+/// A-139 S10: a step stays on its transaction's bus. A send into a transaction held on another
+/// bus is refused before anything is reserved or signed: the high-water mark does not move.
+#[test]
+fn a_send_into_a_transaction_on_another_bus_is_refused_before_signing() {
+    let w = world("send-other-bus");
+    let txn = [0x5c; 16];
+    bob_holds_txn_on_another_bus(&w, txn);
+    let mut bob = bob_on_crafted(&w, vec![]);
+    let opts = SendOpts {
+        txn: Some(txn),
+        ..SendOpts::default()
+    };
+    let err = bob.send("alice", Kind::Fyi, b"x", opts).unwrap_err();
+    assert!(matches!(err, Error::OtherBus(t) if t == txn), "{err:?}");
+    assert_eq!(err.code(), "txn_other_bus");
+    let row = bob.journal().txn(&txn).unwrap().unwrap();
+    assert_eq!((row.my_last_seq, row.my_hwm), (0, 0), "nothing was reserved");
+}

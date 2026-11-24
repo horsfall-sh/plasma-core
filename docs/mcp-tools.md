@@ -424,7 +424,7 @@ Two kinds of failure reach the client:
 `error` is always a code from the closed list in
 [../spec/protocol.md](../spec/protocol.md) §15, or `unknown`. Detail stays in the sidecar's
 log on stderr and is never put into the model's context. The codes that carry a hint are `step_taken`, `bad_step`, `bad_prev`,
-`seq_gap`, `txn_not_party`, `bad_header`, `txn_abandoned`, `not_party`, `unknown_msg`,
+`seq_gap`, `txn_not_party`, `txn_other_bus`, `bad_header`, `txn_abandoned`, `not_party`, `unknown_msg`,
 `queued` and `bus_unreachable`.
 
 ## Leases and redelivery

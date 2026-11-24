@@ -99,6 +99,10 @@ pub fn hint(code: &str) -> Option<&'static str> {
             "That recipient is not a party to this transaction. Use one transaction per peer: \
              omit txn (a new one is opened), or answer a held message with bus_reply."
         }
+        "txn_other_bus" => {
+            "That transaction runs on another bus, and a step stays on its transaction's bus; \
+             nothing was signed. Answer it on that bus, or open a new transaction (omit txn)."
+        }
         "bad_header" => {
             "The message was refused locally before it was sent: a header field is missing or \
              not allowed for this kind. reply_to is only for kind=reply (and receipts): to \
@@ -197,6 +201,7 @@ const KNOWN_CODES: &[&str] = &[
     "step_queued",
     "stopped_signing",
     "txn_not_party",
+    "txn_other_bus",
     // the SDK's own buckets (`signer::Error::code`)
     "bad_reply",
     "bus_unreachable",
@@ -285,7 +290,7 @@ mod tests {
         // F2 (2026-11-22): the code alone left an agent unable to tell a race from its own
         // mistake. The hint is keyed by the sanitised code, so a bus that names a code of its
         // own gets `unknown` and no hint at all.
-        for c in ["step_taken", "txn_not_party", "bad_header"] {
+        for c in ["step_taken", "txn_not_party", "txn_other_bus", "bad_header"] {
             assert!(KNOWN_CODES.contains(&c), "{c} is in the closed vocabulary");
             assert!(hint(c).is_some(), "{c} has a hint");
         }

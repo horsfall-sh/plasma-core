@@ -102,6 +102,9 @@ pub enum Error {
         txn: [u8; 16],
         to: String,
     },
+    /// A send into a transaction this journal holds on another bus (A-139 S10: a reply stays on
+    /// its transaction's bus). Refused before the step is reserved or signed.
+    OtherBus([u8; 16]),
     /// No verified KEM key for the recipient: it is not enrolled, or has none current.
     NoKemKey(String),
     /// A `reply` to a message the journal does not hold.
@@ -152,6 +155,7 @@ impl fmt::Display for Error {
                 "step_unproven: txn {} step {step} was refused as taken and the step that holds it has not arrived; pick up, then send again, or open a new transaction",
                 hex::encode(txn)
             ),
+            Error::OtherBus(t) => write!(f, "txn_other_bus: {} runs on another bus", hex::encode(t)),
             Error::NotParty { txn, to } => {
                 write!(f, "txn_not_party: {to} is not a party to {}", hex::encode(txn))
             }
@@ -230,6 +234,7 @@ impl Error {
             Error::TxnAbandoned(_) => "txn_abandoned",
             Error::StepUnproven { .. } => "step_unproven",
             Error::NotParty { .. } => "txn_not_party",
+            Error::OtherBus(_) => "txn_other_bus",
             Error::NoKemKey(_) => "unknown_rkid",
             Error::UnknownMsg(_) => "unknown_msg",
             Error::State(_) => "state",
@@ -886,6 +891,12 @@ impl<L: BusLink> Signer<L> {
     fn send_once(&mut self, to: &str, kind: Kind, body: &[u8], opts: SendOpts) -> Result<SendReceipt, Error> {
         let now = self.now();
         let txn = self.txn_for(to, &opts, now)?;
+        // A-139 S10: a step stays on its transaction's bus; nothing is reserved or signed
+        if let Some(r) = self.journal.txn(&txn)?
+            && !self.on_this_bus(&r)
+        {
+            return Err(Error::OtherBus(txn));
+        }
         self.settle(&txn, true)?;
         self.refuse_if_unproven(&txn)?;
         let row = self.journal.txn(&txn)?.ok_or(Error::State("no transaction row"))?;
@@ -1539,6 +1550,12 @@ impl<L: BusLink> Signer<L> {
     /// The transaction a `send` belongs to. A named transaction with no journal row is one this
     /// signer has no record of signing in: it is abandoned, not continued (§8.7 rule 3,
     /// client-api §4.2 "journal missing").
+    /// A-139 S7: whether `row` belongs to the bus this signer is pinned to. A row with no bus
+    /// ('' before adoption) can only be from the one bus a schema-1 build knew, which is this one.
+    fn on_this_bus(&self, row: &journal::TxnRow) -> bool {
+        row.bus_id.is_empty() || row.bus_id == self.pins.bus_id
+    }
+
     fn txn_for(&mut self, to: &str, opts: &SendOpts, now: i64) -> Result<[u8; 16], Error> {
         let Some(txn) = opts.txn else {
             let mut txn = [0u8; 16];
@@ -2447,6 +2464,15 @@ impl<L: BusLink> Signer<L> {
             None => None,
         };
         let row = self.journal.txn(&txn)?;
+        // A-139 S7: chains, sequence numbers and gaps are per bus. A step for a transaction
+        // this journal holds on another bus is not the next or a missing step of that chain:
+        // it is refused here, so a merged pickup never reports a gap or a fork made by two
+        // buses' steps meeting in one row (a waiter would exit on either).
+        if let Some(r) = &row
+            && !self.on_this_bus(r)
+        {
+            return Err(reject("txn_other_bus", "the transaction runs on another bus"));
+        }
         // Q4-17: a step from someone who is not a party to a transaction this signer holds is
         // refused, however well it chains. The bus enforces this too (send.rs), but the client
         // does not trust the bus to have done it (section 7.5). An empty party list (a txn row
@@ -2887,6 +2913,7 @@ mod chain_tests {
             my_hwm: 0,
             parties: vec![],
             abandoned: false,
+            bus_id: String::new(),
         }
     }
 

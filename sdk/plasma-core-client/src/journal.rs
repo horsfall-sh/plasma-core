@@ -240,6 +240,9 @@ pub struct TxnRow {
     pub my_hwm: u64,
     pub parties: Vec<String>,
     pub abandoned: bool,
+    /// The bus this transaction runs on (A-139 S7); '' for a row not yet adopted, which can
+    /// only be from the one bus a schema-1 build knew.
+    pub bus_id: String,
 }
 
 /// `Debug` prints body and envelope lengths, never their bytes.
@@ -641,9 +644,13 @@ impl Journal {
     // ---- transactions and the outbox (§8.4, §8.7) --------------------------------------
 
     pub fn txn(&self, txn: &[u8; 16]) -> Result<Option<TxnRow>, Error> {
+        let bus = self.col("txn", "", "bus_id", "''")?;
         self.conn
             .query_row(
-                "SELECT last_step, last_step_hash, my_last_seq, my_hwm, parties, abandoned FROM txn WHERE txn = ?1",
+                &format!(
+                    "SELECT last_step, last_step_hash, my_last_seq, my_hwm, parties, abandoned, {bus} \
+                     FROM txn WHERE txn = ?1"
+                ),
                 params![txn.as_slice()],
                 |r| {
                     Ok((
@@ -653,12 +660,13 @@ impl Journal {
                         r.get::<_, i64>(3)?,
                         r.get::<_, String>(4)?,
                         r.get::<_, i64>(5)?,
+                        r.get::<_, String>(6)?,
                     ))
                 },
             )
             .optional()
             .map_err(db)?
-            .map(|(ls, lsh, seq, hwm, parties, ab)| {
+            .map(|(ls, lsh, seq, hwm, parties, ab, bus_id)| {
                 Ok(TxnRow {
                     txn: *txn,
                     last_step: ls as u64,
@@ -671,6 +679,7 @@ impl Journal {
                         .map(str::to_string)
                         .collect(),
                     abandoned: ab != 0,
+                    bus_id,
                 })
             })
             .transpose()
