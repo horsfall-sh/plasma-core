@@ -34,8 +34,8 @@ class RemoteWorkspace:
     def call(self, name, args):
         return self._ask({"name": name, "args": args})
 
-    def op(self, name):
-        return self._ask({"op": name})
+    def op(self, name, base=None):
+        return self._ask({"op": name} if base is None else {"op": name, "base": base})
 
     def _ask(self, req):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -64,9 +64,10 @@ def make_server(sock_path, workspace):
             try:
                 req = json.loads(line)
                 if "op" in req:
-                    if not isinstance(req["op"], str):
+                    base = req.get("base")
+                    if not isinstance(req["op"], str) or not (base is None or isinstance(base, str)):
                         raise ValueError
-                    out, err = workspace.op(req["op"])
+                    out, err = workspace.op(req["op"], base=base)
                 else:
                     name, args = req["name"], req.get("args") or {}
                     if not isinstance(name, str) or not isinstance(args, dict):

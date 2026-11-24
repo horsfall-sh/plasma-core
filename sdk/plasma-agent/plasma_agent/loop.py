@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from .providers import APIStatusFailure, AnthropicProvider
 from .spend import BudgetStop, log  # noqa: F401  (log is re-exported)
-from .tools import TOOL_SPECS
+from .tools import SHA_RE, TOOL_SPECS
 
 SYSTEM = """You are a careful engineering assistant working in a git work clone, using the tools provided.
 Your tasks are small: typo and format fixes, running tests or linters and reporting, small doc fixes, grep-style checks.
@@ -77,11 +77,13 @@ class Agent:
         try:
             if self.patch_out:
                 out, err = self.ws.op("mark")
-                if err:   # without a base the work could not be returned: do not start it
-                    return self._end(r, "runner_error", f"could not record the task start: {out}")
+                base = out.strip() if not err and isinstance(out, str) else ""
+                if not SHA_RE.fullmatch(base):   # without a base the work could not be returned
+                    why = self.redact(out)[:300] if err else "the runner's answer was not a commit sha"
+                    return self._end(r, "runner_error", f"could not record the task start: {why}")
             r = self._run(conv, r, task_id)
             if self.patch_out:
-                self._collect_patch(r, task_id)
+                self._collect_patch(r, task_id, base)
             return r
         finally:
             self.state = "idle"
@@ -140,29 +142,41 @@ class Agent:
             status = {"end": "done", "max_tokens": "max_tokens", "refusal": "refusal"}[t.stop]
             return self._end(r, status, t.text)
 
-    def _collect_patch(self, r, task_id):
-        """Every status, not just done: a cancelled or timed-out task may still have commits."""
-        out, err = self.ws.op("patch")
+    def _collect_patch(self, r, task_id, base):
+        """Every status, not just done: a cancelled or timed-out task may still have commits.
+        The runner's answer is untrusted: every field is checked, size and sha256 are computed here."""
+        out, err = self.ws.op("patch", base=base)
         if err:
             r.warnings.append(f"patch not returned: {self.redact(out)[:300]}")
             self.log("patch", task=task_id, error=True)
             return
         try:
             p = json.loads(out)
-            if not isinstance(p, dict) or not isinstance(p.get("patch"), str):
-                raise ValueError
-        except ValueError:
-            r.warnings.append("patch not returned: the runner's answer was not a patch")
+            ok = (isinstance(p, dict) and isinstance(p.get("patch"), str)
+                  and p.get("base") == base
+                  and isinstance(p.get("head"), str) and SHA_RE.fullmatch(p["head"])
+                  and type(p.get("commits")) is int and p["commits"] >= 0
+                  and type(p.get("dirty")) is bool
+                  and isinstance(p.get("warnings", []), list)
+                  and all(isinstance(w, str) for w in p.get("warnings", []))
+                  and (p["commits"] > 0) == bool(p["patch"]))
+        except (ValueError, TypeError):
+            ok = False
+        if not ok:
+            r.warnings.append("patch not returned: the runner's answer was not a valid patch")
+            self.log("patch", task=task_id, error=True)
             return
-        red = self.redact(p["patch"])
-        if red != p["patch"]:
+        text = self.redact(p["patch"])
+        if text != p["patch"]:
             r.warnings.append("a secret was redacted from the patch; it may not apply")
-            p["patch"] = red
-            p["size"], p["sha256"] = len(red.encode()), hashlib.sha256(red.encode()).hexdigest()
-        if p.get("dirty"):
+        data = text.encode()
+        for w in p.get("warnings", []):
+            r.warnings.append(self.redact(w)[:300])
+        if p["dirty"]:
             r.warnings.append("uncommitted changes are not in the patch")
-        r.patch = p
-        self.log("patch", task=task_id, error=False, commits=p.get("commits"), size=p.get("size"))
+        r.patch = {"base": base, "head": p["head"], "commits": p["commits"], "dirty": p["dirty"],
+                   "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "patch": text}
+        self.log("patch", task=task_id, error=False, commits=p["commits"], size=len(data))
 
     def _end(self, r, status, text):
         r.status, r.text = status, self.redact(text)

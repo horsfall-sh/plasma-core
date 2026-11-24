@@ -251,24 +251,31 @@ class PatchOutTest(unittest.TestCase):
         self.assertTrue(self.ws.call("mark", {})[1])
         self.assertTrue(self.ws.call("patch", {})[1])
         self.assertEqual(self.ws.op("t_run"), ("unknown op t_run", True))
-        self.assertEqual(self.ws.op("patch"), ("no mark: the task start was not recorded", True))
+        self.assertEqual(self.ws.op("patch"), ("patch needs base: a 40-hex commit sha from mark", True))
+        for bad in ("HEAD", "a" * 39, "A" * 40, "a" * 40 + "\n", 7):
+            self.assertTrue(self.ws.op("patch", base=bad)[1], bad)
+        self.assertTrue(self.ws.op("mark", base="a" * 40)[1])
+        out, err = self.ws.op("patch", base="0" * 40)   # well-formed but not a commit here
+        self.assertTrue(err)
+        self.assertIn("failed", out)
 
     def test_patch_applies_and_reports(self):
         base, err = self.ws.op("mark")
         self.assertFalse(err)
-        p = json.loads(self.ws.op("patch")[0])
-        self.assertEqual((p["commits"], p["patch"], p["dirty"]), (0, "", False))
+        p = json.loads(self.ws.op("patch", base=base)[0])
+        self.assertEqual((p["commits"], p["patch"], p["dirty"], p["warnings"]), (0, "", False, []))
         self.run_ok("git", "switch", "-q", "-c", "fix-agent")
         self.ws.call("edit_file", {"path": "f.txt", "old": "hello", "new": "bye"})
         self.ws.call("write_file", {"path": "new.txt", "content": "n\n"})
         self.run_ok("git", "add", "-A")
         self.run_ok("git", "commit", "-q", "-m", "fix")
         self.ws.call("write_file", {"path": "left.txt", "content": "x\n"})
-        out, err = self.ws.op("patch")
+        # Stateless: a fresh Workspace (a restarted runner) answers from the base alone.
+        out, err = Workspace(self.root, "-agent", remote=None).op("patch", base=base)
         self.assertFalse(err, out)
         p = json.loads(out)
         self.assertEqual((p["base"], p["commits"], p["dirty"]), (base, 1, True))
-        self.assertEqual(p["size"], len(p["patch"].encode()))
+        self.assertNotIn("size", p)   # the loop computes size and sha256 itself
         # The patch applies on the base in a separate clone and gives the same tree.
         other = os.path.join(tempfile.mkdtemp(), "o")
         self.addCleanup(shutil.rmtree, os.path.dirname(other), True)
@@ -283,14 +290,47 @@ class PatchOutTest(unittest.TestCase):
     def test_patch_over_cap_is_refused_not_cut(self):
         from plasma_agent import tools
         from unittest import mock
-        self.ws.op("mark")
+        base = self.ws.op("mark")[0]
         self.ws.call("write_file", {"path": "big.txt", "content": "x" * 5000})
         self.run_ok("git", "add", "big.txt")
         self.run_ok("git", "commit", "-q", "-m", "big")
         with mock.patch.object(tools, "PATCH_MAX", 1000):
-            out, err = self.ws.op("patch")
+            out, err = self.ws.op("patch", base=base)
         self.assertTrue(err)
         self.assertIn("over the 1000-byte cap", out)
+
+    def test_merge_in_range_is_refused(self):
+        base = self.ws.op("mark")[0]
+        self.run_ok("git", "switch", "-q", "-c", "side")
+        self.ws.call("write_file", {"path": "s.txt", "content": "s\n"})
+        self.run_ok("git", "add", "s.txt")
+        self.run_ok("git", "commit", "-q", "-m", "side")
+        self.run_ok("git", "switch", "-q", "main")
+        self.ws.call("write_file", {"path": "m.txt", "content": "m\n"})
+        self.run_ok("git", "add", "m.txt")
+        self.run_ok("git", "commit", "-q", "-m", "main")
+        # The model's tool has no `git merge`; a merge can still arrive (e.g. a crafted commit), so
+        # the refusal is defence in depth: make one with raw git here.
+        git(self.root, "merge", "-q", "--no-ff", "--no-edit", "side")
+        out, err = self.ws.op("patch", base=base)
+        self.assertTrue(err)
+        self.assertIn("include a merge", out)
+
+    def test_head_not_descending_from_base_warns(self):
+        self.ws.call("write_file", {"path": "a.txt", "content": "a\n"})
+        self.run_ok("git", "add", "a.txt")
+        self.run_ok("git", "commit", "-q", "-m", "a")
+        base = self.ws.op("mark")[0]
+        self.run_ok("git", "switch", "-q", "--detach", "HEAD~1")
+        self.ws.call("write_file", {"path": "b.txt", "content": "b\n"})
+        self.run_ok("git", "add", "b.txt")
+        self.run_ok("git", "commit", "-q", "-m", "b")
+        out, err = self.ws.op("patch", base=base)
+        self.assertFalse(err, out)
+        p = json.loads(out)
+        self.assertEqual(p["commits"], 1)
+        self.assertEqual(len(p["warnings"]), 1)
+        self.assertIn("does not descend", p["warnings"][0])
 
     def test_runner_ops_roundtrip(self):
         d = tempfile.mkdtemp()
@@ -303,7 +343,9 @@ class PatchOutTest(unittest.TestCase):
             base, err = rw.op("mark")
             self.assertFalse(err)
             self.assertEqual(len(base), 40)
-            self.assertEqual(json.loads(rw.op("patch")[0])["commits"], 0)
+            self.assertEqual(json.loads(rw.op("patch", base=base)[0])["commits"], 0)
+            self.assertTrue(rw.op("patch")[1])
+            self.assertEqual(rw._ask({"op": "patch", "base": 5}), ("bad request", True))
             self.assertTrue(rw.op("bogus")[1])
             self.assertEqual(rw._ask({"op": 3}), ("bad request", True))
             self.assertTrue(rw.call("run", {"argv": ["git", "push", "origin", "HEAD:x-agent"]})[1])

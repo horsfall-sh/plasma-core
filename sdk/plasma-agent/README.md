@@ -121,10 +121,18 @@ runner holds no git credential and needs no git egress at all:
 
 - `git fetch` and `git push` are refused in the tool layer, and the system
   prompt tells the model to commit on a suffix branch and not to push.
-- At task start the loop asks the runner to record HEAD (the `mark` op). At the
-  end, whatever the status, it asks for `git format-patch --stdout --binary` of
-  the commits since the mark (the `patch` op). Ops go over the same socket but
+- At task start the loop asks the runner for HEAD (the `mark` op) and keeps
+  that sha itself. At the end, whatever the status, it hands the sha back and
+  asks for `git format-patch --stdout --binary` of base..HEAD (the `patch` op),
+  so the runner holds no state between the two. Ops go over the same socket but
   are not model tools: the model cannot call them.
+- The runner runs code the model wrote, so the loop treats its answer as
+  untrusted: base must be the sha it marked, head a 40-hex sha, the commit
+  count an int that agrees with the patch being empty or not, and the dirty
+  flag a bool. Any mismatch drops the patch with a "patch not returned"
+  warning. The size and sha256 in the summary are computed by the loop.
+- A range holding a merge commit is refused (a patch cannot carry it). A HEAD
+  that does not descend from the base gives a warning.
 - The patch rides in the task reply after the line
   `----- patch (git format-patch mbox) -----`. A summary line right after the
   status gives the commit count, base..head, the size and a sha256. A result
@@ -135,6 +143,8 @@ runner holds no git credential and needs no git egress at all:
   redacted from the patch, the sha256 is of the redacted text and the result
   warns that it may not apply.
 - If the mark fails, the task is not started (`runner_error`, no model call).
+- The socket line cap (4 MB) is on the JSON-encoded answer, so a patch heavy in
+  escaped bytes can hit it before the 2 MB patch cap. It is refused the same way.
 
 The patch is the model's output: whoever applies it (`git am` onto a suffix
 branch in a scratch clone) reviews it like any other untrusted change.

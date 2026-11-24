@@ -249,6 +249,19 @@ class ServiceTest(unittest.TestCase):
         res = [b for m, b in self.bus.replies if m == "aa" * 32][0]
         self.assertTrue(res.startswith("result: done\n\npatch: no commits\n\nanswer"), res)
 
+    def test_long_report_without_commits_has_no_patch_note(self):
+        """The FETCH note names the patch only when there is one."""
+        self.agent.text = "R" * 400
+        self.agent.patch = {"base": "b" * 40, "head": "b" * 40, "commits": 0, "dirty": False, "size": 0,
+                            "sha256": "e" * 64, "patch": ""}
+        self.bus.inbox = [item("aa" * 32, "look")]
+        self.svc.step(wait_ms=0)
+        self.run_until_idle()
+        res = [b for m, b in self.bus.replies if m == "aa" * 32][0]
+        self.assertIn("patch: no commits", res)
+        self.assertIn("result kept by reference", res)
+        self.assertNotIn("the patch follows", res)
+
 
 class PaceTest(unittest.TestCase):
     def _tmp(self):

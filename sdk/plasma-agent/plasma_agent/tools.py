@@ -17,7 +17,6 @@ and the work leaves only as a patch: the loop calls the `mark` op at task start 
 `patch` op at the end (`git format-patch` of the commits since the mark). Ops are not
 model tools: the model cannot call them, only the loop can.
 """
-import hashlib
 import json
 import os
 import re
@@ -25,6 +24,7 @@ import subprocess
 
 MAX_OUT = 20000
 PATCH_MAX = 2_000_000    # bytes; a bigger patch is refused, not cut (a cut patch does not apply)
+SHA_RE = re.compile(r"[0-9a-f]{40}")
 SAFE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
             "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_SSH_COMMAND", "GIT_CONFIG_GLOBAL",
             "PYTHONDONTWRITEBYTECODE", "CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOCACHE")
@@ -67,7 +67,6 @@ class Workspace:
             raise ValueError("remote must be a remote name, not a URL or a path")
         self.commands, self.push_suffix, self.timeout = set(commands), push_suffix, timeout
         self.remote = remote          # None: patch-out mode, no fetch or push
-        self.base = None              # HEAD at the last `mark` op
 
     @property
     def patch_out(self):
@@ -176,9 +175,15 @@ class Workspace:
         return argv
 
     # -- ops: called by the loop, never by the model ----------------------------------------------
-    def op(self, name):
-        fn = getattr(self, "op_" + name, None) if name in ("mark", "patch") else None
-        if fn is None:
+    def op(self, name, base=None):
+        """Stateless: `mark` returns HEAD, and the loop hands that sha back to `patch`."""
+        if name == "mark" and base is None:
+            fn = self.op_mark
+        elif name == "patch" and isinstance(base, str) and SHA_RE.fullmatch(base):
+            fn = lambda: self.op_patch(base)
+        elif name == "patch":
+            return "patch needs base: a 40-hex commit sha from mark", True
+        else:
             return f"unknown op {name}", True
         try:
             return fn(), False
@@ -200,26 +205,33 @@ class Workspace:
         return p.stdout
 
     def op_mark(self):
-        self.base = self._git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-        return self.base
+        return self._git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
 
-    def op_patch(self):
-        """The commits from the mark to HEAD as one mbox (`git am` applies it), and a summary."""
-        if not self.base:
-            raise ToolError("no mark: the task start was not recorded")
+    def op_patch(self, base):
+        """The commits from base to HEAD as one mbox (`git am` applies it), and a summary.
+        Refused when the range holds a merge (format-patch would drop it silently)."""
+        base = self._git("rev-parse", "--verify", f"{base}^{{commit}}").decode().strip()
         head = self._git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-        commits = int(self._git("rev-list", "--count", f"{self.base}..{head}").decode().strip() or 0)
+        anc = subprocess.run(["git", "merge-base", "--is-ancestor", base, head], cwd=self.root,
+                             env={k: os.environ[k] for k in SAFE_ENV if k in os.environ},
+                             capture_output=True, timeout=self.timeout, stdin=subprocess.DEVNULL)
+        if anc.returncode not in (0, 1):
+            raise ToolError(f"git merge-base failed: exit {anc.returncode}")
+        warnings = [] if anc.returncode == 0 else \
+            ["HEAD does not descend from the task start; the patch holds only base..HEAD"]
+        if self._git("rev-list", "--merges", f"{base}..{head}").strip():
+            raise ToolError("the commits since the task start include a merge; "
+                            "a patch cannot carry it: not returned")
+        commits = int(self._git("rev-list", "--count", f"{base}..{head}").decode().strip() or 0)
         dirty = bool(self._git("status", "--porcelain", "--untracked-files=normal").strip())
         patch = b""
         if commits:
             patch = self._git("format-patch", "--stdout", "--binary", "--no-ext-diff", "--no-textconv",
-                              "--no-signature", f"{self.base}..{head}")
+                              "--no-signature", f"{base}..{head}")
         if len(patch) > PATCH_MAX:
             raise ToolError(f"patch is {len(patch)} bytes, over the {PATCH_MAX}-byte cap; not returned")
-        text = patch.decode(errors="replace")   # size and sha256 are of the text as returned
-        data = text.encode()
-        return json.dumps({"base": self.base, "head": head, "commits": commits, "dirty": dirty,
-                           "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "patch": text})
+        return json.dumps({"base": base, "head": head, "commits": commits, "dirty": dirty,
+                           "warnings": warnings, "patch": patch.decode(errors="replace")})
 
     def t_run(self, argv):
         self.check_argv(argv)

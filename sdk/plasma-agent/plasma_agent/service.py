@@ -369,7 +369,7 @@ class Service:
                 head = text[:2000] if not pline else r.text[:2000]
                 text = (f"{head}\n\n[... result kept by reference: {ref['size']} bytes, sha256 {ref['sha256']}, "
                         f"{ref['parts']} parts; send FETCH {mid[:12]} <n> for part n"
-                        f"{'; the patch follows the line ' + PATCH_MARK if pline else ''}]")
+                        f"{'; the patch follows the line ' + PATCH_MARK if p and p.get('commits') else ''}]")
             pline = f"\n\n{pline}" if pline else ""
             out = f"result: {r.status}{pline}\n\n{text}\n\n{spend_line(self.ledger, r)}; wall {elapsed:.0f}s.{warn}"
             log("task_end", task=mid[:12], status=r.status, usd=round(r.usd, 4), turns=r.turns)
