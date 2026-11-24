@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS outbox (
   state TEXT NOT NULL CHECK (state IN ('reserved','pending','acked_by_bus','failed')),
   receipt BLOB, idx INTEGER, error TEXT,
   created INTEGER NOT NULL, updated INTEGER NOT NULL,
-  bus_id TEXT NOT NULL DEFAULT '',
+  bus_id TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (txn, step)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS outbox_msg ON outbox(msg_id) WHERE msg_id IS NOT NULL;
@@ -62,13 +62,15 @@ CREATE TABLE IF NOT EXISTS inbox (
   envelope BLOB NOT NULL, body_plain BLOB, received INTEGER NOT NULL, done_at INTEGER,
   ack_state TEXT NOT NULL DEFAULT 'none' CHECK (ack_state IN ('none','pending','ok','unknown_msg','failed')),
   idx INTEGER, proof BLOB, defer_until INTEGER, bus_id TEXT NOT NULL DEFAULT '',
+  archived INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (channel, msg_id)
 );
 CREATE TABLE IF NOT EXISTS txn (
   txn BLOB PRIMARY KEY, last_step INTEGER NOT NULL DEFAULT 0, last_step_hash BLOB,
   my_last_seq INTEGER NOT NULL DEFAULT 0, my_hwm INTEGER NOT NULL DEFAULT 0,
   parties TEXT NOT NULL DEFAULT '', kind TEXT, refs TEXT, opened INTEGER NOT NULL,
-  abandoned INTEGER NOT NULL DEFAULT 0, bus_id TEXT NOT NULL DEFAULT ''
+  abandoned INTEGER NOT NULL DEFAULT 0, bus_id TEXT NOT NULL DEFAULT '',
+  archived INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS registry (
   subject TEXT PRIMARY KEY, chain BLOB NOT NULL, last_hash BLOB NOT NULL,
@@ -445,14 +447,24 @@ fn migrate(conn: &Connection) -> Result<(), Error> {
     }
     // A-139 S7: the bus each row travelled on. '' is "not yet adopted" (rows written before
     // the column existed, or by a rolled-back build); [`Journal::adopt_bus`] fills it.
+    // A-139 S10: 1 once a retired bus's rows are copied to its archive file. The rows stay
+    // readable; an open inbox item on an archived row is `carried`.
     for table in BUS_TABLES {
-        if !has_column(&tx, table, "bus_id")? {
-            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN bus_id TEXT NOT NULL DEFAULT ''"))
-                .map_err(db)?;
+        for (column, decl) in [("bus_id", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0")] {
+            if !has_column(&tx, table, column)? {
+                tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))
+                    .map_err(db)?;
+            }
         }
     }
     tx.commit().map_err(db)
 }
+
+/// The meta key [`Journal::adopt_bus`] writes: the bus the unlabelled rows were given.
+const ADOPTED: &str = "bus_adopted";
+
+/// Inbox states an agent has not finished.
+const OPEN_STATES: &str = "('new','read','in_flight','deferred')";
 
 /// The tables whose rows carry a `bus_id`. A fixed vocabulary, so interpolating it is safe.
 const BUS_TABLES: [&str; 3] = ["outbox", "inbox", "txn"];
@@ -567,6 +579,18 @@ impl Journal {
     /// Every `&mut self` method starts here: an inspector journal refuses all writes, not just
     /// [`Journal::reserve`], so a future inspect caller cannot become a second writer beside a
     /// live sidecar (Q4-13 review). No `&self` method writes.
+    /// `alias` + `column` when `table` has it, else `fallback`. Only an inspector can meet a
+    /// journal its writer has not migrated yet (an older sidecar still running), so the S7 and
+    /// S10 reads use this and read such a journal as all '' and nothing archived (review
+    /// S-1). Every name here is a fixed literal.
+    fn col(&self, table: &str, alias: &str, column: &str, fallback: &str) -> Result<String, Error> {
+        if !self.inspect || has_column(&self.conn, table, column)? {
+            Ok(format!("{alias}{column}"))
+        } else {
+            Ok(fallback.to_string())
+        }
+    }
+
     fn writable(&self) -> Result<(), Error> {
         if self.inspect { Err(Error::Inspecting) } else { Ok(()) }
     }
@@ -1497,9 +1521,11 @@ impl Journal {
         states: &[&str],
         limit: Option<usize>,
     ) -> Result<Vec<InboxRow>, Error> {
-        let mut sql = String::from(
+        let defer = self.col("inbox", "", "defer_until", "NULL")?;
+        let bus_col = self.col("inbox", "", "bus_id", "''")?;
+        let mut sql = format!(
             "SELECT channel, msg_id, txn, step, sender, kind, delivery, state, received, \
-             lease_until, envelope, body_plain, defer_until FROM inbox",
+             lease_until, envelope, body_plain, {defer} FROM inbox"
         );
         let mut binds: Vec<&str> = states.to_vec();
         let mut conds = Vec::new();
@@ -1508,7 +1534,7 @@ impl Journal {
             conds.push(format!("state IN ({marks})"));
         }
         if let Some(b) = bus {
-            conds.push("bus_id = ?".to_string());
+            conds.push(format!("{bus_col} = ?"));
             binds.push(b);
         }
         if !conds.is_empty() {
@@ -1636,8 +1662,12 @@ impl Journal {
     /// A-139 S7: take `bus_id` as this journal's bus. In one transaction every row still
     /// carrying '' (written before the column existed, or by a rolled-back build) is filled
     /// with it, and later inserts are stamped with it. Returns the number of rows filled; a
-    /// second call fills nothing, so it is safe at every start. Call it with the schema-1
-    /// `bus_id` (or `send_on`), the bus those rows really travelled on. Writer only.
+    /// second call fills nothing, so it is safe at every start.
+    ///
+    /// Order matters (review S-3): the '' rows can only have travelled on the one bus a
+    /// schema-1 build knew, so every start must adopt `send_on` (or the schema-1 `bus_id`)
+    /// **before** any [`Journal::stamp_bus`], never after. `stamp_bus` refuses on a journal
+    /// that has never been adopted. Writer only.
     pub fn adopt_bus(&mut self, bus_id: &str) -> Result<u64, Error> {
         self.writable()?;
         if bus_id.is_empty() {
@@ -1650,58 +1680,214 @@ impl Journal {
                 .execute(&format!("UPDATE {table} SET bus_id = ?1 WHERE bus_id = ''"), params![bus_id])
                 .map_err(db)? as u64;
         }
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![ADOPTED, bus_id.as_bytes()],
+        )
+        .map_err(db)?;
         tx.commit().map_err(db)?;
         self.bus = bus_id.to_string();
         Ok(filled)
     }
 
     /// Stamp later inserts with `bus_id` without filling older rows: for a second bus that
-    /// carried none of them. Writer only.
+    /// carried none of them. Refused until the journal has been adopted once, so the '' rows
+    /// cannot be left for a later adoption to label with the wrong bus. Writer only.
     pub fn stamp_bus(&mut self, bus_id: &str) -> Result<(), Error> {
         self.writable()?;
         if bus_id.is_empty() {
             return Err(Error::Db("stamp_bus: empty bus id".into()));
+        }
+        if self.meta(ADOPTED)?.is_none() {
+            return Err(Error::Db("stamp_bus: adopt_bus first".into()));
         }
         self.bus = bus_id.to_string();
         Ok(())
     }
 
     /// Per-bus counts for `bus list` (A-139 S7), ordered by bus id; '' is the rows not yet
-    /// adopted. A bus with no rows is absent: the caller joins this with its config.
+    /// adopted. A bus with no rows is absent: the caller joins this with its config. Archived
+    /// rows count only as `carried`. Safe for an inspector on an unmigrated journal.
     pub fn bus_counts(&self) -> Result<Vec<BusCounts>, Error> {
-        let mut st = self
-            .conn
-            .prepare(
-                "SELECT b.bus_id,
-                   (SELECT COUNT(*) FROM inbox i WHERE i.bus_id = b.bus_id AND i.state = 'new'),
-                   (SELECT COUNT(*) FROM inbox i WHERE i.bus_id = b.bus_id
-                      AND i.state IN ('new','read','in_flight','deferred')),
-                   (SELECT COUNT(*) FROM outbox o WHERE o.bus_id = b.bus_id
-                      AND o.state IN ('reserved','pending')),
-                   (SELECT COUNT(*) FROM outbox o WHERE o.bus_id = b.bus_id
-                      AND o.state IN ('pending','acked_by_bus') AND o.msg_id IS NOT NULL
-                      AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.txn = o.txn AND i.step > o.step)
-                      AND NOT EXISTS (SELECT 1 FROM outbox p WHERE p.txn = o.txn AND p.step > o.step)
-                      AND NOT EXISTS (SELECT 1 FROM txn t WHERE t.txn = o.txn
-                                      AND (t.last_step > o.step OR t.abandoned != 0)))
-                 FROM (SELECT bus_id FROM inbox UNION SELECT bus_id FROM outbox
-                       UNION SELECT bus_id FROM txn) b
-                 ORDER BY b.bus_id",
-            )
-            .map_err(db)?;
+        let (ib, ia) = (self.col("inbox", "i.", "bus_id", "''")?, self.col("inbox", "i.", "archived", "0")?);
+        let (ob, oa) = (self.col("outbox", "o.", "bus_id", "''")?, self.col("outbox", "o.", "archived", "0")?);
+        let tb = self.col("txn", "t.", "bus_id", "''")?;
+        let sql = format!(
+            "SELECT b.bus_id,
+               (SELECT COUNT(*) FROM inbox i WHERE {ib} = b.bus_id AND {ia} = 0 AND i.state = 'new'),
+               (SELECT COUNT(*) FROM inbox i WHERE {ib} = b.bus_id AND {ia} = 0 AND i.state IN {OPEN_STATES}),
+               (SELECT COUNT(*) FROM outbox o WHERE {ob} = b.bus_id AND {oa} = 0
+                  AND o.state IN ('reserved','pending')),
+               (SELECT COUNT(*) FROM outbox o WHERE {ob} = b.bus_id AND {oa} = 0
+                  AND o.state IN ('pending','acked_by_bus') AND o.msg_id IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.txn = o.txn AND i.step > o.step)
+                  AND NOT EXISTS (SELECT 1 FROM outbox p WHERE p.txn = o.txn AND p.step > o.step)
+                  AND NOT EXISTS (SELECT 1 FROM txn t WHERE t.txn = o.txn
+                                  AND (t.last_step > o.step OR t.abandoned != 0))),
+               (SELECT COUNT(*) FROM inbox i WHERE {ib} = b.bus_id AND {ia} != 0 AND i.state IN {OPEN_STATES})
+             FROM (SELECT {ib} AS bus_id FROM inbox i UNION SELECT {ob} FROM outbox o
+                   UNION SELECT {tb} FROM txn t) b
+             ORDER BY b.bus_id"
+        );
+        let mut st = self.conn.prepare(&sql).map_err(db)?;
+        let n = |r: &rusqlite::Row<'_>, i| r.get::<_, i64>(i).map(|v| v as u64);
         let rows = st
             .query_map([], |r| {
                 Ok(BusCounts {
                     bus_id: r.get(0)?,
-                    unread: r.get::<_, i64>(1)? as u64,
-                    open: r.get::<_, i64>(2)? as u64,
-                    queued_out: r.get::<_, i64>(3)? as u64,
-                    awaiting: r.get::<_, i64>(4)? as u64,
+                    unread: n(r, 1)?,
+                    open: n(r, 2)?,
+                    queued_out: n(r, 3)?,
+                    awaiting: n(r, 4)?,
+                    carried: n(r, 5)?,
                 })
             })
             .map_err(db)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(db)
     }
+
+    /// The bus an inbox item travelled on and whether its rows are archived (S7 read-back; the
+    /// row structs do not carry it). `msg_id` is unique across buses (S7).
+    pub fn item_bus(&self, msg_id: &[u8; 32]) -> Result<Option<(String, bool)>, Error> {
+        let (b, a) = (self.col("inbox", "", "bus_id", "''")?, self.col("inbox", "", "archived", "0")?);
+        self.conn
+            .query_row(
+                &format!("SELECT {b}, {a} FROM inbox WHERE msg_id = ?1 LIMIT 1"),
+                params![msg_id.as_slice()],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0)),
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    /// A-139 S10 retire: copy every row of `bus_id` to a new archive journal at `dest`, check
+    /// the copy, and only then mark those rows archived here. Fails closed: if the copy or its
+    /// check fails, nothing here changes and the partial file is removed. `dest` must not exist
+    /// (it is created `0600`, in a directory with no group/other write bit). The bus this
+    /// journal stamps is refused. Open inbox items on the bus stay readable and are reported as
+    /// `carried`. Writer only.
+    pub fn archive_bus(&mut self, bus_id: &str, dest: &Path) -> Result<ArchiveReport, Error> {
+        self.writable()?;
+        if bus_id.is_empty() {
+            return Err(Error::Db("archive_bus: empty bus id".into()));
+        }
+        if bus_id == self.bus {
+            return Err(Error::Db("archive_bus: that is the bus this journal sends on".into()));
+        }
+        let name = dest.to_str().ok_or_else(|| Error::Db("archive_bus: path is not UTF-8".into()))?;
+        create_archive(dest)?;
+        let copied = self.copy_bus(bus_id, name);
+        let _ = self.conn.execute_batch("DETACH DATABASE arch");
+        let copied = match copied {
+            Ok(c) => c,
+            Err(e) => {
+                for suffix in ["", "-journal"] {
+                    let mut p = dest.as_os_str().to_owned();
+                    p.push(suffix);
+                    let _ = std::fs::remove_file(Path::new(&p));
+                }
+                return Err(e);
+            }
+        };
+        let tx = self.conn.unchecked_transaction().map_err(db)?;
+        for table in BUS_TABLES {
+            tx.execute(&format!("UPDATE {table} SET archived = 1 WHERE bus_id = ?1"), params![bus_id])
+                .map_err(db)?;
+        }
+        let carried: i64 = tx
+            .query_row(
+                &format!("SELECT COUNT(*) FROM inbox WHERE bus_id = ?1 AND state IN {OPEN_STATES}"),
+                params![bus_id],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(ArchiveReport {
+            outbox: copied[0],
+            inbox: copied[1],
+            txn: copied[2],
+            carried: carried as u64,
+        })
+    }
+
+    /// The copy half of [`Journal::archive_bus`]: rows per table, in [`BUS_TABLES`] order.
+    fn copy_bus(&self, bus_id: &str, dest: &str) -> Result<[u64; 3], Error> {
+        {
+            let arch = Connection::open(dest).map_err(db)?;
+            arch.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;").map_err(db)?;
+            arch.execute_batch(SCHEMA).map_err(db)?;
+            migrate(&arch)?;
+            arch.execute(
+                "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)",
+                params![SCHEMA_VERSION],
+            )
+            .map_err(db)?;
+        }
+        self.conn.execute("ATTACH DATABASE ?1 AS arch", params![dest]).map_err(db)?;
+        self.conn.execute_batch("PRAGMA arch.synchronous=FULL;").map_err(db)?;
+        let tx = self.conn.unchecked_transaction().map_err(db)?;
+        let mut out = [0u64; 3];
+        for (i, table) in BUS_TABLES.iter().enumerate() {
+            // by name: an old journal's migrated columns sit in a different order
+            let mut st = tx.prepare(&format!("PRAGMA main.table_info({table})")).map_err(db)?;
+            let cols = st
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)?
+                .join(", ");
+            drop(st);
+            let n = tx
+                .execute(
+                    &format!("INSERT INTO arch.{table}({cols}) SELECT {cols} FROM main.{table} WHERE bus_id = ?1"),
+                    params![bus_id],
+                )
+                .map_err(db)? as u64;
+            let (have, want): (i64, i64) = tx
+                .query_row(
+                    &format!(
+                        "SELECT (SELECT COUNT(*) FROM arch.{table}), \
+                         (SELECT COUNT(*) FROM main.{table} WHERE bus_id = ?1)"
+                    ),
+                    params![bus_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(db)?;
+            if have as u64 != n || want as u64 != n {
+                return Err(Error::Db(format!("archive_bus: {table} copied {n}, archive has {have}")));
+            }
+            out[i] = n;
+        }
+        tx.commit().map_err(db)?;
+        Ok(out)
+    }
+}
+
+/// A-139 S10: what [`Journal::archive_bus`] copied and what it left open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveReport {
+    pub outbox: u64,
+    pub inbox: u64,
+    pub txn: u64,
+    /// Open inbox items left on the retired bus: still readable, `carried`.
+    pub carried: u64,
+}
+
+/// Create the archive file exclusively (never over an existing name or through a link), then
+/// hold it to the journal's mode rules. A refused file is removed.
+fn create_archive(dest: &Path) -> Result<(), Error> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(dest)
+        .map_err(|e| Error::Db(format!("archive_bus: {}: {e}", dest.display())))?;
+    #[cfg(unix)]
+    if let Err(e) = guard_mode(dest) {
+        let _ = std::fs::remove_file(dest);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// One bus's rows in the journal (A-139 S7 `bus list`).
@@ -1716,6 +1902,8 @@ pub struct BusCounts {
     pub queued_out: u64,
     /// Sends with nothing later in their txn: replies owed to me.
     pub awaiting: u64,
+    /// Open inbox items on archived rows: left by a retire, still readable (S10).
+    pub carried: u64,
 }
 
 #[cfg(test)]
@@ -1874,5 +2062,114 @@ mod bus_tests {
         let mut j = Journal::open_inspect(&p).unwrap();
         assert!(matches!(j.adopt_bus("v1"), Err(Error::Inspecting)));
         assert!(matches!(j.stamp_bus("v1"), Err(Error::Inspecting)));
+    }
+
+    #[test]
+    fn an_inspector_reads_an_unmigrated_journal_as_one_unadopted_bus() {
+        let p = old_journal("s1");
+        let j = Journal::open_inspect(&p).unwrap();
+        let c = j.bus_counts().unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!((c[0].bus_id.as_str(), c[0].unread, c[0].open, c[0].queued_out, c[0].carried), ("", 1, 1, 1, 0));
+        assert_eq!(j.inbox_rows_on(Some(""), &["new"], None).unwrap().len(), 1);
+        assert!(j.inbox_rows_on(Some("v1"), &[], None).unwrap().is_empty());
+        assert_eq!(j.item_bus(&[0; 32]).unwrap(), Some((String::new(), false)));
+        assert_eq!(columns(&j.conn), [false; 4], "an inspector changed the schema");
+    }
+
+    #[test]
+    fn stamping_before_adoption_is_refused() {
+        let p = path("order");
+        let mut j = Journal::open(&p).unwrap();
+        assert!(j.stamp_bus("v2").is_err());
+        assert_eq!(j.bus(), "");
+        j.adopt_bus("v1").unwrap();
+        j.stamp_bus("v2").unwrap();
+        assert_eq!(j.bus(), "v2");
+        drop(j);
+        // the adoption is remembered: a restart that adopts again may stamp at once
+        let mut j = Journal::open(&p).unwrap();
+        j.stamp_bus("v2").unwrap();
+    }
+
+    #[cfg(unix)]
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retire_copies_then_marks_and_keeps_open_items_as_carried() {
+        let p = path("live");
+        let dest = path("live-archive");
+        let mut j = Journal::open(&p).unwrap();
+        j.adopt_bus("v1").unwrap();
+        j.record_inbox(&item(1), T0).unwrap();
+        j.record_inbox(&item(2), T0).unwrap();
+        j.reserve(&[9; 16], 1, T0).unwrap();
+        j.stamp_bus("v2").unwrap();
+        j.record_inbox(&item(3), T0).unwrap();
+        let txns: i64 = j.conn.query_row("SELECT COUNT(*) FROM txn WHERE bus_id = 'v1'", [], |r| r.get(0)).unwrap();
+
+        assert!(j.archive_bus("v2", &dest).is_err(), "the bus in use must not retire");
+        assert!(j.archive_bus("", &dest).is_err());
+        assert!(!dest.exists());
+
+        let r = j.archive_bus("v1", &dest).unwrap();
+        assert_eq!(r, ArchiveReport { outbox: 1, inbox: 2, txn: txns as u64, carried: 2 });
+        assert_eq!(mode(&dest), 0o600);
+
+        // live: still readable, counted only as carried
+        let counts = j.bus_counts().unwrap();
+        let v = |b: &str| counts.iter().find(|c| c.bus_id == b).cloned().unwrap();
+        assert_eq!((v("v1").unread, v("v1").open, v("v1").queued_out, v("v1").carried), (0, 0, 0, 2));
+        assert_eq!((v("v2").unread, v("v2").carried), (1, 0));
+        assert_eq!(j.inbox_rows_on(Some("v1"), &[], None).unwrap().len(), 2);
+        assert_eq!(j.item_bus(&[1; 32]).unwrap(), Some(("v1".to_string(), true)));
+        assert_eq!(j.item_bus(&[3; 32]).unwrap(), Some(("v2".to_string(), false)));
+        assert_eq!(j.item_bus(&[7; 32]).unwrap(), None);
+
+        // the archive holds exactly that bus, as it was before the mark
+        let a = Journal::open_inspect(&dest).unwrap();
+        let ac = a.bus_counts().unwrap();
+        assert_eq!(ac.len(), 1);
+        assert_eq!((ac[0].bus_id.as_str(), ac[0].unread, ac[0].queued_out, ac[0].carried), ("v1", 2, 1, 0));
+        drop(a);
+
+        // never over an existing archive; nothing changes
+        let before = std::fs::read(&dest).unwrap();
+        assert!(j.archive_bus("v1", &dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_leaves_the_live_journal_unmarked_and_no_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = path("failclosed");
+        let mut j = Journal::open(&p).unwrap();
+        j.adopt_bus("v1").unwrap();
+        j.record_inbox(&item(1), T0).unwrap();
+        j.stamp_bus("v2").unwrap();
+        let loose = p.parent().unwrap().join("loose");
+        std::fs::create_dir_all(&loose).unwrap();
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let dest = loose.join("v1.sqlite");
+        let _ = std::fs::remove_file(&dest);
+        assert!(j.archive_bus("v1", &dest).is_err());
+        assert!(!dest.exists(), "a refused archive must be removed");
+        assert_eq!(j.item_bus(&[1; 32]).unwrap(), Some(("v1".to_string(), false)));
+        assert_eq!(j.bus_counts().unwrap()[0].unread, 1);
+    }
+
+    #[test]
+    fn an_inspector_cannot_archive() {
+        let p = path("inspect-archive");
+        drop(Journal::open(&p).unwrap());
+        let mut j = Journal::open_inspect(&p).unwrap();
+        let dest = path("inspect-archive-dest");
+        assert!(matches!(j.archive_bus("v1", &dest), Err(Error::Inspecting)));
+        assert!(!dest.exists());
     }
 }
