@@ -254,6 +254,85 @@ fn guard_mode_as(path: &Path, read_only: bool) -> Result<(), Error> {
     Ok(())
 }
 
+/// The journal's `-wal` and `-shm` paths, in that order.
+#[cfg(unix)]
+fn side_files(path: &Path) -> [std::path::PathBuf; 2] {
+    ["-wal", "-shm"].map(|suffix| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        std::path::PathBuf::from(name)
+    })
+}
+
+/// A cold inspect (no `-wal` or no `-shm` beside the journal) makes SQLite create the missing
+/// one. Made by another uid it would lock the next writer out of its own journal, so a cold
+/// inspect runs as the journal's owner or is refused. SQLite gives what it creates the
+/// database's mode (0600, checked by [`guard_mode_as`]) whatever the umask. A warm inspect
+/// (both there) creates nothing and needs only read access. `euid` is a parameter so the unit
+/// rows can pass another uid; the only caller outside them passes the process's own.
+#[cfg(unix)]
+fn guard_cold_inspect(path: &Path, euid: u32) -> Result<(), Error> {
+    use std::os::unix::fs::MetadataExt;
+    if side_files(path).iter().all(|p| std::fs::symlink_metadata(p).is_ok()) {
+        return Ok(());
+    }
+    let owner = std::fs::symlink_metadata(path)
+        .map_err(|e| Error::Db(format!("{}: {e}", path.display())))?
+        .uid();
+    if owner != euid {
+        return Err(Error::Db(format!(
+            "{}: no writer has it open, so inspecting it would create its index as uid {euid}; run as its owner, uid {owner}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Every `-wal` and `-shm` beside the journal has the journal's owner.
+#[cfg(unix)]
+fn guard_same_owner(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::MetadataExt;
+    let io = |p: &Path, e: std::io::Error| Error::Db(format!("{}: {e}", p.display()));
+    let owner = std::fs::symlink_metadata(path).map_err(|e| io(path, e))?.uid();
+    for p in &side_files(path) {
+        let p = p.as_path();
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if m.uid() != owner => {
+                return Err(Error::Db(format!(
+                    "{}: owned by uid {}, not the journal's {owner}",
+                    p.display(),
+                    m.uid()
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(p, e)),
+        }
+    }
+    Ok(())
+}
+
+/// After a refused inspect (the journal's owner and mode are re-checked once SQLite has
+/// opened, see `open_as`): remove each side file that was not there before the inspect
+/// (`existed`) and does not have the journal's owner and 0600, so a refusal does not leave
+/// behind the file that would lock the writer out. A file that was there before is never
+/// removed. The re-check is load-bearing, not only a second layer: [`guard_cold_inspect`]
+/// checks and then SQLite opens, so a writer that closes in between (and unlinks its `-shm`)
+/// turns a warm inspect cold.
+#[cfg(unix)]
+fn remove_inspect_leftovers(path: &Path, existed: [bool; 2]) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let owner = std::fs::symlink_metadata(path).map(|m| m.uid()).ok();
+    for (p, was) in side_files(path).iter().zip(existed) {
+        let bad = std::fs::symlink_metadata(p)
+            .map(|m| Some(m.uid()) != owner || m.permissions().mode() & 0o077 != 0)
+            .unwrap_or(false);
+        if !was && bad {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxnRow {
     pub txn: [u8; 16],
@@ -643,6 +722,9 @@ impl Journal {
     /// index, as every WAL reader does. A WAL journal with no `-shm` beside it (no writer has it
     /// open) is still read when the directory is writable, because SQLite creates the index; in
     /// a read-only directory that open fails with SQLite's "unable to open database file".
+    /// That cold open runs only as the journal's owner (anyone else is refused before SQLite
+    /// creates anything), and the files it leaves must have the journal's owner and 0600, so the
+    /// next writer opens them as its own (a139 T3-d2b1).
     pub fn open_inspect(path: &Path) -> Result<Journal, Error> {
         Self::open_as(path, Writer::Inspect)
     }
@@ -661,7 +743,12 @@ impl Journal {
         #[cfg(unix)]
         if !memory {
             guard_mode_as(path, read_only)?;
+            if read_only {
+                guard_cold_inspect(path, rustix::process::geteuid().as_raw())?;
+            }
         }
+        #[cfg(unix)]
+        let existed = side_files(path).map(|p| std::fs::symlink_metadata(p).is_ok());
         let writer = match how {
             Writer::Inspect | Writer::Create => None,
             Writer::Claim if memory => None,
@@ -719,6 +806,15 @@ impl Journal {
             // lock (refuse when `inspect`): otherwise a newer `decode` would migrate the schema
             // under an older running sidecar.
             Some(_) => {}
+        }
+        // Load-bearing for the check-then-open race in guard_cold_inspect (see
+        // guard_inspect_leftovers): refuse, and remove what this inspect created, rather than
+        // leave the writer locked out.
+        #[cfg(unix)]
+        if read_only && let Err(e) = guard_mode_as(path, true).and_then(|()| guard_same_owner(path)) {
+            drop(conn);
+            remove_inspect_leftovers(path, existed);
+            return Err(e);
         }
         Ok(Journal {
             conn,
@@ -2303,6 +2399,90 @@ mod bus_tests {
         let mut f = Journal::in_memory().unwrap();
         assert_eq!(f.adopt_on_start("v2", false).unwrap(), 0);
         assert_eq!(f.bus(), "v2");
+    }
+
+    /// red-keep d2b0 NIT 2: `init`'s creating open takes no lock, so its handle must not sign.
+    /// `create` drops it at once; this pins that the handle could not write if it were kept.
+    /// a139 T3-d2b1 (red-keep SHOULD): a cold inspect as another uid would create the index the
+    /// writer then cannot open, so it is refused and creates nothing; beside a live writer (an
+    /// index already there) another uid may read.
+    #[cfg(unix)]
+    #[test]
+    fn a_cold_inspect_as_another_uid_is_refused_and_creates_nothing() {
+        use std::os::unix::fs::MetadataExt;
+        let p = path("cold-uid");
+        drop(Journal::open(&p).unwrap());
+        let other = std::fs::metadata(&p).unwrap().uid() + 1;
+        let shm = p.with_file_name("cold-uid.sqlite-shm");
+        assert!(!shm.exists());
+        assert!(matches!(guard_cold_inspect(&p, other), Err(Error::Db(_))));
+        assert!(!shm.exists());
+        let _w = Journal::open(&p).unwrap();
+        assert!(shm.exists());
+        assert!(guard_cold_inspect(&p, other).is_ok(), "a warm inspect creates nothing");
+    }
+
+    /// a139 T3-d2b1 (red-keep review 3): an index with no `-wal` is cold too, as SQLite would
+    /// create the `-wal`, so another uid is refused there as well.
+    #[cfg(unix)]
+    #[test]
+    fn an_index_without_a_wal_is_cold() {
+        use std::os::unix::fs::MetadataExt;
+        let p = path("cold-nowal");
+        drop(Journal::open(&p).unwrap());
+        drop(Journal::open_inspect(&p).unwrap());
+        let [wal, shm] = side_files(&p);
+        assert!(shm.exists(), "the owner's cold inspect left its index");
+        let _ = std::fs::remove_file(&wal);
+        let other = std::fs::metadata(&p).unwrap().uid() + 1;
+        assert!(matches!(guard_cold_inspect(&p, other), Err(Error::Db(_))));
+        assert!(!wal.exists());
+    }
+
+    /// a139 T3-d2b1 (red-keep review 1): a refused inspect removes the loose side file it
+    /// created, and never one that was there before.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_inspect_removes_only_the_bad_files_it_created() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = path("leftovers");
+        drop(Journal::open(&p).unwrap());
+        let [wal, shm] = side_files(&p);
+        for f in [&wal, &shm] {
+            std::fs::write(f, b"").unwrap();
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        // the -wal was there before, the -shm is the inspect's
+        remove_inspect_leftovers(&p, [true, false]);
+        assert!(wal.exists(), "a file that was there before is never removed");
+        assert!(!shm.exists(), "the loose index the inspect created is removed");
+        std::fs::write(&shm, b"").unwrap();
+        std::fs::set_permissions(&shm, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let _ = std::fs::remove_file(&wal);
+        remove_inspect_leftovers(&p, [false, false]);
+        assert!(shm.exists(), "a created file with the owner and 0600 is kept");
+    }
+
+    #[test]
+    fn a_creating_open_cannot_reserve() {
+        let p = path("create-reserve");
+        let mut j = Journal::open_as(&p, Writer::Create).unwrap();
+        assert!(matches!(j.reserve(&[9; 16], 1, T0), Err(Error::Inspecting)));
+        assert!(j.writer_lock().is_none(), "a creating open took the writer lock");
+    }
+
+    /// red-keep d2b0 NIT 3: the inspector refuses a loose journal mode and leaves it loose. A
+    /// read-write open narrows it; the read-only one must not.
+    #[cfg(unix)]
+    #[test]
+    fn the_inspector_refuses_a_loose_mode_and_does_not_narrow_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = path("inspect-loose");
+        drop(Journal::open(&p).unwrap());
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(Journal::open_inspect(&p), Err(Error::Permissions(_))));
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644, "the inspector changed the mode");
     }
 
     #[test]

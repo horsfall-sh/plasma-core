@@ -25,7 +25,11 @@ ureq = { version = "3", default-features = false }
 # by a dependent's normal build; the crate's own tests turn it on below.
 testkit = []
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true # geteuid: a cold journal inspect runs as the owner only (a139 T3-d2b1); already in the tree
+
 [dev-dependencies]
+rustix = { workspace = true, features = ["fs"] } # umask in the cold-inspect mode row (a139 T3-d2b1); a feature, not a crate
 plasma-core-client = { path = ".", features = ["testkit"] }
 serde_json.workspace = true
 plasma-core-core = { path = "../../core/plasma-core-core", features = ["testkit"] } # an in-process bus for the view and signer tests

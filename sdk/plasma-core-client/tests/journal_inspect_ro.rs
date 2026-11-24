@@ -19,6 +19,8 @@ use plasma_core_client::journal::{Error, Journal};
 
 /// The child's journal path; the child prints what it read and exits.
 const CHILD: &str = "PLASMA_CORE_T3D2B0_INSPECT_CHILD";
+/// The cold-inspect child's journal path; the child sets umask 000 first.
+const LOOSE_CHILD: &str = "PLASMA_CORE_T3D2B1_LOOSE_UMASK_CHILD";
 
 fn dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("t3d2b0-{tag}-{}", std::process::id()));
@@ -202,5 +204,74 @@ fn create_makes_a_journal_with_no_lock_that_the_inspector_then_reads() {
     let j = Journal::open_inspect(&p).unwrap();
     assert_eq!(j.meta("schema_version").unwrap(), Some(b"1".to_vec()));
     drop(j);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Not a check of its own: a cold inspect under umask 000, in a child because umask is per process.
+#[test]
+fn loose_umask_child() {
+    let Some(p) = std::env::var_os(LOOSE_CHILD) else { return };
+    rustix::process::umask(rustix::fs::Mode::empty());
+    let j = Journal::open_inspect(Path::new(&p)).unwrap();
+    println!(
+        "child-read={}",
+        String::from_utf8(j.meta("probe").unwrap().unwrap()).unwrap()
+    );
+}
+
+/// a139 T3-d2b1 (red-keep SHOULD): a cold inspect creates the `-shm` index and an empty `-wal`.
+/// Even under umask 000 they get the journal's owner and 0600, so the next writer is not locked
+/// out of its own journal.
+#[test]
+fn a_cold_inspect_under_a_loose_umask_creates_only_owner_files_at_0600() {
+    use std::os::unix::fs::MetadataExt;
+    let d = dir("cold-umask");
+    let p = d.join("journal.sqlite");
+    {
+        let mut w = Journal::open(&p).unwrap();
+        w.set_meta("probe", b"cold").unwrap();
+    }
+    assert!(!d.join("journal.sqlite-shm").exists());
+    let o = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "loose_umask_child", "--nocapture", "--test-threads=1"])
+        .env(LOOSE_CHILD, &p)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        o.status.success() && out.contains("child-read=cold"),
+        "child: {out}\n{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let owner = fs::metadata(&p).unwrap().uid();
+    for e in fs::read_dir(&d).unwrap() {
+        let m = fs::metadata(e.as_ref().unwrap().path()).unwrap();
+        let name = e.unwrap().file_name();
+        assert_eq!(m.uid(), owner, "{name:?}");
+        assert_eq!(
+            m.permissions().mode() & 0o077,
+            0,
+            "{name:?} is {:o}",
+            m.permissions().mode()
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// a139 T3-d2b1 (red-keep SHOULD): after a cold inspect, a fresh writer opens the journal with
+/// the files the inspector left, writes, reserves a step to sign, and a later inspect reads it.
+#[test]
+fn after_a_cold_inspect_a_writer_opens_and_writes_normally() {
+    let d = dir("cold-then-write");
+    let p = d.join("journal.sqlite");
+    drop(Journal::open(&p).unwrap());
+    let j = Journal::open_inspect(&p).unwrap();
+    assert!(d.join("journal.sqlite-shm").exists(), "this case is the cold one");
+    drop(j);
+    let mut w = Journal::open(&p).unwrap();
+    w.set_meta("probe", b"written").unwrap();
+    w.reserve(&[7; 16], 1, 1_800_000_000).unwrap();
+    assert_eq!(inspect_in_child(&p), "written");
+    drop(w);
     let _ = fs::remove_dir_all(&d);
 }
