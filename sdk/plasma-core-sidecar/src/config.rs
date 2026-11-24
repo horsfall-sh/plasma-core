@@ -257,6 +257,28 @@ fn parse_string(s: &str, line: usize) -> Result<String, ConfigError> {
     Ok(out)
 }
 
+/// A string as [`parse_string`] reads it back: only `\\ \" \n \t` are escaped, everything else
+/// (non-ASCII, combining marks, other control characters) is written as it is. Rust's `{:?}`
+/// would write `\u{..}` or `\r`, which the subset refuses, so a value that reads fine today
+/// would fail the read-back check and refuse start.
+struct Q<'a>(&'a str);
+
+impl std::fmt::Debug for Q<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"")?;
+        for c in self.0.chars() {
+            match c {
+                '\\' => f.write_str("\\\\")?,
+                '"' => f.write_str("\\\"")?,
+                '\n' => f.write_str("\\n")?,
+                '\t' => f.write_str("\\t")?,
+                c => write!(f, "{c}")?,
+            }
+        }
+        f.write_str("\"")
+    }
+}
+
 /// `["a", "b"]` on one line; an empty list is allowed, a trailing comma is not.
 fn parse_list(s: &str, line: usize) -> Result<Vec<String>, ConfigError> {
     let inner = s[1..s.len() - 1].trim();
@@ -562,7 +584,7 @@ impl Config {
     /// `parse(render_schema2(c)) == c`; [`write_checked`] refuses to write a file for which
     /// that fails.
     fn render_schema2(&self) -> String {
-        let quoted = |xs: &[String]| xs.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(", ");
+        let quoted = |xs: &[String]| xs.iter().map(|c| format!("{:?}", Q(c))).collect::<Vec<_>>().join(", ");
         let mut o = String::from(
             "# plasma-core-sidecar — client-api §4.3, schema 2 (A-139 S6). A strict subset of TOML: flat\n\
              # strings, string lists, booleans, integers and one level of tables. Anything else is\n\
@@ -571,12 +593,12 @@ impl Config {
         );
         o += "schema    = 2\n";
         if let Some(v) = &self.id {
-            o += &format!("id        = {v:?}\n");
+            o += &format!("id        = {:?}\n", Q(v));
         }
-        o += &format!("send_on   = {:?}\n", self.send_on.clone().unwrap_or_default());
+        o += &format!("send_on   = {:?}\n", Q(self.send_on.as_deref().unwrap_or_default()));
         o += &format!("classes   = [{}]\n", quoted(&self.classes));
         if let Some(v) = &self.audit_mode {
-            o += &format!("audit_mode = {v:?}\n");
+            o += &format!("audit_mode = {:?}\n", Q(v));
         }
         if !self.audit_canary.is_empty() {
             o += &format!("audit_canary = [{}]\n", quoted(&self.audit_canary));
@@ -588,13 +610,13 @@ impl Config {
             o += &format!("max_deliveries = {v}\n");
         }
         if let Some(v) = &self.kek {
-            o += &format!("\n[keys]\nkek = {v:?}        # env:NAME | file:PATH | none   (M7)\n");
+            o += &format!("\n[keys]\nkek = {:?}        # env:NAME | file:PATH | none   (M7)\n", Q(v));
         }
         if let Some(v) = &self.attestation {
-            o += &format!("\n[attestation]\nplugin = {v:?}     # M7\n");
+            o += &format!("\n[attestation]\nplugin = {:?}     # M7\n", Q(v));
         }
         if let Some(v) = &self.on_item {
-            o += &format!("\n[hooks]\non_item = {v:?}    # M4 step 7 (A4.5)\n");
+            o += &format!("\n[hooks]\non_item = {:?}    # M4 step 7 (A4.5)\n", Q(v));
         }
         for b in &self.buses {
             o += &format!(
@@ -606,10 +628,10 @@ impl Config {
                  witness_keys   = [{}]\n\
                  state     = {:?}\n",
                 b.label,
-                b.url,
-                b.bus_id,
+                Q(&b.url),
+                Q(&b.bus_id),
                 hex::encode(b.bootstrap),
-                b.checkpoint_key.clone().unwrap_or_default(),
+                Q(b.checkpoint_key.as_deref().unwrap_or_default()),
                 quoted(&b.witness_keys),
                 b.state.as_str(),
             );
@@ -629,7 +651,7 @@ impl Config {
             c.on_item.get_or_insert_with(String::new);
             return c.render_schema2();
         }
-        let quoted = |xs: &[String]| xs.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(", ");
+        let quoted = |xs: &[String]| xs.iter().map(|c| format!("{:?}", Q(c))).collect::<Vec<_>>().join(", ");
         let classes = quoted(&self.classes);
         let witnesses = quoted(&self.witness_keys);
         format!(
@@ -655,16 +677,16 @@ impl Config {
              \n\
              [hooks]\n\
              on_item = {:?}    # M4 step 7 (A4.5)\n",
-            self.id.clone().unwrap_or_default(),
-            self.bus.clone().unwrap_or_default(),
-            self.bus_id.clone().unwrap_or_default(),
+            Q(self.id.as_deref().unwrap_or_default()),
+            Q(self.bus.as_deref().unwrap_or_default()),
+            Q(self.bus_id.as_deref().unwrap_or_default()),
             self.bootstrap.map(hex::encode).unwrap_or_default(),
-            self.checkpoint_key.clone().unwrap_or_default(),
+            Q(self.checkpoint_key.as_deref().unwrap_or_default()),
             witnesses,
             classes,
-            self.kek.clone().unwrap_or_else(|| "none".into()),
-            self.attestation.clone().unwrap_or_else(|| "none".into()),
-            self.on_item.clone().unwrap_or_default(),
+            Q(self.kek.as_deref().unwrap_or("none")),
+            Q(self.attestation.as_deref().unwrap_or("none")),
+            Q(self.on_item.as_deref().unwrap_or_default()),
         )
     }
 }
@@ -688,19 +710,47 @@ pub enum Migration {
     Skipped,
 }
 
+/// How long [`lock`] waits for another edit before it gives up. An edit holds the lock for one
+/// read-check-write, well under a second; a holder still there after this is wedged, and a start
+/// that waits on it forever would be an outage, so it fails instead.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The edit lock, a sibling of the config. Held only for the length of one edit: the running
 /// sidecar and a `bus retire` from the shell are the two writers, and each read-modify-write
 /// must see the other's result. The kernel drops it however the holder exits.
 fn lock(path: &Path) -> Result<std::fs::File, ConfigError> {
     let lp = path.with_extension("lock");
+    let bad = |why: String| ConfigError::at(0, format!("{}: {why}", lp.display()));
     if let Ok(m) = std::fs::symlink_metadata(&lp)
         && !m.file_type().is_file()
     {
-        return Err(ConfigError::at(0, format!("{} is not a regular file", lp.display())));
+        return Err(bad("not a regular file".into()));
     }
-    let f = open_0600(&lp, false).map_err(|e| ConfigError::at(0, format!("{}: {e}", lp.display())))?;
-    f.lock().map_err(|e| ConfigError::at(0, format!("{}: lock: {e}", lp.display())))?;
-    Ok(f)
+    let f = open_0600(&lp, false).map_err(|e| bad(e.to_string()))?;
+    // No O_NOFOLLOW without libc: check instead that what was opened is what is at the path now,
+    // a regular file and not a symlink, so a lock file swapped for a link is refused.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let here = std::fs::symlink_metadata(&lp).map_err(|e| bad(e.to_string()))?;
+        let open = f.metadata().map_err(|e| bad(e.to_string()))?;
+        if !here.file_type().is_file() || (here.dev(), here.ino()) != (open.dev(), open.ino()) {
+            return Err(bad("changed while it was opened; refusing to lock through a link".into()));
+        }
+    }
+    let start = std::time::Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(bad(format!("held by another edit for over {}s; refusing to wait", LOCK_WAIT.as_secs())));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(bad(format!("lock: {e}"))),
+        }
+    }
 }
 
 fn open_0600(p: &Path, create_new: bool) -> std::io::Result<std::fs::File> {
@@ -811,6 +861,11 @@ fn edit(
     reason: &str,
     f: impl FnOnce(&mut Config) -> Result<(), ConfigError>,
 ) -> Result<Option<PathBuf>, ConfigError> {
+    // An edit needs a config; checking first keeps it from leaving a config.lock in a home
+    // that has none.
+    if !path.exists() {
+        return Err(ConfigError::at(0, "no config.toml to edit"));
+    }
     let _l = lock(path)?;
     let (m, cfg) = migrate_locked(path)?;
     let mut cfg = match (m, cfg) {
@@ -1127,6 +1182,45 @@ mod tests {
         assert!(add_bus(&p, &b).unwrap_err().to_string().contains("bare key"));
         std::fs::write(d.join("inc.toml"), "bus_id = \"x\"\n").unwrap();
         assert!(set_state(&d.join("inc.toml"), "x", BusState::Dual).unwrap_err().to_string().contains("run init"));
+    }
+
+    #[test]
+    fn values_round_trip_through_the_subset_escaper() {
+        // \r, a control character, a combining mark and non-ASCII: Debug would write \r or
+        // \u{..}, which the parser refuses.
+        let odd = "a\rb\u{1}c e\u{301} \u{e9}\\\"\t\n#x";
+        let mut c = Config::parse(&format!("schema = 2\nsend_on = \"v1\"\n{}", table("v1", "i", "dual"))).unwrap();
+        c.on_item = Some(odd.into());
+        c.buses[0].url = odd.into();
+        let back = Config::parse(&c.render_schema2()).unwrap();
+        assert_eq!((back.on_item.as_deref(), back.buses[0].url.as_str()), (Some(odd), odd));
+    }
+
+    #[test]
+    fn an_edit_waits_a_bounded_time_for_the_lock_and_never_makes_one_without_a_config() {
+        let d = home("lockwait");
+        let p = d.join(CONFIG_FILE);
+        assert!(set_state(&p, "x", BusState::Dual).is_err());
+        assert!(!d.join("config.lock").exists());
+        std::fs::write(&p, schema1()).unwrap();
+        let held = lock(&p).unwrap();
+        let t = std::time::Instant::now();
+        let e = set_state(&p, "plasma-core-v1", BusState::Dual).unwrap_err().to_string();
+        assert!(e.contains("refusing to wait"), "{e}");
+        assert!(t.elapsed() >= LOCK_WAIT);
+        drop(held);
+        assert!(set_state(&p, "plasma-core-v1", BusState::Dual).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_that_is_a_link_is_refused() {
+        let d = home("locklink");
+        let p = d.join(CONFIG_FILE);
+        std::fs::write(&p, schema1()).unwrap();
+        std::fs::write(d.join("target"), "").unwrap();
+        std::os::unix::fs::symlink(d.join("target"), d.join("config.lock")).unwrap();
+        assert!(migrate_in_place(&p).unwrap_err().to_string().contains("not a regular file"));
     }
 
     #[test]
