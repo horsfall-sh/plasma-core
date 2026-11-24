@@ -8,6 +8,8 @@ keeps thinking blocks valid and the prompt cache warm). The loop only sees `Turn
   OpenAIChatProvider any OpenAI-compatible /v1/chat/completions endpoint with tool
                      calls (Ollama, vLLM, LM Studio); plain HTTP, no extra package;
                      priced at $0 unless prices are given
+  OllamaChatProvider Ollama's native /api/chat (think off, num_ctx honoured, short
+                     keep_alive, backoff on a busy slot, load time logged); $0
 """
 import json
 import sys
@@ -197,3 +199,101 @@ class OpenAIChatProvider(Provider):
         stop = "tool" if calls else {"length": "max_tokens", "content_filter": "refusal"}.get(fr, "end")
         cost = (usage["input"] * self.price_in + usage["output"] * self.price_out) / 1e6
         return Turn(m.get("content") or "", calls, stop, usage, cost, lat)
+
+
+class OllamaChatProvider(Provider):
+    """Ollama's native /api/chat with tool calls, for a local model sharing one GPU slot.
+
+    The native API is used because Ollama's /v1 path ignores `think` and `num_ctx`: a
+    thinking model (qwen3) would otherwise reason into its replies, and the context would
+    silently fall back to the server default.
+
+    One-slot etiquette (the server may hold a single loaded model that others need):
+      keep_alive   short (default 2m), so the model unloads soon after the last call and
+                   the slot is never held idle;
+      back off     a busy server (HTTP 503/429), a refused connection or a timeout is
+                   retried after `backoff` seconds each (default 10, 30, 90, 180); then
+                   the call fails as unbilled;
+      load time    every call logs `load_s` (Ollama's load_duration), so the cost of each
+                   model switch is measured, not guessed.
+    """
+
+    RETRY_STATUS = (429, 500, 502, 503)
+
+    def __init__(self, base_url, model, think=False, keep_alive="2m", num_ctx=8192, timeout=900,
+                 backoff=(10, 30, 90, 180), opener=None, sleep=time.sleep, logger=None):
+        self.base_url, self.model = base_url.rstrip("/"), model
+        self.think, self.keep_alive, self.num_ctx, self.timeout = think, keep_alive, num_ctx, timeout
+        self.backoff, self.sleep = tuple(backoff), sleep
+        self.opener = opener or urllib.request.urlopen
+        self.logger = logger or (lambda event, **kw: print(json.dumps({"event": event, **kw}),
+                                                           file=sys.stderr, flush=True))
+
+    def new_conversation(self, system, tools):
+        return {"messages": [{"role": "system", "content": system}], "names": {},
+                "tools": [{"type": "function", "function": {
+                    "name": t["name"], "description": t["description"],
+                    "parameters": t["input_schema"]}} for t in tools]}
+
+    def add_user(self, conv, text):
+        conv["messages"].append({"role": "user", "content": text})
+
+    def add_tool_results(self, conv, results):
+        for i, t, e in results:
+            conv["messages"].append({"role": "tool", "tool_name": conv["names"].get(i, "?"),
+                                     "content": ("ERROR: " + t) if e else t})
+
+    def worst_case_usd(self, conv, max_tokens):
+        return 0.0
+
+    def _post(self, body):
+        req = urllib.request.Request(self.base_url + "/api/chat", data=body,
+                                     headers={"Content-Type": "application/json"})
+        waits = list(self.backoff)
+        while True:
+            try:
+                with self.opener(req, timeout=self.timeout) as resp:
+                    return json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                if e.code not in self.RETRY_STATUS or not waits:
+                    raise APIStatusFailure(f"ollama status {e.code}") from None
+                why = f"status {e.code}"
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                if not waits:
+                    raise APIStatusFailure(f"ollama unreachable: {type(e).__name__}") from None
+                why = type(e).__name__
+            w = waits.pop(0)
+            self.logger("ollama_backoff", why=why, wait_s=w, left=len(waits))
+            self.sleep(w)
+
+    def call(self, conv, max_tokens):
+        body = json.dumps({"model": self.model, "messages": conv["messages"], "tools": conv["tools"],
+                           "stream": False, "think": self.think, "keep_alive": self.keep_alive,
+                           "options": {"num_ctx": self.num_ctx, "num_predict": max_tokens}}).encode()
+        t0 = time.monotonic()
+        r = self._post(body)
+        lat = time.monotonic() - t0
+        m = r.get("message") or {}
+        calls = []
+        for tc in m.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            args = fn.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {"_unparsed": args}
+            cid = tc.get("id") or f"call_{len(conv['names'])}"
+            conv["names"][cid] = fn.get("name", "?")
+            calls.append(ToolCall(cid, fn.get("name", "?"), args if isinstance(args, dict) else {"_unparsed": args}))
+        keep = {"role": "assistant", "content": m.get("content") or ""}
+        if m.get("tool_calls"):
+            keep["tool_calls"] = m["tool_calls"]
+        conv["messages"].append(keep)
+        usage = {"input": r.get("prompt_eval_count", 0) or 0, "output": r.get("eval_count", 0) or 0,
+                 "cache_read": 0, "cache_write": 0}
+        load_s = round((r.get("load_duration") or 0) / 1e9, 3)
+        self.logger("ollama_call", model=self.model, load_s=load_s, latency_s=round(lat, 3),
+                    input=usage["input"], output=usage["output"], done_reason=r.get("done_reason"))
+        stop = "tool" if calls else {"length": "max_tokens"}.get(r.get("done_reason"), "end")
+        return Turn(m.get("content") or "", calls, stop, usage, 0.0, lat, {"load_s": load_s})

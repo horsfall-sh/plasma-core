@@ -7,7 +7,10 @@ import threading
 import types
 import unittest
 
-from plasma_agent.providers import AnthropicProvider, OpenAIChatProvider
+import urllib.error
+
+from plasma_agent.providers import (AnthropicProvider, APIStatusFailure, OllamaChatProvider,
+                                  OpenAIChatProvider)
 from plasma_agent.runner import RemoteWorkspace, make_server
 from plasma_agent.tools import TOOL_SPECS, Workspace
 
@@ -131,6 +134,60 @@ class ProvidersTest(unittest.TestCase):
         self.assertEqual((t.usage["input"], t.usage["output"], t.cost_usd), (50, 7, 0))
         p.add_tool_results(conv, [("c1", "x", False), ("c2", "bad args", True)])
         self.assertEqual(conv["messages"][-1]["content"], "ERROR: bad args")
+
+
+    def test_ollama_native_shape_tools_and_load_time(self):
+        reply = {"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "read_file", "arguments": {"path": "a", "offset": 0}}}]},
+            "done_reason": "stop", "prompt_eval_count": 40, "eval_count": 5, "load_duration": 2_500_000_000}
+        seen, logs = [], []
+
+        def opener(req, timeout):
+            seen.append((req.full_url, json.loads(req.data)))
+            return io.BytesIO(json.dumps(reply).encode())
+        p = OllamaChatProvider("http://x:11434/", "qwen3:4b", opener=opener,
+                               logger=lambda e, **kw: logs.append((e, kw)))
+        conv = p.new_conversation("sys", TOOL_SPECS)
+        p.add_user(conv, "hi")
+        t = p.call(conv, 100)
+        url, body = seen[0]
+        self.assertEqual(url, "http://x:11434/api/chat")
+        self.assertEqual((body["think"], body["keep_alive"], body["options"]["num_ctx"],
+                          body["options"]["num_predict"], body["stream"]), (False, "2m", 8192, 100, False))
+        self.assertEqual(t.stop, "tool")
+        self.assertEqual(t.tool_calls[0].input, {"path": "a", "offset": 0})
+        self.assertEqual((t.usage["input"], t.usage["output"], t.cost_usd), (40, 5, 0.0))
+        self.assertEqual(t.extra["load_s"], 2.5)
+        self.assertEqual(logs[-1][0], "ollama_call")
+        self.assertEqual(p.worst_case_usd(conv, 100), 0.0)
+        p.add_tool_results(conv, [(t.tool_calls[0].id, "x", False)])
+        self.assertEqual(conv["messages"][-1], {"role": "tool", "tool_name": "read_file", "content": "x"})
+
+    def test_ollama_backs_off_on_busy_then_gives_up_unbilled(self):
+        calls, waits, logs = [], [], []
+
+        def busy(req, timeout):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, None)
+        p = OllamaChatProvider("http://x:11434", "m", opener=busy, backoff=(1, 2), sleep=waits.append,
+                               logger=lambda e, **kw: logs.append(e))
+        conv = p.new_conversation("s", [])
+        with self.assertRaises(APIStatusFailure):
+            p.call(conv, 10)
+        self.assertEqual((len(calls), waits, logs), (3, [1, 2], ["ollama_backoff", "ollama_backoff"]))
+
+        def bad(req, timeout):
+            raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, None)
+        p.opener = bad
+        with self.assertRaises(APIStatusFailure):
+            p.call(conv, 10)                                            # not retried
+
+    def test_plain_http_key_warning(self):
+        from plasma_agent.providers import warn_plain_http_key
+        self.assertTrue(warn_plain_http_key("http://ollama.x:11434/v1", "k"))
+        self.assertFalse(warn_plain_http_key("http://127.0.0.1:11434/v1", "k"))
+        self.assertFalse(warn_plain_http_key("https://h/v1", "k"))
+        self.assertFalse(warn_plain_http_key("http://h/v1", None))
 
 
 if __name__ == "__main__":
