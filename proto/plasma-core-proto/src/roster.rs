@@ -11,9 +11,9 @@
 //! Encoding: a deterministic CBOR map (§2) with exactly these keys:
 //! `{ bus: tstr, src: tstr, at_size: uint, at_root: bstr 32, rows: [[id, sig_kid, kem_kid]] }`.
 //! `bus` is the new bus and `src` the old one; `at_size` and `at_root` name the old bus's
-//! checkpoint. Rows are sorted by id, strictly. [`roster_hash`] is SHA-256 of that encoding, so
-//! the hash commits to both bus ids and the checkpoint, and a roster made for one bus can never
-//! match another's pin.
+//! checkpoint. Rows are sorted by id, strictly. [`roster_hash`] is SHA-256 over a domain tag and
+//! that encoding, so the hash commits to both bus ids and the checkpoint, a roster made for one
+//! bus can never match another's pin, and no other structure's hash can be passed off as one.
 
 use crate::registry::{AUDIT_READER, RESERVED_SHARED, SUBJECT_ADMINS};
 use crate::{Error, id};
@@ -180,10 +180,15 @@ impl Roster {
     }
 }
 
-/// The roster's hash: SHA-256 of its deterministic encoding. This is what a new bus's first
-/// `admins` entry pins.
+/// The domain tag [`roster_hash`] puts before the encoding.
+pub const ROSTER_HASH_TAG: &[u8] = b"plasma-core a139 roster v1";
+
+/// The roster's hash: SHA-256 over [`ROSTER_HASH_TAG`] and its deterministic encoding. This is
+/// what a new bus's first `admins` entry pins.
 pub fn roster_hash(r: &Roster) -> Result<[u8; 32], Error> {
-    Ok(plasma_core_crypto::sha256(&r.encode()?))
+    let mut m = ROSTER_HASH_TAG.to_vec();
+    m.extend_from_slice(&r.encode()?);
+    Ok(plasma_core_crypto::sha256(&m))
 }
 
 #[cfg(test)]
@@ -208,7 +213,9 @@ mod tests {
         assert_eq!(r.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["alice", "bob"]);
         let bytes = r.encode().unwrap();
         assert_eq!(Roster::decode(&bytes).unwrap(), r);
-        assert_eq!(roster_hash(&r).unwrap(), plasma_core_crypto::sha256(&bytes));
+        let tagged = [ROSTER_HASH_TAG, bytes.as_slice()].concat();
+        assert_eq!(roster_hash(&r).unwrap(), plasma_core_crypto::sha256(&tagged));
+        assert_ne!(roster_hash(&r).unwrap(), plasma_core_crypto::sha256(&bytes), "the tag is in");
     }
 
     #[test]
@@ -302,7 +309,27 @@ mod tests {
                 }
             }
         });
+        // over the bound: the encoding is otherwise valid (sorted ids, unique kids)
+        let too_many = reencode(|m| {
+            for (k, v) in m.iter_mut() {
+                if *k == Value::Text("rows".into()) {
+                    *v = Value::Array(
+                        (0..=MAX_ROWS as u64)
+                            .map(|i| {
+                                let kid = |fill: u8| {
+                                    let mut k = vec![fill; 16];
+                                    k[..8].copy_from_slice(&i.to_be_bytes());
+                                    Value::Bytes(k)
+                                };
+                                Value::Array(vec![Value::Text(format!("a{i:05}")), kid(0x00), kid(0xff)])
+                            })
+                            .collect(),
+                    );
+                }
+            }
+        });
         for (name, b) in [
+            ("MAX_ROWS + 1 rows", too_many),
             ("extra key", extra),
             ("missing key", missing),
             ("unsorted rows", unsorted),

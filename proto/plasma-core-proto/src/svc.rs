@@ -568,6 +568,7 @@ mod tests {
             op: RegOp::Admins,
             subject: SUBJECT_ADMINS.into(),
             body: Body::Admins {
+                roster: None,
                 t: 2,
                 members: (0..3)
                     .map(|i| Admin {

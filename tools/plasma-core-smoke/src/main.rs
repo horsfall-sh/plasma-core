@@ -448,6 +448,7 @@ fn admins_entry(bus_id: &str, a0: &Id, a1: &Id, ts: i64) -> R<Vec<u8>> {
         op: RegOp::Admins,
         subject: registry::SUBJECT_ADMINS.into(),
         body: Body::Admins {
+            roster: None,
             t: 2,
             members: vec![
                 Admin {

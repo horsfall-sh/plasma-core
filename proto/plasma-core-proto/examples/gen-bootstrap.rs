@@ -63,6 +63,7 @@ fn main() {
         op: RegOp::Admins,
         subject: SUBJECT_ADMINS.into(),
         body: Body::Admins {
+            roster: None,
             t: 2,
             members: vec![
                 Admin {

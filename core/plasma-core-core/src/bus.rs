@@ -5487,6 +5487,7 @@ mod tests {
             // admin1's key is replaced: the new set is admin0 + admin1', t = 2
             let b1 = ident("admin1", 0xb2);
             let members = |k1: &Id| Body::Admins {
+                roster: None,
                 t: 2,
                 members: vec![
                     Admin {
@@ -8856,6 +8857,7 @@ mod tests {
                 op: RegOp::Admins,
                 subject: registry::SUBJECT_ADMINS.into(),
                 body: Body::Admins {
+                    roster: None,
                     t: 1,
                     members: vec![registry::Admin {
                         id: "admin0".into(),
@@ -9003,6 +9005,7 @@ mod tests {
                     op: RegOp::Admins,
                     subject: registry::SUBJECT_ADMINS.into(),
                     body: Body::Admins {
+                        roster: None,
                         t: 1,
                         members: vec![registry::Admin {
                             id: "admin0".into(),
@@ -9669,6 +9672,7 @@ mod tests {
             op: RegOp::Admins,
             subject: registry::SUBJECT_ADMINS.into(),
             body: Body::Admins {
+                roster: None,
                 t: 1,
                 members: [&adm.a0, &adm.a1]
                     .iter()
@@ -10356,6 +10360,7 @@ mod tests {
             let boot = registry::entry_hash(&adm.bootstrap);
             let rot = |k0: &[u8], k1: &[u8]| {
                 let body = Body::Admins {
+                    roster: None,
                     t: 2,
                     members: vec![
                         Admin {

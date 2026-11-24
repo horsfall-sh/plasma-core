@@ -1410,7 +1410,7 @@ fn fetch_admins_moves_a_held_admins_chain_forward() {
         BUS,
         &adm,
         registry::SUBJECT_ADMINS,
-        Body::Admins { t: 2, members },
+        Body::Admins { t: 2, members, roster: None },
         prev,
         T0 + 5,
     );

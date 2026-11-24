@@ -314,6 +314,10 @@ pub enum Body {
     Admins {
         t: u64,
         members: Vec<Admin>,
+        /// A-139 S8: the hash of the roster ([`crate::roster::roster_hash`]) a new bus was
+        /// moved onto with. Only a bootstrap (entry 0) may carry it; it is omitted from the
+        /// encoding when absent, so every existing `admins` entry keeps its bytes and hash.
+        roster: Option<[u8; 32]>,
     },
     Enrol {
         sig_key: Vec<u8>,
@@ -415,18 +419,27 @@ impl Body {
 
     fn to_value(&self) -> Value {
         match self {
-            Body::Admins { t: thr, members } => Value::Map(vec![
-                (t("t"), int(*thr as i128)),
-                (
-                    t("members"),
-                    Value::Array(
-                        members
-                            .iter()
-                            .map(|m| Value::Map(vec![(t("id"), t(&m.id)), (t("sig_key"), b(&m.sig_key))]))
-                            .collect(),
+            Body::Admins {
+                t: thr,
+                members,
+                roster,
+            } => Value::Map(
+                [
+                    (t("t"), int(*thr as i128)),
+                    (
+                        t("members"),
+                        Value::Array(
+                            members
+                                .iter()
+                                .map(|m| Value::Map(vec![(t("id"), t(&m.id)), (t("sig_key"), b(&m.sig_key))]))
+                                .collect(),
+                        ),
                     ),
-                ),
-            ]),
+                ]
+                .into_iter()
+                .chain(roster.map(|r| (t("roster"), b(&r))))
+                .collect(),
+            ),
             Body::Enrol {
                 sig_key,
                 kem_key,
@@ -504,7 +517,17 @@ impl Body {
         };
         Ok(match op {
             RegOp::Admins => {
-                expect_keys(&["t", "members"])?;
+                let roster = match get("roster") {
+                    None => {
+                        expect_keys(&["t", "members"])?;
+                        None
+                    }
+                    Some(Value::Bytes(r)) => {
+                        expect_keys(&["t", "members", "roster"])?;
+                        Some(<[u8; 32]>::try_from(r.as_slice()).map_err(|_| Error::header("body.roster"))?)
+                    }
+                    Some(_) => return Err(Error::header("body.roster")),
+                };
                 let thr = match get("t") {
                     Some(Value::Integer(i)) => u64::try_from(i128::from(*i)).map_err(|_| Error::header("body.t"))?,
                     _ => return Err(Error::header("body.t")),
@@ -529,7 +552,11 @@ impl Body {
                         sig_key: key.clone(),
                     });
                 }
-                Body::Admins { t: thr, members }
+                Body::Admins {
+                    t: thr,
+                    members,
+                    roster,
+                }
             }
             RegOp::Enrol => {
                 expect_keys(&["att", "kem_key", "pop", "sig_key"])?;
@@ -834,7 +861,7 @@ impl Entry {
             return Err(Error::header("entry: by"));
         }
         match &self.body {
-            Body::Admins { t, members } => {
+            Body::Admins { t, members, .. } => {
                 // Compared as u64: `as usize` truncates on wasm32, where t = 2^32 became 0 (Q2-04).
                 if members.is_empty() || *t == 0 || *t > members.len() as u64 {
                     return Err(Error::header("admins: 1 <= t <= members"));
@@ -1062,6 +1089,9 @@ pub struct AdminSet {
     pub t: u64,
     pub members: Vec<Member>,
     pub since: i64,
+    /// The roster hash the bootstrap pinned (A-139 S8); `None` on every later set and on a bus
+    /// that was not moved.
+    pub roster: Option<[u8; 32]>,
 }
 
 impl AdminSet {
@@ -1198,6 +1228,9 @@ pub fn verify_admins_chain_full(
         if n == 0 && (h != *pinned_bootstrap || e.op != RegOp::Admins) {
             return Err(Error::header("admins chain: bootstrap is not the pinned entry"));
         }
+        if n > 0 && matches!(e.body, Body::Admins { roster: Some(_), .. }) {
+            return Err(Error::header("admins chain: a roster outside the bootstrap"));
+        }
         if e.ts < last_ts {
             return Err(Error::header("admins chain: ts order"));
         }
@@ -1234,10 +1267,11 @@ pub fn verify_admins_chain_full(
             return Err(Error::BadHeader("threshold".into()));
         }
         match e.body {
-            Body::Admins { t, .. } => sets.push(AdminSet {
+            Body::Admins { t, roster, .. } => sets.push(AdminSet {
                 t,
                 members: new_members.expect("admins body"),
                 since: e.ts,
+                roster,
             }),
             Body::AuditKey(a) => audit = Some(next_audit_keys(audit.take(), a, e.ts, h)?),
             _ => unreachable!("op checked above"),
@@ -1294,11 +1328,13 @@ fn admins_index(sets: &[AdminSet], ts: i64) -> Option<usize> {
 /// current at its `ts` is still the one current at that bus time. Rule 2 is what stops a
 /// removed admin's back-dated record being judged by the set it was removed from.
 ///
-/// Rule 1 is one-sided on purpose: signing is staged (an enrol or rotate entry carries the
-/// subject's own request `ts`, which its PoP is bound to, and the admins countersign later),
-/// so an old `ts` is normal. It is harmless unless an admin set changed since, and rule 2
-/// refuses exactly that. A future `ts` is refused because it would bind the subject's chain
-/// (non-decreasing `ts`) and its key validity to a time that has not come.
+/// Rule 1 here only refuses a future `ts`: one would bind the subject's chain (non-decreasing
+/// `ts`) and its key validity to a time that has not come. It is not the whole time rule. At
+/// write time the bus also applies [`check_entry_write`], whose §9.1 window is two-sided
+/// (±[`TS_WINDOW_S`]), so an entry dated more than 60 s before the bus clock is refused too.
+/// A staged enrol or rotate (the subject's request `ts`, which its PoP is bound to, countersigned
+/// by the admins later) must therefore reach the bus within that window; reviewable enrolment
+/// is roadmap v1.4. A client replaying the log checks only this one-sided rule (see below).
 ///
 /// The bus checks both at write time, with `admins` = the sets it holds before the entry
 /// (`bus_ts` = now). A client checks rule 1 against the bus time in the entry's ledger leaf;
@@ -1769,10 +1805,15 @@ mod tests {
     }
 
     fn bootstrap(admins: &[&Signer], t: u64, ts: i64) -> Vec<u8> {
+        bootstrap_with(admins, t, ts, None)
+    }
+
+    fn bootstrap_with(admins: &[&Signer], t: u64, ts: i64, roster: Option<[u8; 32]>) -> Vec<u8> {
         let e = Entry {
             op: RegOp::Admins,
             subject: SUBJECT_ADMINS.into(),
             body: Body::Admins {
+                roster,
                 t,
                 members: admins
                     .iter()
@@ -2799,6 +2840,7 @@ mod tests {
             t: 1,
             members: Vec::new(),
             since,
+            roster: None,
         };
         let sets = [set(0), set(1_000)];
         assert!(entry_time(1_010, 1_020, &sets).is_ok());
@@ -2820,6 +2862,89 @@ mod tests {
         assert!(entry_time(990, 995, &sets).is_ok());
     }
 
+    /// A-139 S8: an `admins` body without a roster encodes exactly as before (two keys), one
+    /// with a roster round-trips, and a roster of the wrong type or length is refused.
+    #[test]
+    fn an_admins_roster_is_omitted_when_absent_and_strict_when_present() {
+        let a0 = signer(1);
+        let body = |roster| Body::Admins {
+            t: 1,
+            members: vec![Admin {
+                id: "admin0".into(),
+                sig_key: a0.cose.clone(),
+            }],
+            roster,
+        };
+        let Value::Map(plain) = body(None).to_value() else { unreachable!() };
+        let keys: Vec<_> = plain.iter().map(|(k, _)| k.clone()).collect();
+        assert_eq!(keys, [t("t"), t("members")], "no roster key when absent");
+        let entry = |roster| Entry {
+            op: RegOp::Admins,
+            subject: SUBJECT_ADMINS.into(),
+            body: body(roster),
+            prev: None,
+            ts: 1000,
+            by: vec!["admin0".into()],
+        };
+        for roster in [None, Some([9; 32])] {
+            let e = entry(roster);
+            let v = canonical::decode_strict(&e.encode().unwrap()).unwrap();
+            assert_eq!(Entry::from_value(&v).unwrap(), e, "{roster:?}");
+        }
+        let with = |r: Value| {
+            let Value::Map(mut m) = entry(None).to_value() else { unreachable!() };
+            for (k, v) in m.iter_mut() {
+                if *k == int(4)
+                    && let Value::Map(b) = v
+                {
+                    b.push((t("roster"), r.clone()));
+                }
+            }
+            Entry::from_value(&Value::Map(m))
+        };
+        assert!(with(Value::Bytes(vec![9; 32])).is_ok());
+        for bad in [Value::Bytes(vec![9; 31]), Value::Bytes(vec![9; 33]), t("roster"), Value::Null] {
+            assert!(matches!(with(bad.clone()), Err(Error::BadHeader(_))), "{bad:?} was accepted");
+        }
+    }
+
+    /// A-139 S8: the chain verifier reports the bootstrap's roster pin, and refuses a roster on
+    /// any later `admins` entry: only a bus's first entry can say what it was moved onto with.
+    #[test]
+    fn only_the_bootstrap_may_pin_a_roster() {
+        let (a0, a1) = (signer(1), signer(2));
+        let boot = bootstrap_with(&[&a0, &a1], 2, 1000, Some([9; 32]));
+        let sets = verify_admins_chain(std::slice::from_ref(&boot), &entry_hash(&boot), BUS).unwrap();
+        assert_eq!(sets[0].roster, Some([9; 32]));
+        let plain = bootstrap(&[&a0, &a1], 2, 1000);
+        let sets = verify_admins_chain(std::slice::from_ref(&plain), &entry_hash(&plain), BUS).unwrap();
+        assert_eq!(sets[0].roster, None);
+        let rot = |roster| {
+            let e = Entry {
+                op: RegOp::Admins,
+                subject: SUBJECT_ADMINS.into(),
+                body: Body::Admins {
+                    roster,
+                    t: 1,
+                    members: vec![Admin {
+                        id: "admin0".into(),
+                        sig_key: a0.cose.clone(),
+                    }],
+                },
+                prev: Some(entry_hash(&boot)),
+                ts: 2000,
+                by: vec!["admin0".into(), "admin1".into()],
+            };
+            sign_entry(&e, BUS, &[(&a0.sk, a0.kid), (&a1.sk, a1.kid)]).unwrap()
+        };
+        let ok = verify_admins_chain(&[boot.clone(), rot(None)], &entry_hash(&boot), BUS).unwrap();
+        assert_eq!((ok.len(), ok[1].roster), (2, None));
+        assert!(matches!(
+            verify_admins_chain(&[boot.clone(), rot(Some([9; 32]))], &entry_hash(&boot), BUS),
+            Err(Error::BadHeader(d)) if d.contains("roster outside the bootstrap")
+        ));
+    }
+
     /// Q2-03: the admin set is chosen by the entry's own `ts`, so the write rule must stop a
     /// superseded quorum from dating an entry into its own era, and no `ts` before the bootstrap
     /// may fall back to the first set.
@@ -2831,6 +2956,7 @@ mod tests {
             op: RegOp::Admins,
             subject: SUBJECT_ADMINS.into(),
             body: Body::Admins {
+                roster: None,
                 t: 2,
                 members: vec![
                     Admin {

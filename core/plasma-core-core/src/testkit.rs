@@ -59,6 +59,7 @@ pub fn admins(bus_id: &str, ts: i64) -> Admins {
         op: RegOp::Admins,
         subject: registry::SUBJECT_ADMINS.into(),
         body: Body::Admins {
+            roster: None,
             t: 2,
             members: vec![
                 Admin {

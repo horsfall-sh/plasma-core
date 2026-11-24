@@ -1421,6 +1421,7 @@ fn registry_vectors(dir: &Path) {
                 op: RegOp::Admins,
                 subject: SUBJECT_ADMINS.into(),
                 body: Body::Admins {
+                    roster: None,
                     t,
                     members: members
                         .iter()
