@@ -3068,13 +3068,21 @@ mod tests {
         let plain = bootstrap(&[&a0, &a1, &a2], 2, 1000);
         let plain_sets = verify_admins_chain(std::slice::from_ref(&plain), &entry_hash(&plain), BUS).unwrap();
         refused(&[carry(pin, 1100)], &plain_sets, "a carry on an unmoved bus");
-        // below the threshold, or signed by the subject
-        let one = sign_entry(&carry_entry(pin, None, 1100), BUS, &[(&a0.sk, a0.kid)]).unwrap();
-        refused(&[one], &sets, "one admin");
+        // below the threshold: a well-formed entry (by names its one signer) that reaches the
+        // §9.3 rule and fails it there, so dropping the threshold from the carry rule is caught
+        let mut one = carry_entry(pin, None, 1100);
+        one.by = vec!["admin0".into()];
+        let one = sign_entry(&one, BUS, &[(&a0.sk, a0.kid)]).unwrap();
+        let err = verify_subject_chain("heidi", &[one], &sets, BUS).unwrap_err();
+        assert!(matches!(&err, Error::BadHeader(m) if m == "threshold"), "one admin: {err:?}");
+        // signed by the subject too: a carry is first, so the subject has no key yet and its
+        // signature matches nobody. It is refused as an unknown signer before the rule, which
+        // is why the rule's `!subject_signed` cannot be reached for a carry (as for enrol).
         let mut by_subject = carry_entry(pin, None, 1100);
         by_subject.by.push("heidi".into());
         let by_subject = sign_entry(&by_subject, BUS, &[(&a0.sk, a0.kid), (&a1.sk, a1.kid), (&red.sk, red.kid)]);
-        refused(&[by_subject.unwrap()], &sets, "a subject-signed carry");
+        let err = verify_subject_chain("heidi", &[by_subject.unwrap()], &sets, BUS).unwrap_err();
+        assert!(matches!(err, Error::BadSignature), "a subject-signed carry: {err:?}");
         // not first: after an enrol, and after a carry
         let e1 = enrol("heidi", &red, &kem_pk, &[&a0, &a1], 1050);
         let late = sign_entry(&carry_entry(pin, Some(entry_hash(&e1)), 1100), BUS, &two).unwrap();

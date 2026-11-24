@@ -5645,6 +5645,12 @@ mod tests {
                 };
                 let r = bus.handle(op, &request(&a, args, n, T0), T0, "t").await;
                 assert_eq!(r.code().as_deref(), Some("bad_header"), "{op}: {r:?}");
+                if op == "admin" {
+                    // the direct route reaches the carry gate itself; the enrol route is
+                    // refused earlier, by its own is_enrol check
+                    let d = r.detail();
+                    assert_eq!(d.as_deref(), Some("carry enters only through the bootstrap file"), "{r:?}");
+                }
             }
             let r = bus
                 .handle("inbox_summary", &request(&c, Args::InboxSummary, 3, T0 + 1), T0 + 1, "t")
