@@ -144,17 +144,29 @@ pub fn init(a: &Argv) -> Result<(), Fail> {
 
     let jp = settings::journal_path(&home);
     let journal_new = !jp.exists();
-    // Opening it creates the file and runs the schema; dropping it is the whole point here. An
-    // inspect open, so a re-run of `init` beside a running sidecar is not refused for its lock.
-    drop(Journal::open_inspect(&jp).map_err(|e| Fail::Refused(format!("journal: {e:?}")))?);
     // It holds the outbox and every sequence number this identity has used: as narrow as the
     // config beside it, on every run, and the SQLite side files with it.
-    narrow_0600(&jp)?;
-    for side in ["-wal", "-shm", "-journal"] {
-        let mut s = jp.clone().into_os_string();
-        s.push(side);
-        narrow_0600(Path::new(&s))?;
+    let narrow_journal = || -> Result<(), Fail> {
+        narrow_0600(&jp)?;
+        for side in ["-wal", "-shm", "-journal"] {
+            let mut s = jp.clone().into_os_string();
+            s.push(side);
+            narrow_0600(Path::new(&s))?;
+        }
+        Ok(())
+    };
+    // A new journal is created with its schema and no writer lock. An existing one is narrowed
+    // first (the read-only inspector refuses a loose mode rather than change it) and then only
+    // checked, by an inspect open, so a re-run of `init` beside a running sidecar is neither
+    // refused for its lock nor touches the live writer's WAL.
+    if journal_new {
+        Journal::create(&jp)
+    } else {
+        narrow_journal()?;
+        Journal::open_inspect(&jp).map(drop)
     }
+    .map_err(|e| Fail::Refused(format!("journal: {e:?}")))?;
+    narrow_journal()?;
 
     let id = settings::pick(flags.id.clone(), cfg.id.clone(), "PLASMA_CORE_ID");
     let bus_url = settings::pick(flags.bus.clone(), cfg.bus.clone(), "PLASMA_CORE_BUS_URL");

@@ -390,6 +390,55 @@ fn a_fresh_home_enrols_and_hands_a_body_back_fenced() {
         second.out, second.err
     );
     assert!(second.err.contains("Locked("), "{}", second.err);
+
+    // 9b. (a139 T3-d2b0) decode and verify beside the live sidecar, as an operator runs them.
+    // The pickup's inbox row is only in the writer's WAL so far: a copy of the database file
+    // alone does not have it. The inspectors read it anyway, and their close leaves the live
+    // writer's -wal and -shm where they were.
+    let jp = home.join("journal.sqlite");
+    let side = |suffix: &str| {
+        let mut s = jp.clone().into_os_string();
+        s.push(suffix);
+        PathBuf::from(s)
+    };
+    let main_only = dir.join("main-only.sqlite");
+    // Copied before this process opens the journal: closing a plain fd of it drops this
+    // process's POSIX locks, and those must not be an inspector's.
+    std::fs::copy(&jp, &main_only).unwrap();
+    let checkpointed = Journal::open_inspect(&main_only)
+        .unwrap()
+        .inbox_rows(&["new", "read", "in_flight", "deferred"], None)
+        .unwrap()
+        .iter()
+        .any(|r| r.msg_id == receipt.msg_id);
+    assert!(
+        !checkpointed,
+        "the inbox row was already checkpointed; this step proves nothing"
+    );
+    let live_envelope = {
+        let i = Journal::open_inspect(&jp).unwrap();
+        let rows = i.inbox_rows(&["new", "read", "in_flight", "deferred"], None).unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r.msg_id == receipt.msg_id)
+            .expect("read from the WAL");
+        let header = parse_envelope(&row.envelope).unwrap().header;
+        let sealed = block_on(bus.lock().unwrap().payloads.get(&header.bh)).unwrap().unwrap();
+        Message {
+            envelope: row.envelope.clone(),
+            body: Some(sealed),
+        }
+        .encode()
+        .unwrap()
+    };
+    let live_path = dir.join("live-envelope.cbor");
+    std::fs::write(&live_path, &live_envelope).unwrap();
+    let live_s = live_path.to_str().unwrap();
+    assert!(ok(&["verify", live_s, "--home", home_s]).starts_with("verify: ok"));
+    assert!(ok(&["decode", live_s, "--body", "--home", home_s]).contains("ship the thing at 0900"));
+    for f in [side("-wal"), side("-shm")] {
+        assert!(f.exists(), "an inspector removed the live writer's {}", f.display());
+    }
     drop(child.stdin.take());
     // Bounded, never a bare `wait`: a sidecar that does not exit on EOF is a real bug (it was
     // one -- the 6c ticker held a `Sender`, so the signer loop never saw its callers leave), and

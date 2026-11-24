@@ -28,7 +28,9 @@
 //! (an OOM kill included), so there is never a stale lock to clear. Tools that only look, such
 //! as `decode` and `verify`, use [`Journal::open_inspect`]: no lock, so they work beside a live
 //! sidecar, and every write refuses on it with [`Error::Inspecting`], so nothing opened that
-//! way can sign or move inbox state.
+//! way can sign or move inbox state. SQLite opens it read-only, so it creates nothing, changes
+//! no mode or schema, and its close cannot checkpoint or remove the writer's `-wal`/`-shm`
+//! (a139 T3-d2b0). Only `init` creates a journal without a lock ([`Journal::create`]).
 //!
 //! The lock is advisory, and it holds only among `Journal`s. Two limits: a process that opens
 //! the SQLite file directly (the `sqlite3` shell, say) is not stopped; and `flock` is not
@@ -36,7 +38,7 @@
 //! volume could both take it. One home per pod is what makes it hold.
 
 use core::fmt;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::HashSet;
 use std::path::Path;
 use plasma_core_proto::message::parse_envelope;
@@ -193,6 +195,13 @@ fn db(e: rusqlite::Error) -> Error {
 /// ancestors.
 #[cfg(unix)]
 fn guard_mode(path: &Path) -> Result<(), Error> {
+    guard_mode_as(path, false)
+}
+
+/// [`guard_mode`]; with `read_only` it creates nothing and narrows nothing: a missing journal or
+/// a loose mode is refused instead.
+#[cfg(unix)]
+fn guard_mode_as(path: &Path, read_only: bool) -> Result<(), Error> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let io = |p: &Path, e: std::io::Error| Error::Db(format!("{}: {e}", p.display()));
     let dir = match path.parent() {
@@ -203,15 +212,20 @@ fn guard_mode(path: &Path) -> Result<(), Error> {
     if !dir_md.is_dir() || dir_md.permissions().mode() & 0o022 != 0 {
         return Err(Error::LooseDirectory(dir.display().to_string()));
     }
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-    {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(io(path, e)),
+    if read_only {
+        // Checked again below without following a symlink; this only refuses a missing file.
+        std::fs::symlink_metadata(path).map_err(|e| io(path, e))?;
+    } else {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(path, e)),
+        }
     }
     // Some(true): has a group/other bit; None: absent. Never follows a symlink.
     let loose = |p: &Path| -> Result<Option<bool>, Error> {
@@ -228,6 +242,9 @@ fn guard_mode(path: &Path) -> Result<(), Error> {
         let p = Path::new(&name);
         if loose(p)? == Some(true) {
             let refuse = || Error::Permissions(p.display().to_string());
+            if read_only {
+                return Err(refuse());
+            }
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).map_err(|_| refuse())?;
             if loose(p)? != Some(false) {
                 return Err(refuse());
@@ -502,8 +519,10 @@ fn adopt_writer(path: &Path, lock: std::fs::File) -> Result<std::fs::File, Error
 
 /// Where [`Journal::open_as`] gets its writer lock.
 enum Writer {
-    /// None: an inspector.
+    /// None: an inspector, opened read-only.
     Inspect,
+    /// None: `init`'s one-time creation of a new journal ([`Journal::create`]).
+    Create,
     /// [`claim_writer`]: a fresh open of the `-lock` file.
     Claim,
     /// [`adopt_writer`]: the open file a previous process image handed over.
@@ -613,21 +632,38 @@ impl Journal {
     }
 
     /// Open the journal to look at it beside a live writer: no lock, and every write (including
-    /// [`Journal::reserve`]) refuses with [`Error::Inspecting`], so nothing opened this way can sign. For `decode`, `verify` and `init`, which
-    /// read (or only create the schema) and must not be stopped by a running sidecar.
+    /// [`Journal::reserve`]) refuses with [`Error::Inspecting`], so nothing opened this way can
+    /// sign. For `decode` and `verify`, which only read and must not be stopped by a running
+    /// sidecar.
+    ///
+    /// SQLite opens the file read-only (a139 T3-d2b0): no create, no `journal_mode` change, no
+    /// schema statement, and a loose mode or a journal no writer initialised is refused rather
+    /// than fixed. A read-write connection here could, on close, checkpoint and remove a live
+    /// writer's `-wal`/`-shm`. The one thing it touches is SQLite's own read mark in the `-shm`
+    /// index, as every WAL reader does. A WAL journal with no `-shm` beside it (no writer has it
+    /// open) is still read when the directory is writable, because SQLite creates the index; in
+    /// a read-only directory that open fails with SQLite's "unable to open database file".
     pub fn open_inspect(path: &Path) -> Result<Journal, Error> {
         Self::open_as(path, Writer::Inspect)
     }
 
+    /// `init`: create a journal that does not exist yet, with its schema, and take no lock, so
+    /// it never competes with a writer. For an existing journal, `init` checks it with
+    /// [`Journal::open_inspect`] instead.
+    pub fn create(path: &Path) -> Result<(), Error> {
+        Self::open_as(path, Writer::Create).map(drop)
+    }
+
     fn open_as(path: &Path, how: Writer) -> Result<Journal, Error> {
-        let inspect = matches!(how, Writer::Inspect);
         let memory = path == Path::new(":memory:");
+        let inspect = matches!(how, Writer::Inspect | Writer::Create);
+        let read_only = matches!(how, Writer::Inspect) && !memory;
         #[cfg(unix)]
         if !memory {
-            guard_mode(path)?;
+            guard_mode_as(path, read_only)?;
         }
         let writer = match how {
-            Writer::Inspect => None,
+            Writer::Inspect | Writer::Create => None,
             Writer::Claim if memory => None,
             Writer::Claim => Some(claim_writer(path)?),
             #[cfg(unix)]
@@ -635,10 +671,20 @@ impl Journal {
             #[cfg(unix)]
             Writer::Adopt(lock) => Some(adopt_writer(path, lock)?),
         };
-        let conn = Connection::open(path).map_err(db)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
-            .map_err(db)?;
-        conn.execute_batch(SCHEMA).map_err(db)?;
+        let conn = if read_only {
+            let c =
+                Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+                    .map_err(db)?;
+            c.execute_batch("PRAGMA query_only=ON; PRAGMA foreign_keys=ON;")
+                .map_err(db)?;
+            c
+        } else {
+            let c = Connection::open(path).map_err(db)?;
+            c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+                .map_err(db)?;
+            c.execute_batch(SCHEMA).map_err(db)?;
+            c
+        };
         if !inspect {
             migrate(&conn)?;
         }
@@ -659,6 +705,8 @@ impl Journal {
             })
             .transpose()?;
         match version {
+            // A read-only open writes nothing, so a journal no writer initialised is refused.
+            None if read_only => return Err(Error::Db("journal has no schema_version".into())),
             None => {
                 conn.execute(
                     "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)",
@@ -699,6 +747,24 @@ impl Journal {
         } else {
             Ok(fallback.to_string())
         }
+    }
+
+    /// Whether `table` can be read. An inspector opens read-only and runs no schema, so an old
+    /// journal may lack a table added since; like [`Journal::col`]'s fallback for a column, each
+    /// read of it then answers as an empty table would. The writer always has every table.
+    fn has_table(&self, table: &str) -> Result<bool, Error> {
+        if !self.inspect {
+            return Ok(true);
+        }
+        self.conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![table],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|r| r.is_some())
+            .map_err(db)
     }
 
     fn writable(&self) -> Result<(), Error> {
@@ -1213,6 +1279,9 @@ impl Journal {
 
     /// `(chain blob, last hash, provisional_from)` for a subject.
     pub fn registry(&self, subject: &str) -> Result<Option<RegistryRow>, Error> {
+        if !self.has_table("registry")? {
+            return Ok(None);
+        }
         self.conn
             .query_row(
                 "SELECT chain, last_hash, provisional_from FROM registry WHERE subject = ?1",
@@ -1233,6 +1302,9 @@ impl Journal {
 
     /// When `subject`'s chain was last confirmed against the registry (D29's staleness clock).
     pub fn registry_checked(&self, subject: &str) -> Result<Option<i64>, Error> {
+        if !self.has_table("registry")? {
+            return Ok(None);
+        }
         self.conn
             .query_row(
                 "SELECT last_checked FROM registry WHERE subject = ?1",
@@ -1246,6 +1318,9 @@ impl Journal {
     /// The newest confirmation of any subject: when this view last heard from the registry at
     /// all. `None` with a non-empty registry cannot happen — `last_checked` is NOT NULL.
     pub fn registry_last_checked(&self) -> Result<Option<i64>, Error> {
+        if !self.has_table("registry")? {
+            return Ok(None);
+        }
         self.conn
             .query_row("SELECT MAX(last_checked) FROM registry", [], |r| {
                 r.get::<_, Option<i64>>(0)
@@ -1278,6 +1353,9 @@ impl Journal {
 
     /// The last check-in this host recorded: `(ts, status, task_class)`.
     pub fn last_checkin(&self) -> Result<Option<(i64, String, String)>, Error> {
+        if !self.has_table("checkins")? {
+            return Ok(None);
+        }
         self.conn
             .query_row(
                 "SELECT ts, status, task_class FROM checkins ORDER BY ts DESC LIMIT 1",
@@ -1289,6 +1367,9 @@ impl Journal {
     }
 
     pub fn registry_subjects(&self) -> Result<Vec<String>, Error> {
+        if !self.has_table("registry")? {
+            return Ok(Vec::new());
+        }
         let mut st = self
             .conn
             .prepare("SELECT subject FROM registry ORDER BY subject")
@@ -2232,9 +2313,41 @@ mod bus_tests {
         assert!(matches!(j.adopt_on_start("v1", true), Err(Error::Inspecting)));
     }
 
+    /// a139 T3-d2b0 (red-keep c4d5367d): the read-only inspector runs no schema, so an old
+    /// journal keeps lacking the tables added since (`registry`, `nonces`, `checkins` here).
+    /// One row per read of such a table: it answers as an empty table would, as `col()` does
+    /// for a missing column, and the journal is left without them.
     #[test]
-    fn a_fresh_journal_has_every_column_even_when_an_inspector_made_it() {
+    fn an_inspector_reads_an_old_journal_missing_the_newest_tables_as_empty() {
+        let p = old_journal("missing-tables");
+        let j = Journal::open_inspect(&p).unwrap();
+        type Row = (&'static str, fn(&Journal) -> Result<bool, Error>);
+        let rows: [Row; 5] = [
+            ("registry", |j| Ok(j.registry("alice")?.is_none())),
+            ("registry_checked", |j| Ok(j.registry_checked("alice")?.is_none())),
+            ("registry_last_checked", |j| Ok(j.registry_last_checked()?.is_none())),
+            ("registry_subjects", |j| Ok(j.registry_subjects()?.is_empty())),
+            ("last_checkin", |j| Ok(j.last_checkin()?.is_none())),
+        ];
+        for (name, read) in rows {
+            assert!(read(&j).unwrap(), "{name} did not read as empty");
+        }
+        // The column fallbacks still apply on the tables it does have.
+        assert_eq!(j.inbox_rows(&["new"], None).unwrap().len(), 1);
+        drop(j);
+        let c = Connection::open(&p).unwrap();
+        for t in ["registry", "nonces", "checkins"] {
+            let n: i64 = c
+                .query_row("SELECT count(*) FROM sqlite_master WHERE name = ?1", [t], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "the inspector created {t}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_journal_has_every_column_even_when_init_made_it() {
         let p = path("fresh");
+        Journal::create(&p).unwrap();
         let j = Journal::open_inspect(&p).unwrap();
         assert_eq!(columns(&j.conn), [true; 4]);
     }
