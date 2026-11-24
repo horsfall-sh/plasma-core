@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! a139 T3-b.4b: the successor start in `main`, end to end, on the real binary.
+//!
+//! Each case copies the built `plasma-core-sidecar` into a fresh directory with a `.bak` beside it,
+//! hands it fds as step 6 would (`CLOEXEC` cleared, `<fd>:<dev>:<ino>` in the environment) and
+//! runs `run --socket`. The `.bak` is a copy of `/bin/sh`, so a rollback that keeps the original
+//! argv (`<exe> run --home H --socket S ...`) has sh run the script `run` in the working directory,
+//! which prints what it was given.
+//!
+//! Plain `main`, not libtest: the handed fds have `CLOEXEC` cleared in this process, and no
+//! other test may spawn a child while they are.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{BufRead as _, BufReader};
+use std::os::fd::AsFd;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use plasma_core_client::journal::Journal;
+use plasma_core_sidecar::selfupdate::{
+    ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, set_cloexec,
+};
+use plasma_core_sidecar::settings::journal_path;
+
+const BOOT: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+/// The discard port: nothing listens, so the bus is refused at once.
+const BUS: &str = "http://127.0.0.1:9";
+
+struct Case {
+    dir: PathBuf,
+    exe: PathBuf,
+    bak: PathBuf,
+    home: PathBuf,
+    sock: PathBuf,
+}
+
+fn case(tag: &str) -> Case {
+    let dir = std::env::temp_dir().join(format!("t3b4b-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("plasma-core-sidecar");
+    fs::copy(env!("CARGO_BIN_EXE_plasma-core-sidecar"), &exe).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    let bak = dir.join("plasma-core-sidecar.1.0.0.bak");
+    fs::copy("/bin/sh", &bak).unwrap();
+    fs::set_permissions(&bak, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        dir.join("run"),
+        "echo \"T3B4B|$*|${PLASMA_CORE_UPGRADE_FROM-unset}|${PLASMA_CORE_LOCK_FD-unset}\"\n",
+    )
+    .unwrap();
+    let home = dir.join("home");
+    let sock = dir.join("sock");
+    Case {
+        dir,
+        exe,
+        bak,
+        home,
+        sock,
+    }
+}
+
+impl Case {
+    fn args(&self) -> Vec<OsString> {
+        let mut v: Vec<OsString> = vec!["run".into(), "--home".into(), self.home.clone().into()];
+        v.extend(["--socket".into(), self.sock.clone().into()]);
+        v
+    }
+
+    fn cmd(&self, env: &[(&str, String)]) -> Command {
+        let mut c = Command::new(&self.exe);
+        c.args(self.args()).current_dir(&self.dir).env_clear();
+        c.env("PATH", "/usr/bin:/bin");
+        c.env(ENV_UPGRADE_FROM, &self.bak);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c
+    }
+
+    fn init(&self) {
+        let o = Command::new(&self.exe)
+            .args(["init", "--home"])
+            .arg(&self.home)
+            .args(["--id", "bob", "--bus", BUS, "--bus-id", "t3b4b", "--bootstrap", BOOT])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "init: {}", String::from_utf8_lossy(&o.stderr));
+        // The writer lock file exists once a writer has opened the journal, as it does under
+        // a running old binary.
+        drop(Journal::open(&journal_path(&self.home)).unwrap());
+    }
+
+    fn ino(&self, p: &Path) -> u64 {
+        fs::metadata(p).unwrap().ino()
+    }
+}
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn hv(fd: &impl AsFd) -> String {
+    plasma_core_fdpass::handover_value(fd.as_fd()).unwrap()
+}
+
+/// Hand `fd` to the next child, as step 6 does.
+fn hand(fd: &impl AsFd) {
+    set_cloexec(fd.as_fd(), false).unwrap();
+}
+
+fn text(o: &Output) -> (String, String) {
+    (
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+/// The rollback's line from the `run` script: the argv after `run`, and the two variables.
+fn rolled(out: &str) -> Vec<String> {
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("T3B4B|"))
+        .unwrap_or_else(|| panic!("no rollback line: {out}"));
+    line.split('|').skip(1).map(str::to_string).collect()
+}
+
+/// Nothing handed over but the rollback target: step 7 fails on the first check, and step 8
+/// runs the `.bak` with the original argv, no handover variable, and the name restored.
+fn nothing_handed_over_rolls_back_with_the_original_argv() {
+    let c = case("none");
+    let bak_ino = c.ino(&c.bak);
+    let o = c.cmd(&[]).output().unwrap();
+    let (out, err) = text(&o);
+    assert!(o.status.success(), "{out}\n{err}");
+    assert!(err.contains("step 7 failed: "), "{err}");
+    assert!(err.contains(&format!("{ENV_LISTEN_FD} is not set")), "{err}");
+    let f = rolled(&out);
+    assert_eq!(
+        f[0],
+        format!("--home {} --socket {}", c.home.display(), c.sock.display())
+    );
+    assert_eq!(f[1], "unset", "the rollback is not told to roll back again");
+    assert_eq!(c.ino(&c.exe), bak_ino, "the name is the .bak again");
+    println!("ok: nothing handed over: rolled back");
+}
+
+/// A locked file that is not the journal's `-lock` handed over as the writer lock: the journal
+/// refuses it (HandoverLock), and step 8 rolls back. This binary never claims the lock itself,
+/// and the real lock is free afterwards for the old binary's fresh claim.
+fn a_refused_writer_lock_rolls_back_and_never_claims() {
+    let c = case("lock");
+    c.init();
+    let jp = journal_path(&c.home);
+    let listen = UnixListener::bind(&c.sock).unwrap();
+    let stranger = fs::File::create(c.dir.join("stranger")).unwrap();
+    stranger.try_lock().unwrap();
+    hand(&listen);
+    hand(&stranger);
+    let o = c
+        .cmd(&[
+            (ENV_LISTEN_FD, hv(&listen)),
+            (ENV_LOCK_FD, hv(&stranger)),
+            (ENV_MCP_RESUME, "2025-06-18".into()),
+        ])
+        .output()
+        .unwrap();
+    let (out, err) = text(&o);
+    assert!(o.status.success(), "{out}\n{err}");
+    assert!(err.contains("journal: HandoverLock("), "{err}");
+    assert!(!err.contains("step 7 passed"), "{err}");
+    let f = rolled(&out);
+    assert_eq!(f[2], "unset", "no handover variable reaches the old binary");
+    drop(listen);
+    drop(stranger);
+    Journal::open(&jp).expect("the journal lock is free for the old binary's fresh claim");
+    println!("ok: refused writer lock: rolled back, no claim");
+}
+
+/// A number step 8 cannot account for (a file that holds no lock, handed as the lock) stays
+/// open, so the rollback refuses to exec with it and the process exits 1; the name is untouched.
+fn a_stray_handed_fd_fails_closed() {
+    let c = case("stray");
+    let exe_ino = c.ino(&c.exe);
+    let listen = UnixListener::bind(&c.sock).unwrap();
+    let unlocked = fs::File::create(c.dir.join("unlocked")).unwrap();
+    hand(&listen);
+    hand(&unlocked);
+    let o = c
+        .cmd(&[
+            (ENV_LISTEN_FD, hv(&listen)),
+            (ENV_LOCK_FD, hv(&unlocked)),
+            (ENV_MCP_RESUME, "2025-06-18".into()),
+        ])
+        .output()
+        .unwrap();
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}\n{err}");
+    assert!(err.contains("does not hold the lock"), "{err}");
+    assert!(err.contains(&format!("released {ENV_LISTEN_FD}")), "{err}");
+    assert!(err.contains("refused: step 8"), "{err}");
+    assert!(!out.contains("T3B4B|"), "nothing was executed: {out}");
+    assert_eq!(c.ino(&c.exe), exe_ino, "the name is untouched");
+    println!("ok: stray handed fd: exit 1, name untouched");
+}
+
+/// A stdio session cannot be carried yet (T3-b.4c), so a successor asked to serve one rolls
+/// back rather than drop the carry and the MCP state.
+fn a_stdio_successor_rolls_back() {
+    let c = case("stdio");
+    c.init();
+    let listen = UnixListener::bind(&c.sock).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(c.home.join("journal.sqlite-lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    hand(&listen);
+    hand(&lock);
+    let mut cmd = c.cmd(&[
+        (ENV_LISTEN_FD, hv(&listen)),
+        (ENV_LOCK_FD, hv(&lock)),
+        (ENV_MCP_RESUME, "2025-06-18".into()),
+    ]);
+    cmd.arg("--mcp-stdio").stdin(Stdio::null());
+    let o = cmd.output().unwrap();
+    let (out, err) = text(&o);
+    assert!(o.status.success(), "{out}\n{err}");
+    assert!(err.contains("is not carried across an update yet"), "{err}");
+    assert!(rolled(&out)[0].ends_with("--mcp-stdio"), "{out}");
+    println!("ok: stdio successor: rolled back");
+}
+
+/// What step 6 hands over is adopted: the socket at `--socket` and the journal's writer lock,
+/// held through the open file this process shares with the child. Step 7 passes and the
+/// successor serves; the test then stops it.
+fn a_good_handover_passes_step_7() {
+    let c = case("good");
+    c.init();
+    let listen = UnixListener::bind(&c.sock).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(c.home.join("journal.sqlite-lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    hand(&listen);
+    hand(&lock);
+    let mut child = c
+        .cmd(&[
+            (ENV_LISTEN_FD, hv(&listen)),
+            (ENV_LOCK_FD, hv(&lock)),
+            (ENV_MCP_RESUME, "2025-06-18".into()),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Not handed to any later child of this process.
+    set_cloexec(listen.as_fd(), true).unwrap();
+    set_cloexec(lock.as_fd(), true).unwrap();
+    let mut seen = Vec::new();
+    let mut passed = false;
+    for l in BufReader::new(child.stderr.take().unwrap()).lines() {
+        let l = l.unwrap();
+        seen.push(l.clone());
+        if l.contains("step 7 passed") {
+            passed = true;
+        }
+        if l.contains("socket at ") {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(passed, "{}", seen.join("\n"));
+    assert!(!seen.iter().any(|l| l.contains("step 7 failed")), "{}", seen.join("\n"));
+    println!("ok: good handover: step 7 passed and the successor serves");
+}
+
+fn main() {
+    // A regression that lets a successor serve where it should roll back would leave `output()`
+    // waiting forever; fail instead. The thread spawns nothing, so it hands no fd anywhere.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        eprintln!("FAIL: a successor start case did not finish in 120 s");
+        std::process::exit(101);
+    });
+    // Only this test's own handed fds: no other env var leaks in.
+    for v in [ENV_LISTEN_FD, ENV_LOCK_FD, ENV_STDIN_CARRY, ENV_MCP_RESUME, ENV_UPGRADE_FROM] {
+        assert!(std::env::var_os(v).is_none(), "{v} is set in the test's own environment");
+    }
+    nothing_handed_over_rolls_back_with_the_original_argv();
+    a_refused_writer_lock_rolls_back_and_never_claims();
+    a_stray_handed_fd_fails_closed();
+    a_stdio_successor_rolls_back();
+    a_good_handover_passes_step_7();
+    println!("ok: all T3-b.4b successor start cases passed");
+}

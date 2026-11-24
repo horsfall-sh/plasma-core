@@ -226,8 +226,17 @@ pub fn threads() -> io::Result<usize> {
 /// `CLOEXEC` set.
 pub fn adopt(var: &'static str, value: Option<&OsStr>, kind: Kind) -> Result<Option<OwnedFd>, AdoptError> {
     let Some(value) = value else { return Ok(None) };
-    let h = parse(var, value)?;
+    adopt_handed(var, parse(var, value)?, kind).map(Some)
+}
+
+/// [`adopt`] for a value already parsed, as step 7 holds it after its own checks: the same
+/// checks again, here, because only this call can make them and the claim one step. `var` names
+/// the variable in errors. A number at or below stdio is refused as [`parse`] refuses it.
+pub fn adopt_handed(var: &'static str, h: Handed, kind: Kind) -> Result<OwnedFd, AdoptError> {
     let fd = h.fd;
+    if fd <= 2 {
+        return Err(AdoptError::Stdio { var, fd });
+    }
     let n = threads().map_err(|err| AdoptError::Io { var, err })?;
     if n != 1 {
         return Err(AdoptError::Threads(n));
@@ -271,7 +280,7 @@ pub fn adopt(var: &'static str, value: Option<&OsStr>, kind: Kind) -> Result<Opt
     }
     let owned = OwnedFd::from(file);
     set_cloexec(&owned).map_err(|err| AdoptError::Io { var, err })?;
-    Ok(Some(owned))
+    Ok(owned)
 }
 
 /// [`adopt`] with the value read from this process's environment.

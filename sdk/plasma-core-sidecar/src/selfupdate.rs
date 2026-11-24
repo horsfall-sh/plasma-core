@@ -999,7 +999,7 @@ impl Inherited {
         })
     }
 
-    /// Take ownership of the fds [`Inherited::check`] passed, through [`plasma_core_fdpass::adopt`]:
+    /// Take ownership of the fds [`Inherited::check`] passed, through [`plasma_core_fdpass::adopt_handed`]:
     /// only while the process has one thread (the top of `main`), each number once, and only if
     /// it is still the file step 6 named and was handed over (`CLOEXEC` clear). Each fd comes
     /// back with `CLOEXEC` set, so no later spawn inherits it.
@@ -1008,10 +1008,7 @@ impl Inherited {
     /// what step 8 needs anyway: the old binary takes the lock and binds the socket itself.
     pub fn adopt(&self) -> Result<Adopted, UpdateError> {
         fn one(var: &'static str, h: Handed, kind: Kind) -> Result<OwnedFd, UpdateError> {
-            let v = OsString::from(format!("{}:{}:{}", h.fd, h.dev, h.ino));
-            plasma_core_fdpass::adopt(var, Some(&v), kind)
-                .map_err(fdpass_err)?
-                .ok_or_else(|| UpdateError::Inherited(format!("{var} was not adopted")))
+            plasma_core_fdpass::adopt_handed(var, h, kind).map_err(fdpass_err)
         }
         let listen = UnixListener::from(one(ENV_LISTEN_FD, self.listen, Kind::Socket)?);
         let lock = File::from(one(ENV_LOCK_FD, self.lock, Kind::LockHolder)?);
@@ -1021,6 +1018,28 @@ impl Inherited {
         };
         Ok(Adopted { listen, lock, carry })
     }
+}
+
+/// Step 8's first move when step 7 failed before [`Inherited::adopt`] took every fd: each fd
+/// variable that still names a handed-over fd is adopted ([`plasma_core_fdpass::adopt_handed`], all
+/// its checks) and dropped at once, so it closes instead of reaching the rollback's exec. A
+/// number that cannot be adopted (not the file or kind step 6 named, already adopted, closed) is
+/// left as it is: [`rollback`] then refuses it as a stray fd, and the process exits rather than
+/// exec the old binary with a number it cannot account for (fail closed). Returns the
+/// variables released.
+pub fn release_handed(env: &[(OsString, OsString)]) -> Vec<&'static str> {
+    let mut released = Vec::new();
+    for (var, kind) in [
+        (ENV_LISTEN_FD, Kind::Socket),
+        (ENV_LOCK_FD, Kind::LockHolder),
+        (ENV_STDIN_CARRY, Kind::Memfd),
+    ] {
+        let Ok(Some(h)) = fd_var(env, var) else { continue };
+        if plasma_core_fdpass::adopt_handed(var, h, kind).is_ok() {
+            released.push(var);
+        }
+    }
+    released
 }
 
 /// The fds step 6 handed over, owned by this process ([`Inherited::adopt`]).

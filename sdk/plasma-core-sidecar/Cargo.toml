@@ -40,3 +40,9 @@ ed25519-dalek.workspace = true                                                 #
 [[test]]
 name = "selfupdate_adopt"
 harness = false
+
+# The successor start hands fds to children with CLOEXEC cleared, so no other test may spawn one
+# meanwhile: a plain main, like selfupdate_adopt.
+[[test]]
+name = "selfupdate_step8"
+harness = false

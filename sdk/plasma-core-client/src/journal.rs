@@ -478,6 +478,9 @@ fn adopt_writer(path: &Path, lock: std::fs::File) -> Result<std::fs::File, Error
     }
     let probe = std::fs::File::open(&lp).map_err(|e| Error::Db(format!("{}: probe: {e}", shown())))?;
     let probed = probe.metadata().map_err(|e| Error::Db(format!("{}: probe: {e}", shown())))?;
+    // Race-only, defence in depth: a file replaced before this call is already refused by the
+    // named-vs-held check above, so only a rename landing between that lstat and this open can
+    // reach it, and no test can (red-keep T3-b.4a, mutant M1).
     if (probed.dev(), probed.ino()) != id {
         return Err(refuse("the lock file was replaced during the handover".into()));
     }

@@ -384,7 +384,7 @@ pub fn decode(a: &Argv, path: &str) -> Result<(), Fail> {
         return Ok(());
     }
     let home = usage(settings::home_of(a))?;
-    let settings = usage(Settings::resolve(home, &usage(Flags::of(a))?))?;
+    let settings = usage(Settings::resolve_with(home, &usage(Flags::of(a))?, false))?;
     let mut signer = usage(settings.open_inspector())?;
     let item = signer
         .open_envelope(&bytes)
@@ -398,7 +398,7 @@ pub fn decode(a: &Argv, path: &str) -> Result<(), Fail> {
 pub fn verify(a: &Argv, path: &str) -> Result<(), Fail> {
     let bytes = read_file(Path::new(path))?;
     let home = usage(settings::home_of(a))?;
-    let settings = usage(Settings::resolve(home, &usage(Flags::of(a))?))?;
+    let settings = usage(Settings::resolve_with(home, &usage(Flags::of(a))?, false))?;
     let mut signer = usage(settings.open_inspector())?;
     let v = signer
         .verify_envelope(&bytes)

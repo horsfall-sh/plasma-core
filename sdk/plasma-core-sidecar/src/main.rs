@@ -24,14 +24,19 @@
 //! and never a reason to stay alive -- which is the bug this rule exists to prevent, since a
 //! ticker holding a `Sender` made "every sender dropped" stop meaning "every caller gone".
 
+use std::ffi::OsString;
 use std::io::{BufReader, Write};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
+use plasma_core_client::bus::HttpLink;
 use plasma_core_client::health::{TASK_CLASS_NONE, TICK_PERIOD_S};
-use plasma_core_client::signer::Upkeep;
+use plasma_core_client::signer::{Signer, Upkeep};
 use plasma_core_proto::request::Status;
 use plasma_core_sidecar::admin::{self, Fail};
 use plasma_core_sidecar::rpc::{Dispatch, INTERNAL_ERROR, RpcError};
+use plasma_core_sidecar::selfupdate::{self, Adopted, ExecPlan, Inherited, LOCAL_CHECK_CAP};
 use plasma_core_sidecar::settings::{self, Argv, Flags, Settings};
 use plasma_core_sidecar::{Service, socket};
 
@@ -139,8 +144,116 @@ fn transports(a: &Argv) -> Result<Transports, Fail> {
     Ok(t)
 }
 
-fn run(set: Settings, t: Transports) -> Result<(), Fail> {
-    let mut signer = set.open_signer().map_err(Fail::Usage)?;
+/// A successor start (a139 step 7): what step 6 handed over, adopted at the top of `main`.
+struct Successor {
+    inherited: Inherited,
+    adopted: Adopted,
+    /// When step 7 began, for [`LOCAL_CHECK_CAP`].
+    started: Instant,
+}
+
+/// Step 7, its first half. If step 6 handed this process over ([`selfupdate::ENV_UPGRADE_FROM`]
+/// is set), the fds are checked and adopted now, while the process has one thread: this runs
+/// before anything in `main` can spawn one (D87). A failure here is step 8 at once.
+fn successor() -> Option<Successor> {
+    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    if selfupdate::may_migrate(&env) {
+        return None;
+    }
+    let started = Instant::now();
+    match Inherited::check(&env).and_then(|inherited| inherited.adopt().map(|adopted| (inherited, adopted))) {
+        Ok((inherited, adopted)) => Some(Successor {
+            inherited,
+            adopted,
+            started,
+        }),
+        Err(why) => step8(&why.to_string()),
+    }
+}
+
+/// Step 7, the rest, before any thread and before the bus is called: the transports match what
+/// was handed over, the config resolves **without** migrating (a rollback may still run a binary
+/// that refuses schema 2), the journal opens on the handed-over writer lock, and all of it fits
+/// in [`LOCAL_CHECK_CAP`]. On an error every adopted fd has been dropped, and so closed, by the
+/// time this returns.
+fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<(Settings, Signer<HttpLink>, UnixListener), String> {
+    let Successor {
+        inherited,
+        adopted: Adopted { listen, lock, carry },
+        started,
+    } = s;
+    // Fail closed until the carry replay and the MCP resume are wired (T3-b.4c): a successor
+    // that served stdio without them would drop the bytes in the carry and answer an MCP client
+    // that never re-initialises as if it were new. The old binary keeps serving instead.
+    if t.stdio || carry.is_some() {
+        return Err(format!(
+            "an MCP stdio session (state {:?}) is not carried across an update yet",
+            inherited.mcp_resume
+        ));
+    }
+    let want = t
+        .socket
+        .as_ref()
+        .ok_or("step 6 handed over a listening socket, but this run has no --socket")?;
+    let at = listen.local_addr().map_err(|e| format!("the handed-over socket: {e}"))?;
+    if at.as_pathname() != Some(want.as_path()) {
+        return Err(format!(
+            "the handed-over socket is bound at {:?}, not at --socket {}",
+            at.as_pathname(),
+            want.display()
+        ));
+    }
+    let set = Settings::resolve_with(settings::home_of(a)?, &Flags::of(a)?, false)?;
+    // A refused lock (HandoverLock) ends here like every other step 7 failure: step 8 rolls
+    // back and the old binary claims the lock afresh. Never a retry of the adopt, and never a
+    // fresh claim by this binary (red-keep T3-b.4a).
+    let signer = set.open_signer_adopted(lock)?;
+    selfupdate::within_cap("step 7's local checks", started, LOCAL_CHECK_CAP).map_err(|e| e.to_string())?;
+    Ok((set, signer, listen))
+}
+
+/// Step 8: step 7 failed, so roll back to the `.bak` step 6 named, with the original argv and
+/// no handover variable ([`selfupdate::rollback`]). Every fd still handed over is released
+/// first, or the exec is refused. On success this never returns; if the rollback itself is
+/// refused, the process exits `1` and its supervisor starts whatever is at the name.
+fn step8(why: &str) -> ! {
+    eprintln!("plasma-core-sidecar: step 7 failed: {why}");
+    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let released = selfupdate::release_handed(&env);
+    if !released.is_empty() {
+        eprintln!("plasma-core-sidecar: step 8: released {}", released.join(", "));
+    }
+    let bak = PathBuf::from(std::env::var_os(selfupdate::ENV_UPGRADE_FROM).unwrap_or_default());
+    eprintln!("plasma-core-sidecar: step 8: rolling back to {}", bak.display());
+    let refused = match std::env::current_exe() {
+        Ok(exe) => selfupdate::rollback(&bak, &exe, &ExecPlan::current()).to_string(),
+        Err(e) => format!("current_exe: {e}"),
+    };
+    let line = format!("refused: step 8: rollback to {}: {refused}\n", bak.display());
+    let _ = std::io::stderr().write_all(line.as_bytes());
+    std::process::exit(1);
+}
+
+fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
+    let (set, mut signer, mut handed) = match succ {
+        None => {
+            let set = resolved(a)?;
+            let signer = set.open_signer().map_err(Fail::Usage)?;
+            (set, signer, None)
+        }
+        Some(s) => match step7(a, &t, s) {
+            Ok((set, signer, listen)) => (set, signer, Some(listen)),
+            Err(why) => step8(&why),
+        },
+    };
+    if handed.is_some() {
+        // Step 7 passed, so there is no rollback left to protect: the deferred schema-2
+        // migration runs now. A failure costs only the migration, which the next start retries.
+        match plasma_core_sidecar::config::migrate_in_place(&settings::config_path(&set.home)) {
+            Ok(m) => eprintln!("plasma-core-sidecar: step 7 passed; config migration: {m:?}"),
+            Err(e) => eprintln!("plasma-core-sidecar: step 7 passed; config migration deferred: {e}"),
+        }
+    }
     // Core's values until Stage 1a returns them in the pickup response (S0.4).
     signer.lease_s = set.config.lease_s.unwrap_or(signer.lease_s);
     signer.max_deliveries = set.config.max_deliveries.unwrap_or(signer.max_deliveries);
@@ -197,9 +310,10 @@ fn run(set: Settings, t: Transports) -> Result<(), Fail> {
         Err(e) => eprintln!("plasma-core-sidecar: recover deferred: {e}"),
     }
 
-    let listener = match &t.socket {
-        Some(p) => Some(socket::bind(p).map_err(|e| Fail::Refused(format!("socket {}: {e}", p.display())))?),
-        None => None,
+    let listener = match (handed.take(), &t.socket) {
+        (Some(l), _) => Some(l),
+        (None, Some(p)) => Some(socket::bind(p).map_err(|e| Fail::Refused(format!("socket {}: {e}", p.display())))?),
+        (None, None) => None,
     };
     // What the path pointed at when we bound it, so shutdown cannot unlink a successor's live
     // socket (R4 finding 8).
@@ -358,7 +472,7 @@ fn resolved(a: &Argv) -> Result<Settings, Fail> {
     Settings::resolve(home, &Flags::of(a).map_err(Fail::Usage)?).map_err(Fail::Usage)
 }
 
-fn dispatch(cmd: &str, args: Vec<String>) -> Result<(), Fail> {
+fn dispatch(cmd: &str, args: Vec<String>, succ: Option<Successor>) -> Result<(), Fail> {
     match cmd {
         "init" => {
             let a = split(args, &[], &[])?;
@@ -386,7 +500,7 @@ fn dispatch(cmd: &str, args: Vec<String>) -> Result<(), Fail> {
             let a = split(args, &["socket"], &["mcp-stdio"])?;
             only(&a, 0, "no arguments beside the flags")?;
             let t = transports(&a)?;
-            run(resolved(&a)?, t)
+            run(&a, t, succ)
         }
         "decode" => {
             let a = split(args, &[], &["body"])?;
@@ -410,6 +524,8 @@ fn dispatch(cmd: &str, args: Vec<String>) -> Result<(), Fail> {
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = if argv.is_empty() { String::new() } else { argv.remove(0) };
+    // a139 step 7 starts here, ahead of everything else, while this is the only thread.
+    let succ = if cmd == "run" { successor() } else { None };
     match cmd.as_str() {
         "version" => println!(
             "plasma-core-sidecar {} (MCP {})",
@@ -417,7 +533,7 @@ fn main() {
             plasma_core_sidecar::PROTOCOL_VERSION
         ),
         "help" | "--help" | "-h" => println!("{USAGE}"),
-        _ => match dispatch(&cmd, argv) {
+        _ => match dispatch(&cmd, argv, succ) {
             Ok(()) => {}
             // §4.3: a refusal or a failed verdict is `1` and says why; a usage error is `2` and
             // shows the usage. Nothing else exits non-zero, so a caller can tell "I asked

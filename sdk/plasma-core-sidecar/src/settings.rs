@@ -294,6 +294,18 @@ impl Settings {
         self.signer_on(journal)
     }
 
+    /// [`Settings::open_signer`] for a successor start (a139 step 7): the journal is opened with
+    /// the writer lock step 6 handed over ([`Journal::open_adopted`]) instead of a fresh claim.
+    /// A refused lock is an error like any other here; the caller rolls back (step 8) and never
+    /// falls back to claiming the lock itself.
+    pub fn open_signer_adopted(&self, lock: std::fs::File) -> Result<Signer<HttpLink>, String> {
+        let journal = Journal::open_adopted(&journal_path(&self.home), lock).and_then(|mut j| {
+            j.adopt_on_start(&self.bus_id, self.buses.len() == 1)?;
+            Ok(j)
+        });
+        self.signer_on(journal)
+    }
+
     /// The same signer over an inspect-only journal, for `decode` and `verify`: they only look,
     /// so they work beside a running sidecar, and the journal refuses to reserve a step for them.
     pub fn open_inspector(&self) -> Result<Signer<HttpLink>, String> {

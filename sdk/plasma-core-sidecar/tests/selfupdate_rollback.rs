@@ -137,6 +137,14 @@ fn step7_refuses_bad_inherited_state() {
             .unwrap();
         (h.listen.as_raw_fd(), m.dev(), m.ino())
     };
+    // The lock's and another file's identity too: a number reused for a different file is refused
+    // for every fd step 6 hands over, not only the socket (red-keep T3-b.2 SHOULD-1).
+    let ident = |f: &fs::File| {
+        let m = f.metadata().unwrap();
+        (f.as_raw_fd(), m.dev(), m.ino())
+    };
+    let (kfd, kdev, kino) = ident(&h.lock);
+    let (ofd, odev, oino) = ident(&h.unlocked);
     let with = |k: &'static str, v: String| {
         let mut e = good_env(&h);
         e.retain(|(x, _)| *x != k);
@@ -184,6 +192,26 @@ fn step7_refuses_bad_inherited_state() {
         (
             "another device under the number",
             with(ENV_LISTEN_FD, format!("{fd}:{}:{ino}", dev + 1)),
+            "not the handed-over",
+        ),
+        (
+            "lock: another inode under the number",
+            with(ENV_LOCK_FD, format!("{kfd}:{kdev}:{}", kino + 1)),
+            "not the handed-over",
+        ),
+        (
+            "lock: another device under the number",
+            with(ENV_LOCK_FD, format!("{kfd}:{}:{kino}", kdev + 1)),
+            "not the handed-over",
+        ),
+        (
+            "carry: another inode under the number",
+            with(ENV_STDIN_CARRY, format!("{ofd}:{odev}:{}", oino + 1)),
+            "not the handed-over",
+        ),
+        (
+            "carry: another device under the number",
+            with(ENV_STDIN_CARRY, format!("{ofd}:{}:{oino}", odev + 1)),
             "not the handed-over",
         ),
         ("lock is a socket", with(ENV_LOCK_FD, listen.clone()), "repeat"),
