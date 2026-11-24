@@ -16,6 +16,7 @@ pub mod message;
 pub mod path;
 pub mod receipt;
 pub mod registry;
+pub mod roster;
 pub mod request;
 pub mod send;
 pub mod space;
