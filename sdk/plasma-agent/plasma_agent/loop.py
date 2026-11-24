@@ -31,6 +31,15 @@ GIT_PATCH = ("- If you change files: create a branch whose name ends with the re
              "returned with your report as a patch; uncommitted changes are not.")
 
 
+CONTINUE = ("Your last reply was cut off by the output limit. Continue exactly where it stopped; "
+            "do not repeat what you already wrote.")
+
+
+def task_tokens(tokens):
+    """The tokens the per-task cap counts: everything except cache reads."""
+    return sum(v for k, v in tokens.items() if k != "cache_read")
+
+
 @dataclass
 class TaskResult:
     status: str               # done | runner_error | budget_exhausted | stopped_day | stopped_total | max_turns | max_tokens | refusal | api_error | interrupted | cancelled | timeout
@@ -46,13 +55,14 @@ class TaskResult:
 class Agent:
     def __init__(self, provider, ledger, workspace, max_tokens=8000, task_usd_cap=3.0,
                  task_token_cap=1_000_000, max_turns=40, system=SYSTEM, secrets=(), logger=log,
-                 patch_out=False):
+                 patch_out=False, max_continues=3):
         self.p, self.ledger, self.ws = provider, ledger, workspace
         self.patch_out = patch_out   # the work leaves as a patch in the reply (the runner has no git network)
         if "{git_rule}" in system:
             system = system.replace("{git_rule}", GIT_PATCH if patch_out else GIT_PUSH)
         self.max_tokens, self.task_usd_cap, self.task_token_cap = max_tokens, task_usd_cap, task_token_cap
         self.max_turns, self.system, self.log = max_turns, system, logger
+        self.max_continues = max_continues   # output-limit stops answered with "continue" per task
         self.secrets = [s for s in secrets if s]
         self.interrupt = False      # set from another thread or a signal: stop at the next boundary
         self.cancel = None          # set to a reason string to cancel the running task
@@ -93,6 +103,7 @@ class Agent:
             self.p.deadline = None      # a later direct call must not inherit this task's deadline
 
     def _run(self, conv, r, task_id):
+        parts = []          # report text cut by the output limit, joined to the final text
         while True:
             if self.interrupt:
                 return self._end(r, "interrupted", "stopped at a turn boundary by an interrupt")
@@ -103,11 +114,14 @@ class Agent:
             if r.turns >= self.max_turns:
                 return self._end(r, "max_turns", f"stopped after {r.turns} model calls")
             worst = self.p.worst_case_usd(conv, self.max_tokens)
-            used = sum(r.tokens.values())
+            # Cache reads are re-reads of a prefix already counted when it was written, billed at a
+            # tenth of the input rate and covered by the USD cap; counting them here ended long tasks
+            # at a cap that was almost all cache (952k of 1M).
+            used = task_tokens(r.tokens)
             if r.usd + worst > self.task_usd_cap or used >= self.task_token_cap:
                 return self._end(r, "budget_exhausted",
                                  f"task budget: ${r.usd:.4f} used + ${worst:.4f} worst case vs cap ${self.task_usd_cap:.2f}; "
-                                 f"{used} tokens vs cap {self.task_token_cap}")
+                                 f"{used} tokens (cache reads not counted) vs cap {self.task_token_cap}")
             try:
                 rid = self.ledger.reserve(worst, task_id)
             except BudgetStop as e:
@@ -144,8 +158,19 @@ class Agent:
                 continue
             if t.stop == "pause":
                 continue
+            if t.stop == "max_tokens" and not t.tool_calls and len(parts) < self.max_continues:
+                parts.append(t.text)     # the reply was cut by the output limit, not finished
+                r.warnings.append(f"output limit on call {r.turns}; continued")
+                self.log("continue", task=task_id, call=r.turns)
+                self.p.add_user(conv, CONTINUE)
+                continue
             status = {"end": "done", "max_tokens": "max_tokens", "refusal": "refusal"}[t.stop]
-            return self._end(r, status, t.text)
+            text = "".join(parts) + t.text
+            if t.stop == "max_tokens":
+                why = ("a tool call was cut off by the output limit" if t.tool_calls
+                       else f"the output limit was still hit after {len(parts)} continues")
+                text = f"[ended: {why}]\n" + text
+            return self._end(r, status, text)
 
     def _collect_patch(self, r, task_id, base):
         """Every status, not just done: a cancelled or timed-out task may still have commits.
