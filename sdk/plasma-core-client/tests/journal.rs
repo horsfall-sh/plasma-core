@@ -560,11 +560,32 @@ fn a_handed_over_writer_lock_is_adopted_and_nothing_else_is() {
     let stranger = p.with_file_name("adopt-lock.stranger");
     let f = File::create(&stranger).unwrap();
     match Journal::open_adopted(&p, f) {
-        Err(Error::Db(m)) => assert!(m.contains("another file"), "{m}"),
+        Err(Error::HandoverLock(m)) => assert!(m.contains("another file"), "{m}"),
         Err(e) => panic!("wrong refusal for a stranger file: {e}"),
         Ok(_) => panic!("a lock on another file was adopted"),
     }
     drop(Journal::open(&p).expect("a refused adopt left the lock taken"));
+
+    // a lock dropped across the handover is refused, not taken afresh: a fresh open of the
+    // lock file after the old writer let go is exactly that, and the refusal leaves it free
+    let fresh = File::options().read(true).write(true).open(&lp).unwrap();
+    match Journal::open_adopted(&p, fresh) {
+        Err(Error::HandoverLock(m)) => assert!(m.contains("dropped across the handover"), "{m}"),
+        Err(e) => panic!("wrong refusal for a dropped lock: {e}"),
+        Ok(_) => panic!("a lock dropped across the handover was adopted"),
+    }
+    drop(Journal::open(&p).expect("a refused dropped-lock adopt left the lock taken"));
+
+    // a lock file others can read is narrowed to 0600 through the handed-over file
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let old = Journal::open(&p).unwrap();
+        let handed = File::from(old.writer_lock().unwrap().try_clone_to_owned().unwrap());
+        drop(old);
+        std::fs::set_permissions(&lp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(Journal::open_adopted(&p, handed).expect("a 0644 lock file was refused, not narrowed"));
+        assert_eq!(std::fs::metadata(&lp).unwrap().permissions().mode() & 0o777, 0o600);
+    }
 
     // a symlink at the lock path is refused as for a fresh claim, even when it points at the
     // very file handed over

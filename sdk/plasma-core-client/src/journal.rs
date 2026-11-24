@@ -113,6 +113,11 @@ pub enum Error {
     /// Another live [`Journal`] (in this process or another) holds the journal's writer lock.
     /// Two writers would each take the other's fresh reservations for burned ones.
     Locked(String),
+    /// A writer lock handed across an `exec` (A-139 S14 step 7) is not the one this journal's
+    /// writer held: another file, a lock file replaced in between, or a lock that was dropped
+    /// across the handover. Distinct from [`Error::Db`] so the rollback and the logs can tell
+    /// a bad handover from an I/O fault.
+    HandoverLock(String),
     /// A write (any `&mut self` method: [`Journal::reserve`], the inbox and outbox marks,
     /// `set_meta`, `abandon_txn` and the rest) on a journal opened with [`Journal::open_inspect`].
     Inspecting,
@@ -150,6 +155,7 @@ impl fmt::Display for Error {
                 f,
                 "journal: {p} already has a writer (another sidecar on this home is running)"
             ),
+            Error::HandoverLock(m) => write!(f, "journal: handed-over writer lock refused: {m}"),
             Error::Inspecting => write!(f, "journal: opened for inspection only; it cannot write"),
             Error::LooseDirectory(p) => write!(
                 f,
@@ -430,34 +436,60 @@ fn claim_writer(path: &Path) -> Result<std::fs::File, Error> {
 /// Take over a writer lock handed across an `exec` (A-139 S14 steps 6 and 7). `lock` must be
 /// an open file of this journal's `-lock` file: the path is checked as [`claim_writer`] checks
 /// it, and its device and inode must be the ones `lock` has open, so a lock on any other file
-/// is refused before SQLite opens anything. The lock is then taken on `lock` itself. `flock`
-/// belongs to the open file, so when the handover kept it held this is a no-op, and when
-/// another open file holds it this is [`Error::Locked`], as for a second writer. A refused
-/// `lock` is closed, which drops the lock if it held one: step 8's rollback starts the restored
-/// image without the handover, so it claims afresh.
+/// is refused before SQLite opens anything. A lock file group or others can reach is narrowed
+/// to `0600` through `lock`, as a claim narrows it.
+///
+/// The lock must still be held across the handover, and that is checked, not assumed: a probe
+/// opened on the path must find it taken. A free lock means step 6 handed over the wrong open
+/// file or the old image let go early, and a second writer could have claimed, reserved and
+/// exited in the gap, so it is refused ([`Error::HandoverLock`]) rather than taken afresh.
+/// Then the lock is taken on `lock` itself: `flock` belongs to the open file, so when it is
+/// the one the old image held this is a no-op, and when another open file holds it this is
+/// [`Error::Locked`], as for a second writer. A holder letting go between the probe and that
+/// is itself a drop inside the window, and is taken.
+///
+/// A refused `lock` is closed, which drops the lock if it held one: step 8's rollback starts
+/// the restored image without the handover, so it claims afresh.
 #[cfg(unix)]
 fn adopt_writer(path: &Path, lock: std::fs::File) -> Result<std::fs::File, Error> {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let lp = lock_path(path);
     let shown = || lp.display().to_string();
+    let refuse = |why: String| Error::HandoverLock(format!("{}: {why}", shown()));
     let named = match std::fs::symlink_metadata(&lp) {
         Ok(m) if m.file_type().is_file() => m,
         Ok(_) => return Err(Error::NotAFile(shown())),
         Err(e) => return Err(Error::Db(format!("{}: {e}", shown()))),
     };
-    let held = lock
-        .metadata()
-        .map_err(|e| Error::Db(format!("{}: handed-over lock: {e}", shown())))?;
-    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
-        return Err(Error::Db(format!(
-            "{}: the handed-over lock is another file (inode {}:{}, not {}:{})",
-            shown(),
-            held.dev(),
-            held.ino(),
+    let held = lock.metadata().map_err(|e| Error::Db(format!("{}: handed-over lock: {e}", shown())))?;
+    let id = (held.dev(), held.ino());
+    if id != (named.dev(), named.ino()) {
+        return Err(refuse(format!(
+            "the handed-over lock is another file (inode {}:{}, not {}:{})",
+            id.0,
+            id.1,
             named.dev(),
             named.ino()
         )));
     }
+    if held.permissions().mode() & 0o077 != 0 {
+        lock.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|_| Error::Permissions(shown()))?;
+    }
+    let probe = std::fs::File::open(&lp).map_err(|e| Error::Db(format!("{}: probe: {e}", shown())))?;
+    let probed = probe.metadata().map_err(|e| Error::Db(format!("{}: probe: {e}", shown())))?;
+    if (probed.dev(), probed.ino()) != id {
+        return Err(refuse("the lock file was replaced during the handover".into()));
+    }
+    match probe.try_lock() {
+        Ok(()) => {
+            let _ = probe.unlock();
+            return Err(refuse("the writer lock was dropped across the handover".into()));
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Err(std::fs::TryLockError::Error(e)) => return Err(Error::Db(format!("{}: probe lock: {e}", shown()))),
+    }
+    drop(probe);
     match lock.try_lock() {
         Ok(()) => Ok(lock),
         Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked(path.display().to_string())),
