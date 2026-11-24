@@ -469,6 +469,9 @@ file, not adds one, so the safe gap is the reverse one.
     - link rewriting by `kb move`;
     - every audit rule, each with a fixture that must fail.
 
+    Run them from the repository root with
+    `python3 -I -m unittest discover -s tools/kb/tests -t tools/kb` (the
+    test modules are a package, so the top level must be `tools/kb`).
     `ci.sh` runs them.
 13. **Moves keep history.** `git log --follow` on each moved note reaches its
     pre-move history. This holds by construction (§8.2: a pure-rename commit

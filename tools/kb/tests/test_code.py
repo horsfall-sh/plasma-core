@@ -7,10 +7,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
+import tempfile
 import unittest
 
-from kblib import code, config, keyword
+from pathlib import Path
+
+from kblib import code, config, keyword, lane
 
 from .test_keyword import KwFixture
 
@@ -222,6 +226,7 @@ class TestCtags(CodeFixture):
         ]
         exe.write_text("#!/bin/sh\n"
                        "if [ \"$1\" = --version ]; then echo 'Universal Ctags 6.0.0'; exit 0; fi\n"
+                       f"echo \"$1\" > {self.tmp / 'argv1'}\n"
                        "cat >/dev/null\n"
                        + "".join(f"echo '{json.dumps(t)}'\n" for t in tags))
         exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
@@ -238,6 +243,10 @@ class TestCtags(CodeFixture):
         self.assertEqual(names(idx["files"]["crypto/src/seal.rs"]["defs"]), ["FromCtags"])
         self.assertEqual(names(idx["files"]["conformance/verify/check.go"]["defs"]), ["Run", "Checker.Walk"])
         self.assertTrue(idx["files"]["crypto/src/seal.rs"]["uses"])
+
+    def test_repo_option_files_are_not_loaded(self):
+        self.build()
+        self.assertEqual((self.tmp / "argv1").read_text().strip(), "--options=NONE")
 
     def test_ctags_vanishing_forces_full_rebuild(self):
         self.build()
@@ -308,6 +317,97 @@ class TestMalformedIndex(CodeFixture):
         idx["defs_from"] = "guess"
         p.write_text(json.dumps(idx))
         self.assertEqual(self.kb("code", "update")[0], 2)
+
+
+class TestSymlinks(CodeFixture):
+    """A tracked or overlay symlink is never read into .kb/, in either lane."""
+
+    def setUp(self):
+        super().setUp()
+        self.secret = self.tmp / "outside"
+        self.secret.mkdir()
+        (self.secret / "key.rs").write_text("fn leaked_secret_symbol() {}\n")
+        (self.secret / "key.md").write_text("# Leak\n\nleakedsecretword\n")
+        os.symlink(self.secret / "key.rs", self.root / "crypto/src/link.rs")
+        os.symlink(self.secret / "key.md", self.root / "knowledge/store/found/link.md")
+        os.symlink(self.secret, self.root / "crypto/linkdir")
+        (self.secret / "inner.rs").write_text("fn leaked_via_dir() {}\n")
+
+    def test_code_lane_skips_symlinks(self):
+        t = self.tracked()
+        self.assertIn("crypto/src/link.rs", t)
+        idx = self.build()
+        self.assertNotIn("crypto/src/link.rs", idx["files"])
+        self.assertNotIn("leaked", (code.index_path(self.cfg())).read_text())
+
+    def test_keyword_lane_skips_symlinks(self):
+        idx = keyword.build(self.cfg(), self.tracked())
+        self.assertNotIn("knowledge/store/found/link.md", idx["files"])
+        self.assertEqual(keyword.search(idx, "leakedsecretword"), [])
+
+    def test_overlay_symlink_skipped(self):
+        ov = self.tmp / "overlay"
+        ov.mkdir()
+        (ov / "real.md").write_text("# Real\n\nplatypus\n")
+        os.symlink(self.secret / "key.md", ov / "link.md")
+        os.symlink(self.secret, ov / "linkdir")
+        self.write("knowledge/kb.local.toml", f'overlay = ["{ov}"]\n')
+        idx = keyword.build(self.cfg(), self.tracked())
+        self.assertEqual(sorted(idx["files"]).count("overlay/0/link.md"), 0)
+        self.assertIn("overlay/0/real.md", idx["files"])
+        self.assertEqual([k for k in idx["files"] if "link" in k], [])
+
+    def test_anchor_symlink_skipped(self):
+        os.symlink(self.secret / "key.md", self.root / "docs-link.md")
+        self.anchor_rows.append("| [docs-link.md](../docs-link.md) | core-wire |")
+        self.audit()
+        idx = keyword.build(self.cfg(), self.tracked())
+        self.assertNotIn("docs-link.md", idx["files"])
+
+
+class TestRegularFile(unittest.TestCase):
+    """Both halves of lane.regular_file stand on their own."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kb-rf-"))
+        (self.tmp / "root").mkdir()
+        (self.tmp / "out").mkdir()
+        (self.tmp / "root" / "a.rs").write_text("x")
+        (self.tmp / "out" / "b.rs").write_text("x")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_symlink_inside_root_refused(self):
+        os.symlink(self.tmp / "root" / "a.rs", self.tmp / "root" / "l.rs")
+        self.assertTrue(lane.regular_file(self.tmp / "root" / "a.rs", self.tmp / "root"))
+        self.assertFalse(lane.regular_file(self.tmp / "root" / "l.rs", self.tmp / "root"))
+
+    def test_file_under_symlinked_dir_refused(self):
+        os.symlink(self.tmp / "out", self.tmp / "root" / "d")
+        self.assertFalse(lane.regular_file(self.tmp / "root" / "d" / "b.rs", self.tmp / "root"))
+
+
+class TestCursorShape(CodeFixture):
+    """A cursor that is not a full hex sha is malformed, so it never reaches git as an argument."""
+
+    def test_option_shaped_cursor_refused(self):
+        for lane_cmd, mod in (("index", keyword), ("code", code)):
+            mod.build(self.cfg(), self.tracked())
+            p = mod.index_path(self.cfg())
+            for bad in ("--help", "HEAD", "abc123", "g" * 40):
+                idx = json.loads(p.read_text())
+                idx["cursor"] = bad
+                p.write_text(json.dumps(idx))
+                with self.subTest(lane=lane_cmd, cursor=bad):
+                    rc, _out, err = self.kb(lane_cmd, "status")
+                    self.assertEqual(rc, 2, err)
+                    self.assertIn("malformed cursor", err)
+
+    def test_real_sha_cursor_accepted(self):
+        self.commit("one")
+        keyword.build(self.cfg(), self.tracked())
+        self.assertEqual(self.kb("index", "status")[0], 0)
 
 
 class TestFieldPathValues(KwFixture):

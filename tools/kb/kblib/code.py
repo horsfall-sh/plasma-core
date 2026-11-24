@@ -6,6 +6,11 @@ by name resolution, so every call edge is APPROXIMATE and says so. When
 Universal Ctags is on PATH, definitions come from it instead; uses and calls
 always come from the extractor here. Each symbol maps to a topic through the
 `code` lists in kb.toml (§3) and to the notes whose `code:` field names its file.
+
+Known limits of the regex extractor: a definition must start its line (so
+`trait T { fn f(); }` on one line yields only T); raw strings r#"..."# are
+only partly stripped; calls on macro_rules! lines are skipped. Symlinks are
+never read, in this lane or the keyword lane.
 """
 from __future__ import annotations
 
@@ -211,7 +216,9 @@ def ctags_defs(exe: str, root: Path, rels: list[str]) -> dict[str, list[dict]]:
     """Definitions per file from one ctags run. A failed run is an error, never an empty graph."""
     if not rels:
         return {}
-    r = subprocess.run([exe, "--output-format=json", "--fields=+nK", "-f", "-", "-L", "-"],
+    # --options=NONE must come first: it stops ctags loading ./.ctags.d/*.ctags (and
+    # ~/.ctags.d), which would let the indexed repository steer the run.
+    r = subprocess.run([exe, "--options=NONE", "--output-format=json", "--fields=+nK", "-f", "-", "-L", "-"],
                        cwd=root, input="\n".join(rels) + "\n", capture_output=True, text=True,
                        timeout=600)
     if r.returncode != 0:
@@ -241,7 +248,7 @@ def corpus(cfg: Config, tracked: list[str]) -> list[str]:
     return sorted(
         rel for rel in tracked
         if Path(rel).suffix in EXTS and not SKIP_DIRS.intersection(Path(rel).parts[:-1])
-        and (cfg.root / rel).is_file()
+        and lane.regular_file(cfg.root / rel, cfg.root)
     )
 
 

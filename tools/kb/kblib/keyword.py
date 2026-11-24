@@ -140,9 +140,9 @@ def _anchor_targets(cfg: Config) -> list[Path]:
         return []
     out = []
     for _n, target in links.relative_links(text):
-        p = (cfg.anchors.parent / target.split("#", 1)[0]).resolve()
-        if p.is_file() and (p == cfg.root or cfg.root in p.parents):
-            out.append(p)
+        q = cfg.anchors.parent / target.split("#", 1)[0]
+        if lane.regular_file(q, cfg.root):
+            out.append(q.resolve())
     return out
 
 
@@ -152,7 +152,7 @@ def corpus(cfg: Config, tracked: list[str]) -> list[Source]:
     store = cfg.store.relative_to(cfg.root).as_posix() + "/"
     tracked_set = set(tracked)
     for rel in tracked:
-        if rel.startswith(store) and Path(rel).suffix in EXTS:
+        if rel.startswith(store) and Path(rel).suffix in EXTS and lane.regular_file(cfg.root / rel, cfg.root):
             seen[rel] = Source(rel, cfg.root / rel, "repo")
     for p in _anchor_targets(cfg):
         rel = p.relative_to(cfg.root).as_posix()
@@ -163,7 +163,8 @@ def corpus(cfg: Config, tracked: list[str]) -> list[Source]:
             continue
         for p in sorted(root.rglob("*")):
             rel = p.relative_to(root)
-            if p.is_file() and p.suffix in EXTS and not any(s.startswith(".") for s in rel.parts):
+            if (p.suffix in EXTS and not any(s.startswith(".") for s in rel.parts)
+                    and lane.regular_file(p, root)):
                 key = f"overlay/{i}/{rel.as_posix()}"
                 seen[key] = Source(key, p, "overlay")
     return [seen[k] for k in sorted(seen)]

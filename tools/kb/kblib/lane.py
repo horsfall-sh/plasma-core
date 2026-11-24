@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,23 @@ from .config import Config, ConfigError
 
 INDEX_DIR = ".kb"
 FILE_KEYS = ("origin", "hash", "mtime", "size")
+_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
+def regular_file(path: Path, within: Path) -> bool:
+    """A regular file that is no symlink and resolves inside `within`.
+
+    An index reads what it lists, so a tracked or overlay symlink pointing
+    elsewhere (~/.ssh, /etc) must never be read into .kb/.
+    """
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        real = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    within = within.resolve()
+    return within in real.parents
 
 
 def index_path(cfg: Config, name: str) -> Path:
@@ -27,7 +45,8 @@ def index_path(cfg: Config, name: str) -> Path:
 def head(root: Path) -> str | None:
     r = subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", "HEAD"],
                        capture_output=True, text=True)
-    return (r.stdout.strip() or None) if r.returncode == 0 else None
+    out = r.stdout.strip()
+    return out if r.returncode == 0 and _SHA.match(out) else None
 
 
 def stat(p: Path) -> tuple[int, int]:
@@ -80,7 +99,7 @@ def load(cfg: Config, name: str, version: int, entry_keys: tuple[str, ...]) -> d
     files = idx.get("files")
     cursor = idx.get("cursor")
     bad = None
-    if cursor is not None and not isinstance(cursor, str):
+    if cursor is not None and not (isinstance(cursor, str) and _SHA.match(cursor)):
         bad = "cursor"
     elif not isinstance(files, dict):
         bad = "files"
@@ -132,6 +151,7 @@ def staleness(cfg: Config, lane: str, idx: dict | None,
     if cur != now:
         behind = None
         if cur and now:
+            # Both are checked hex shas (load and head), so neither can read as an option.
             anc = subprocess.run(["git", "-C", str(cfg.root), "merge-base", "--is-ancestor", cur, now],
                                  capture_output=True)
             r = subprocess.run(["git", "-C", str(cfg.root), "rev-list", "--count", f"{cur}..{now}"],
