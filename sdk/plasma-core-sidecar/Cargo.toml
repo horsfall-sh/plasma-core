@@ -28,6 +28,10 @@ rustix = { workspace = true, features = ["fs"] } # F_GET_SEALS on the stdin carr
 sha2.workspace = true
 plasma-core-fdpass = { path = "../plasma-core-fdpass" } # step 7 adopts the handed-over fds (D87: its one unsafe)
 
+[features]
+# a139 T3 acceptance only (goldcloaks): fault hooks read PLASMA_CORE_T3_FAULT. Never in a release build.
+t3-faults = []
+
 [dev-dependencies]
 rustix = { workspace = true, features = ["fs"] } # memfd_create for the step 7 adopt test only; a feature, not a crate
 plasma-core-client = { path = "../plasma-core-client", features = ["testkit"] } # the shared test rig sets the signer's clock

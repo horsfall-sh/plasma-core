@@ -211,6 +211,9 @@ fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<Step7, String> {
     // back and the old binary claims the lock afresh. Never a retry of the adopt, and never a
     // fresh claim by this binary (red-keep T3-b.4a).
     let signer = set.open_signer_adopted(lock)?;
+    // The "bad inherited state" fixture: everything adopted and the journal open, then a local
+    // check fails, so the rollback must release what the successor already holds.
+    plasma_core_sidecar::fault::fail("fail-step7")?;
     selfupdate::within_cap("step 7's local checks", started, LOCAL_CHECK_CAP).map_err(|e| e.to_string())?;
     Ok(Step7 {
         set,
@@ -567,6 +570,8 @@ fn dispatch(cmd: &str, args: Vec<String>, succ: Option<Successor>) -> Result<(),
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = if argv.is_empty() { String::new() } else { argv.remove(0) };
+    // A `t3-faults` build refuses a bad PLASMA_CORE_T3_FAULT before anything runs; a no-op otherwise.
+    plasma_core_sidecar::fault::check_env();
     // a139 step 7 starts here, ahead of everything else, while this is the only thread.
     let succ = if cmd == "run" {
         successor()

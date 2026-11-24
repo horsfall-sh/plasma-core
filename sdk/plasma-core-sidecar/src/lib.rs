@@ -18,6 +18,7 @@
 
 pub mod admin;
 pub mod config;
+pub mod fault;
 pub mod mcp;
 pub mod render;
 pub mod rpc;

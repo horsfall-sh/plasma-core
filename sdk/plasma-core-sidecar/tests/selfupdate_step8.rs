@@ -20,6 +20,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use plasma_core_client::journal::Journal;
+use plasma_core_sidecar::fault::ENV_T3_FAULT;
 use plasma_core_sidecar::selfupdate::{
     ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, McpResume, set_cloexec,
 };
@@ -390,8 +391,10 @@ fn a_bad_resume_or_carry_rolls_back() {
 /// What step 6 hands over is adopted: the socket at `--socket` and the journal's writer lock,
 /// held through the open file this process shares with the child. Step 7 passes and the
 /// successor serves; the test then stops it.
-fn a_good_handover_passes_step_7() {
-    let c = case("good");
+/// With `fault` set, the same run carries `PLASMA_CORE_T3_FAULT`: a build without `t3-faults` must
+/// ignore it and pass step 7 all the same (no fault path in a release binary).
+fn a_good_handover_passes_step_7(fault: Option<&str>) {
+    let c = case(if fault.is_some() { "good-fault" } else { "good" });
     c.init();
     let listen = UnixListener::bind(&c.sock).unwrap();
     let lock = fs::OpenOptions::new()
@@ -402,12 +405,16 @@ fn a_good_handover_passes_step_7() {
     lock.try_lock().unwrap();
     hand(&listen);
     hand(&lock);
+    let mut env = vec![
+        (ENV_LISTEN_FD, hv(&listen)),
+        (ENV_LOCK_FD, hv(&lock)),
+        (ENV_MCP_RESUME, resume("2025-06-18")),
+    ];
+    if let Some(f) = fault {
+        env.push((ENV_T3_FAULT, f.to_string()));
+    }
     let mut child = c
-        .cmd(&[
-            (ENV_LISTEN_FD, hv(&listen)),
-            (ENV_LOCK_FD, hv(&lock)),
-            (ENV_MCP_RESUME, resume("2025-06-18")),
-        ])
+        .cmd(&env)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -445,7 +452,48 @@ fn a_good_handover_passes_step_7() {
     assert!(serving, "not serving within 30 s:\n{}", seen.join("\n"));
     assert!(passed, "{}", seen.join("\n"));
     assert!(!seen.iter().any(|l| l.contains("step 7 failed")), "{}", seen.join("\n"));
-    println!("ok: good handover: step 7 passed and the successor serves");
+    assert!(!seen.iter().any(|l| l.starts_with("t3-fault ")), "{}", seen.join("\n"));
+    println!("ok: good handover (fault var {fault:?}): step 7 passed and the successor serves");
+}
+
+/// `t3-faults` builds only: the "bad inherited state" fixture. Step 7 adopts everything and
+/// opens the journal, then fails; step 8 rolls back with the argv kept, the markers bracket the
+/// failure, and the writer lock is free once this process lets go.
+#[cfg(feature = "t3-faults")]
+fn the_fail_step7_fault_rolls_back() {
+    let c = case("fail-step7");
+    c.init();
+    let (listen, lock) = good_fds(&c);
+    let cmd = c.cmd(&[
+        (ENV_LISTEN_FD, hv(&listen)),
+        (ENV_LOCK_FD, hv(&lock)),
+        (ENV_MCP_RESUME, resume("2025-06-18")),
+        (ENV_T3_FAULT, "fail-step7".into()),
+    ]);
+    let o = bounded(cmd);
+    set_cloexec(listen.as_fd(), true).unwrap();
+    set_cloexec(lock.as_fd(), true).unwrap();
+    let (out, err) = text(&o);
+    assert!(o.status.success(), "{out}\n{err}");
+    let at = |edge: &str| {
+        err.lines()
+            .position(|l| l.starts_with(&format!("t3-fault fail-step7 {edge} ")))
+            .unwrap_or_else(|| panic!("no {edge} marker: {err}"))
+    };
+    let failed = err
+        .lines()
+        .position(|l| l.contains("step 7 failed: t3-fault fail-step7"))
+        .expect(&err);
+    assert!(at("start") < at("end") && at("end") < failed, "{err}");
+    assert_eq!(rolled(&out)[2], "unset", "no handover variable reaches the old binary");
+    drop(lock);
+    let fresh = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(c.home.join("journal.sqlite-lock"))
+        .unwrap();
+    fresh.try_lock().expect("the writer lock is free after the rollback");
+    println!("ok: fail-step7 fault: markers, rolled back, lock free");
 }
 
 /// A good handover, but the argv carries a flag this binary rejects (one renamed or removed
@@ -524,6 +572,10 @@ fn main() {
     a_stdio_successor_replays_the_carry();
     a_bad_resume_or_carry_rolls_back();
     a_rejected_flag_after_a_good_handover_rolls_back();
-    a_good_handover_passes_step_7();
+    a_good_handover_passes_step_7(None);
+    #[cfg(not(feature = "t3-faults"))]
+    a_good_handover_passes_step_7(Some("fail-step7"));
+    #[cfg(feature = "t3-faults")]
+    the_fail_step7_fault_rolls_back();
     println!("ok: all T3-b.4b successor start cases passed");
 }
