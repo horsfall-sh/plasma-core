@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import os
@@ -228,6 +229,47 @@ class ProvidersTest(unittest.TestCase):
             p.call(p.new_conversation("s", []), 10)
         self.assertEqual(len(timeouts), 2)
         self.assertIn("deadline", str(cm.exception))
+
+    def test_ollama_slow_500_is_the_servers_timeout_and_not_retried(self):
+        now, calls, logs = [0.0], [], []
+
+        def slow_500(req, timeout):
+            calls.append(timeout)
+            now[0] += 200                                               # > half of the 300 s timeout
+            raise urllib.error.HTTPError(req.full_url, 500, "err", {}, None)
+        p = OllamaChatProvider("http://x:11434", "m", opener=slow_500, timeout=300, clock=lambda: now[0],
+                               sleep=lambda w: self.fail("a slow 500 is not retried"),
+                               logger=lambda e, **kw: logs.append((e, kw)))
+        with self.assertRaises(APIStatusFailure) as cm:
+            p.call(p.new_conversation("s", []), 10)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("not retried", str(cm.exception))
+        self.assertEqual(logs, [("ollama_slow_500", {"latency_s": 200.0, "timeout_s": 300})])
+
+        def fast_500(req, timeout):                                     # a quick 500 is transient
+            calls.append(timeout)
+            now[0] += 1
+            raise urllib.error.HTTPError(req.full_url, 500, "err", {}, None)
+        p = OllamaChatProvider("http://x:11434", "m", opener=fast_500, backoff=(1,), sleep=lambda w: None,
+                               clock=lambda: now[0], logger=lambda e, **kw: None)
+        with self.assertRaises(APIStatusFailure):
+            p.call(p.new_conversation("s", []), 10)
+        self.assertEqual(len(calls), 3)                                 # 1 + one retry
+
+    def test_agent_refuses_a_max_predict_below_one(self):
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        spec = importlib.util.spec_from_file_location(
+            "api_agent", os.path.join(here, "..", "examples", "api-agent", "agent.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        base = ["--ledger", "x", "--total-stop", "1", "--target-date", "2026-12-03", "--push-suffix=-t"]
+        for bad in ("0", "-5"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit) as cm, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                mod.main(base + ["--max-predict", bad])
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("--max-predict must be at least 1", err.getvalue())
 
     def test_ollama_backoff_never_waits_past_the_deadline(self):
         now, waits = [0.0], []

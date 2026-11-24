@@ -71,8 +71,11 @@ class LoopTest(unittest.TestCase):
 
     def test_provider_sees_deadline_and_a_failure_at_it_is_a_timeout(self):
         a = self.agent([APIStatusFailure("ollama timeout after 0s")])
+        seen, call = [], a.p.call
+        a.p.call = lambda conv, mt: (seen.append(a.p.deadline), call(conv, mt))[1]
         r = a.run_task("x", "t", timeout_s=0.5)
-        self.assertIsNotNone(a.p.deadline)
+        self.assertIsNotNone(seen[0])                                   # set while the task runs
+        self.assertIsNone(a.p.deadline)                                 # and reset when it ends
         self.assertEqual(r.status, "timeout")
         a = self.agent([APIStatusFailure("ollama status 400")])
         self.assertEqual(a.run_task("x", "t", timeout_s=3600).status, "api_error")

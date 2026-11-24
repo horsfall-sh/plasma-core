@@ -90,6 +90,7 @@ class Agent:
         finally:
             self.state = "idle"
             self.progress = {}
+            self.p.deadline = None      # a later direct call must not inherit this task's deadline
 
     def _run(self, conv, r, task_id):
         while True:
