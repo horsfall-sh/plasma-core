@@ -25,7 +25,7 @@
 //! ticker holding a `Sender` made "every sender dropped" stop meaning "every caller gone".
 
 use std::ffi::OsString;
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Cursor, Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -36,7 +36,7 @@ use plasma_core_client::signer::{Signer, Upkeep};
 use plasma_core_proto::request::Status;
 use plasma_core_sidecar::admin::{self, Fail};
 use plasma_core_sidecar::rpc::{Dispatch, INTERNAL_ERROR, RpcError};
-use plasma_core_sidecar::selfupdate::{self, Adopted, ExecPlan, Inherited, LOCAL_CHECK_CAP};
+use plasma_core_sidecar::selfupdate::{self, Adopted, ExecPlan, Inherited, LOCAL_CHECK_CAP, McpResume};
 use plasma_core_sidecar::settings::{self, Argv, Flags, Settings};
 use plasma_core_sidecar::{Service, socket};
 
@@ -174,23 +174,26 @@ fn successor() -> Option<Successor> {
 /// Step 7, the rest, before any thread and before the bus is called: the transports match what
 /// was handed over, the config resolves **without** migrating (a rollback may still run a binary
 /// that refuses schema 2), the journal opens on the handed-over writer lock, and all of it fits
-/// in [`LOCAL_CHECK_CAP`]. On an error every adopted fd has been dropped, and so closed, by the
-/// time this returns.
-fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<(Settings, Signer<HttpLink>, UnixListener), String> {
+/// in [`LOCAL_CHECK_CAP`]. The MCP session resumes rather than restarts: this binary must serve
+/// the protocol revision the old one negotiated ([`McpResume::check`]), and the stdin bytes the
+/// old reader held past the last whole message come back from the sealed carry
+/// ([`selfupdate::read_carry`]) to be read before stdin itself. On an error every adopted fd has
+/// been dropped, and so closed, by the time this returns.
+fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<Step7, String> {
     let Successor {
         inherited,
         adopted: Adopted { listen, lock, carry },
         started,
     } = s;
-    // Fail closed until the carry replay and the MCP resume are wired (T3-b.4c): a successor
-    // that served stdio without them would drop the bytes in the carry and answer an MCP client
-    // that never re-initialises as if it were new. The old binary keeps serving instead.
-    if t.stdio || carry.is_some() {
-        return Err(format!(
-            "an MCP stdio session (state {:?}) is not carried across an update yet",
-            inherited.mcp_resume
-        ));
-    }
+    let resume =
+        McpResume::check(&inherited.mcp_resume, plasma_core_sidecar::mcp::PROTOCOL_VERSION).map_err(|e| e.to_string())?;
+    // A carry is stdin's, so it needs a stdio transport to be replayed on; without one its bytes
+    // would be dropped, and the old binary, which still has them, keeps serving instead.
+    let carried = match carry {
+        Some(_) if !t.stdio => return Err("step 6 handed over a stdin carry, but this run has no --mcp-stdio".into()),
+        Some(c) => selfupdate::read_carry(c).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
     let want = t
         .socket
         .as_ref()
@@ -209,7 +212,23 @@ fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<(Settings, Signer<Htt
     // fresh claim by this binary (red-keep T3-b.4a).
     let signer = set.open_signer_adopted(lock)?;
     selfupdate::within_cap("step 7's local checks", started, LOCAL_CHECK_CAP).map_err(|e| e.to_string())?;
-    Ok((set, signer, listen))
+    Ok(Step7 {
+        set,
+        signer,
+        listen,
+        resume,
+        carried,
+    })
+}
+
+/// What step 7 hands to [`run`] when it passes.
+struct Step7 {
+    set: Settings,
+    signer: Signer<HttpLink>,
+    listen: UnixListener,
+    resume: McpResume,
+    /// The carry's bytes, replayed on stdio before stdin; empty when nothing was carried.
+    carried: Vec<u8>,
 }
 
 /// Step 8: step 7 failed, so roll back to the `.bak` step 6 named, with the original argv and
@@ -236,14 +255,21 @@ fn step8(why: &str) -> ! {
 }
 
 fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
-    let (set, mut signer, mut handed) = match succ {
+    let (set, mut signer, mut handed, carried) = match succ {
         None => {
             let set = resolved(a)?;
             let signer = set.open_signer().map_err(Fail::Usage)?;
-            (set, signer, None)
+            (set, signer, None, Vec::new())
         }
         Some(s) => match step7(a, &t, s) {
-            Ok((set, signer, listen)) => (set, signer, Some(listen)),
+            Ok(p) => {
+                eprintln!(
+                    "plasma-core-sidecar: resumed MCP {}, {} carried bytes",
+                    p.resume.protocol_version,
+                    p.carried.len()
+                );
+                (p.set, p.signer, Some(p.listen), p.carried)
+            }
             Err(why) => step8(&why),
         },
     };
@@ -332,7 +358,10 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
             let stop = jobs.clone();
             let mut proxy = Proxy::new(jobs);
             let out = std::io::stdout();
-            if let Err(e) = plasma_core_sidecar::serve(&mut proxy, BufReader::new(std::io::stdin()), out.lock()) {
+            // A successor reads what the old process had buffered first, then stdin where the
+            // old reader stopped (a139 step 7): the client sees one unbroken stream.
+            let input = BufReader::new(Cursor::new(carried).chain(std::io::stdin()));
+            if let Err(e) = plasma_core_sidecar::serve(&mut proxy, input, out.lock()) {
                 eprintln!("plasma-core-sidecar: stdio ended: {e}");
             }
             let _ = stop.send(Job::Stop);

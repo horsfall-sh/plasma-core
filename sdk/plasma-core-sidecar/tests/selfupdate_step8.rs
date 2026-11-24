@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! a139 T3-b.4b: the successor start in `main`, end to end, on the real binary.
+//! a139 T3-b.4b/4c: the successor start in `main`, end to end, on the real binary.
 //!
 //! Each case copies the built `plasma-core-sidecar` into a fresh directory with a `.bak` beside it,
 //! hands it fds as step 6 would (`CLOEXEC` cleared, `<fd>:<dev>:<ino>` in the environment) and
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use plasma_core_client::journal::Journal;
 use plasma_core_sidecar::selfupdate::{
-    ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, set_cloexec,
+    ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, McpResume, set_cloexec,
 };
 use plasma_core_sidecar::settings::journal_path;
 
@@ -199,7 +199,7 @@ fn a_refused_writer_lock_rolls_back_and_never_claims() {
     let o = bounded(c.cmd(&[
         (ENV_LISTEN_FD, hv(&listen)),
         (ENV_LOCK_FD, hv(&stranger)),
-        (ENV_MCP_RESUME, "2025-06-18".into()),
+        (ENV_MCP_RESUME, resume("2025-06-18")),
     ]));
     let (out, err) = text(&o);
     assert!(o.status.success(), "{out}\n{err}");
@@ -225,7 +225,7 @@ fn a_stray_handed_fd_fails_closed() {
     let o = bounded(c.cmd(&[
         (ENV_LISTEN_FD, hv(&listen)),
         (ENV_LOCK_FD, hv(&unlocked)),
-        (ENV_MCP_RESUME, "2025-06-18".into()),
+        (ENV_MCP_RESUME, resume("2025-06-18")),
     ]));
     let (out, err) = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}\n{err}");
@@ -237,11 +237,17 @@ fn a_stray_handed_fd_fails_closed() {
     println!("ok: stray handed fd: exit 1, name untouched");
 }
 
-/// A stdio session cannot be carried yet (T3-b.4c), so a successor asked to serve one rolls
-/// back rather than drop the carry and the MCP state.
-fn a_stdio_successor_rolls_back() {
-    let c = case("stdio");
-    c.init();
+/// [`ENV_MCP_RESUME`] as step 6 writes it.
+fn resume(version: &str) -> String {
+    McpResume {
+        protocol_version: version.into(),
+        capabilities: serde_json::json!({}),
+    }
+    .encode()
+}
+
+/// The socket and the writer lock, as a good step 6 hands them over.
+fn good_fds(c: &Case) -> (UnixListener, fs::File) {
     let listen = UnixListener::bind(&c.sock).unwrap();
     let lock = fs::OpenOptions::new()
         .read(true)
@@ -251,18 +257,134 @@ fn a_stdio_successor_rolls_back() {
     lock.try_lock().unwrap();
     hand(&listen);
     hand(&lock);
+    (listen, lock)
+}
+
+/// A memfd holding `bytes`, sealed as step 6 seals the carry when `seal` is set.
+fn carry(bytes: &[u8], seal: bool) -> fs::File {
+    use rustix::fs::{MemfdFlags, SealFlags};
+    let fd = rustix::fs::memfd_create("plasma-core-carry", MemfdFlags::ALLOW_SEALING).unwrap();
+    let f = fs::File::from(fd);
+    std::io::Write::write_all(&mut &f, bytes).unwrap();
+    if seal {
+        rustix::fs::fcntl_add_seals(&f, SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK).unwrap();
+    }
+    hand(&f);
+    f
+}
+
+/// The MCP session resumes across the update: the client sent `initialize` to the old process
+/// only. The carry holds one whole request and the start of the next; stdin holds the rest. The
+/// successor answers both, in order, with no `initialize` of its own, then stops on EOF.
+fn a_stdio_successor_replays_the_carry() {
+    let c = case("stdio");
+    c.init();
+    let (listen, lock) = good_fds(&c);
+    let first = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#;
+    let second = r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#;
+    let (head, tail) = second.split_at(12);
+    let carried = carry(format!("{first}\n{head}").as_bytes(), true);
+    let stdin = c.dir.join("stdin");
+    fs::write(&stdin, format!("{tail}\n")).unwrap();
     let mut cmd = c.cmd(&[
         (ENV_LISTEN_FD, hv(&listen)),
         (ENV_LOCK_FD, hv(&lock)),
-        (ENV_MCP_RESUME, "2025-06-18".into()),
+        (ENV_STDIN_CARRY, hv(&carried)),
+        (ENV_MCP_RESUME, resume("2025-06-18")),
     ]);
-    cmd.arg("--mcp-stdio").stdin(Stdio::null());
+    cmd.arg("--mcp-stdio").stdin(fs::File::open(&stdin).unwrap());
     let o = bounded(cmd);
+    for f in [listen.as_fd(), lock.as_fd(), carried.as_fd()] {
+        set_cloexec(f, true).unwrap();
+    }
     let (out, err) = text(&o);
-    assert!(o.status.success(), "{out}\n{err}");
-    assert!(err.contains("is not carried across an update yet"), "{err}");
-    assert!(rolled(&out)[0].ends_with("--mcp-stdio"), "{out}");
-    println!("ok: stdio successor: rolled back");
+    assert!(err.contains("step 7 passed"), "{err}");
+    assert!(
+        err.contains(&format!(
+            "resumed MCP 2025-06-18, {} carried bytes",
+            first.len() + 1 + 12
+        )),
+        "{err}"
+    );
+    let ids: Vec<serde_json::Value> = out
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect();
+    assert_eq!(ids.len(), 2, "{out}");
+    assert_eq!(ids[0]["id"], 7, "{out}");
+    assert!(
+        ids[0]["result"]["tools"].is_array(),
+        "the carried request is answered: {out}"
+    );
+    assert_eq!(ids[1]["id"], 8, "{out}");
+    assert_eq!(
+        ids[1]["result"],
+        serde_json::json!({}),
+        "the split request is answered: {out}"
+    );
+    println!("ok: stdio successor: carry replayed, no initialize");
+}
+
+/// Each way the MCP state or the carry can be wrong rolls back, original argv kept.
+fn a_bad_resume_or_carry_rolls_back() {
+    let line = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}
+"#;
+    let cases: [(&str, String, Option<bool>, bool, &str); 4] = [
+        (
+            "version",
+            resume("1999-01-01"),
+            None,
+            true,
+            "this binary serves \"2025-06-18\"",
+        ),
+        ("notjson", "2025-06-18".into(), None, true, "not JSON"),
+        (
+            "unsealed",
+            resume("2025-06-18"),
+            Some(false),
+            true,
+            "not sealed against write, grow and shrink",
+        ),
+        (
+            "nostdio",
+            resume("2025-06-18"),
+            Some(true),
+            false,
+            "a stdin carry, but this run has no --mcp-stdio",
+        ),
+    ];
+    for (tag, value, sealed, stdio, want) in cases {
+        let c = case(tag);
+        c.init();
+        let (listen, lock) = good_fds(&c);
+        let carried = sealed.map(|s| carry(line, s));
+        let mut env = vec![
+            (ENV_LISTEN_FD, hv(&listen)),
+            (ENV_LOCK_FD, hv(&lock)),
+            (ENV_MCP_RESUME, value),
+        ];
+        if let Some(f) = &carried {
+            env.push((ENV_STDIN_CARRY, hv(f)));
+        }
+        let mut cmd = c.cmd(&env);
+        if stdio {
+            cmd.arg("--mcp-stdio");
+        }
+        cmd.stdin(Stdio::null());
+        let o = bounded(cmd);
+        set_cloexec(listen.as_fd(), true).unwrap();
+        set_cloexec(lock.as_fd(), true).unwrap();
+        if let Some(f) = &carried {
+            set_cloexec(f.as_fd(), true).unwrap();
+        }
+        let (out, err) = text(&o);
+        assert!(o.status.success(), "{tag}: {out}\n{err}");
+        assert!(err.contains("step 7 failed: "), "{tag}: {err}");
+        assert!(err.contains(want), "{tag}: {err}");
+        assert!(!err.contains("step 7 passed"), "{tag}: {err}");
+        assert_eq!(rolled(&out)[0].ends_with("--mcp-stdio"), stdio, "{tag}: {out}");
+        println!("ok: {tag}: rolled back");
+    }
 }
 
 /// What step 6 hands over is adopted: the socket at `--socket` and the journal's writer lock,
@@ -284,7 +406,7 @@ fn a_good_handover_passes_step_7() {
         .cmd(&[
             (ENV_LISTEN_FD, hv(&listen)),
             (ENV_LOCK_FD, hv(&lock)),
-            (ENV_MCP_RESUME, "2025-06-18".into()),
+            (ENV_MCP_RESUME, resume("2025-06-18")),
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -345,7 +467,7 @@ fn a_rejected_flag_after_a_good_handover_rolls_back() {
     let mut cmd = c.cmd(&[
         (ENV_LISTEN_FD, hv(&listen)),
         (ENV_LOCK_FD, hv(&lock)),
-        (ENV_MCP_RESUME, "2025-06-18".into()),
+        (ENV_MCP_RESUME, resume("2025-06-18")),
     ]);
     cmd.arg("--bogus");
     let o = bounded(cmd);
@@ -363,6 +485,15 @@ fn a_rejected_flag_after_a_good_handover_rolls_back() {
     assert_eq!(f[1], "unset", "the rollback is not told to roll back again");
     assert_eq!(f[2], "unset", "no handover variable reaches the old binary");
     assert_eq!(c.ino(&c.exe), bak_ino, "the name is the .bak again");
+    // Nothing the successor started still holds the writer lock: once this process lets go,
+    // the old binary can claim it afresh (red-keep T3-b.4b note).
+    drop(lock);
+    let fresh = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(c.home.join("journal.sqlite-lock"))
+        .unwrap();
+    fresh.try_lock().expect("the writer lock is free after the rollback");
     println!("ok: rejected flag after a good handover: rolled back with it");
 }
 
@@ -375,13 +506,23 @@ fn main() {
         std::process::exit(101);
     });
     // Only this test's own handed fds: no other env var leaks in.
-    for v in [ENV_LISTEN_FD, ENV_LOCK_FD, ENV_STDIN_CARRY, ENV_MCP_RESUME, ENV_UPGRADE_FROM] {
-        assert!(std::env::var_os(v).is_none(), "{v} is set in the test's own environment");
+    for v in [
+        ENV_LISTEN_FD,
+        ENV_LOCK_FD,
+        ENV_STDIN_CARRY,
+        ENV_MCP_RESUME,
+        ENV_UPGRADE_FROM,
+    ] {
+        assert!(
+            std::env::var_os(v).is_none(),
+            "{v} is set in the test's own environment"
+        );
     }
     nothing_handed_over_rolls_back_with_the_original_argv();
     a_refused_writer_lock_rolls_back_and_never_claims();
     a_stray_handed_fd_fails_closed();
-    a_stdio_successor_rolls_back();
+    a_stdio_successor_replays_the_carry();
+    a_bad_resume_or_carry_rolls_back();
     a_rejected_flag_after_a_good_handover_rolls_back();
     a_good_handover_passes_step_7();
     println!("ok: all T3-b.4b successor start cases passed");

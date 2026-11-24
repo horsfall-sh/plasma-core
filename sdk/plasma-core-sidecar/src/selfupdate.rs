@@ -839,6 +839,86 @@ pub fn handover_env(
     Ok(env)
 }
 
+/// [`ENV_MCP_RESUME`]: the MCP session the old process negotiated, as one JSON object,
+/// `{"protocolVersion": "<rev>", "capabilities": {...}}`. Step 7 reads the protocol version from
+/// here and never waits on stdin for a second `initialize`: the client sent its only one to the
+/// old process (spec §S14 step 7). The capabilities are carried for the record; the dispatcher
+/// keeps no per-session state ([`crate::mcp::Service`]), so nothing else needs restoring.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpResume {
+    pub protocol_version: String,
+    pub capabilities: serde_json::Value,
+}
+
+impl McpResume {
+    /// The value step 6 puts in [`ENV_MCP_RESUME`].
+    pub fn encode(&self) -> String {
+        serde_json::json!({"protocolVersion": self.protocol_version, "capabilities": self.capabilities}).to_string()
+    }
+
+    /// Step 7's MCP check: the handed-over state parses, and this binary serves the revision the
+    /// old one negotiated (`serves`, [`crate::mcp::PROTOCOL_VERSION`]). Anything else fails
+    /// closed, and step 8 rolls back to the binary that agreed that revision with the client.
+    pub fn check(value: &OsStr, serves: &str) -> Result<McpResume, UpdateError> {
+        let bad = |why: &str| UpdateError::Inherited(format!("{ENV_MCP_RESUME}: {why}"));
+        let text = value.to_str().ok_or_else(|| bad("not UTF-8"))?;
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| bad(&format!("not JSON: {e}")))?;
+        let version = v
+            .get("protocolVersion")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| bad("no protocolVersion string"))?;
+        // Required, as step 6 always writes it: a value without it did not come from step 6.
+        let capabilities = v.get("capabilities").cloned().unwrap_or(serde_json::Value::Null);
+        if !capabilities.is_object() {
+            return Err(bad("capabilities is not an object"));
+        }
+        if version != serves {
+            return Err(bad(&format!(
+                "the session speaks MCP {version:?}; this binary serves {serves:?}"
+            )));
+        }
+        Ok(McpResume {
+            protocol_version: version.to_string(),
+            capabilities,
+        })
+    }
+}
+
+/// The most a carry may hold: one request line ([`crate::rpc::MAX_LINE`]). Step 5.1 stops
+/// reading stdin at a message boundary, so the carry is what the old reader had buffered
+/// past it, well under this.
+pub const CARRY_MAX: usize = crate::rpc::MAX_LINE;
+
+/// Reads the carry step 6 handed over, from its start. Refused unless it is sealed against
+/// write, grow and shrink (spec §S14 step 6: "a sealed memfd"), so the bytes replayed are the
+/// bytes the old process read, and unless it fits in [`CARRY_MAX`].
+pub fn read_carry(carry: File) -> Result<Vec<u8>, UpdateError> {
+    use rustix::fs::SealFlags;
+    let bad = |why: String| UpdateError::Inherited(format!("{ENV_STDIN_CARRY}: {why}"));
+    let seals = rustix::fs::fcntl_get_seals(&carry).map_err(|e| bad(format!("F_GET_SEALS: {e}")))?;
+    let need = SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK;
+    if !seals.contains(need) {
+        return Err(bad(format!(
+            "not sealed against write, grow and shrink (seals {seals:?})"
+        )));
+    }
+    let mut out = Vec::new();
+    let mut at = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = carry.read_at(&mut buf, at).map_err(|e| bad(format!("read: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+        if out.len() > CARRY_MAX {
+            return Err(bad(format!("over {CARRY_MAX} bytes")));
+        }
+        at += n as u64;
+    }
+    Ok(out)
+}
+
 /// What step 6 handed over, as step 7 found it. The fds are still numbers, each with the
 /// identity step 6 named; [`Inherited::adopt`] takes ownership of them.
 #[derive(Debug, Clone, PartialEq, Eq)]

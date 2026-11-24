@@ -24,7 +24,7 @@ serde_json.workspace = true
 hex.workspace = true
 plasma-core-proto = { path = "../../proto/plasma-core-proto" }
 ciborium.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["fs"] } # F_GET_SEALS on the stdin carry (a139 T3-b.4c); a feature, not a crate
 sha2.workspace = true
 plasma-core-fdpass = { path = "../plasma-core-fdpass" } # step 7 adopts the handed-over fds (D87: its one unsafe)
 
