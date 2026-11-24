@@ -46,6 +46,7 @@ class APIStatusFailure(Exception):
 
 class Provider:
     model = "?"
+    deadline = None   # time.monotonic() by which the running task must end; set by the agent loop
 
     def new_conversation(self, system, tools):
         raise NotImplementedError
@@ -216,15 +217,27 @@ class OllamaChatProvider(Provider):
                    the call fails as unbilled;
       load time    every call logs `load_s` (Ollama's load_duration), so the cost of each
                    model switch is measured, not guessed.
+
+    Bounded calls (a small CPU-served model generates ~15 tokens/s, so an unbounded reply
+    outlives any client timeout and then holds the slot while it is retried):
+      max_predict  num_predict is min(max_tokens, max_predict) (default 1024);
+      deadline     each request's timeout is min(timeout, time left to the task deadline),
+                   and no backoff wait runs past it;
+      timeout      a read timeout is not retried: the same request would generate as long
+                   again. A refused or unreachable server still is;
+      think        a reply that carries thinking text although think is False is logged
+                   (`ollama_think_ignored`): the server is not honouring the switch.
     """
 
     RETRY_STATUS = (429, 500, 502, 503)
 
     def __init__(self, base_url, model, think=False, keep_alive="2m", num_ctx=8192, timeout=300,
-                 backoff=(10, 30, 90, 180), opener=None, sleep=time.sleep, logger=None):
+                 backoff=(10, 30, 90, 180), opener=None, sleep=time.sleep, logger=None,
+                 max_predict=1024, clock=time.monotonic):
         self.base_url, self.model = base_url.rstrip("/"), model
         self.think, self.keep_alive, self.num_ctx, self.timeout = think, keep_alive, num_ctx, timeout
         self.backoff, self.sleep = tuple(backoff), sleep
+        self.max_predict, self.clock = max_predict, clock
         self.opener = opener or urllib.request.urlopen
         self.logger = logger or (lambda event, **kw: print(json.dumps({"event": event, **kw}),
                                                            file=sys.stderr, flush=True))
@@ -246,13 +259,20 @@ class OllamaChatProvider(Provider):
     def worst_case_usd(self, conv, max_tokens):
         return 0.0
 
+    def _left(self):
+        return None if self.deadline is None else self.deadline - self.clock()
+
     def _post(self, body):
         req = urllib.request.Request(self.base_url + "/api/chat", data=body,
                                      headers={"Content-Type": "application/json"})
         waits = list(self.backoff)
         while True:
+            left = self._left()
+            if left is not None and left < 1:
+                raise APIStatusFailure("ollama not called: the task deadline has passed")
+            timeout = self.timeout if left is None else min(self.timeout, left)
             try:
-                with self.opener(req, timeout=self.timeout) as resp:
+                with self.opener(req, timeout=timeout) as resp:
                     raw = resp.read()
                 try:
                     r = json.loads(raw)
@@ -265,18 +285,25 @@ class OllamaChatProvider(Provider):
                 if e.code not in self.RETRY_STATUS or not waits:
                     raise APIStatusFailure(f"ollama status {e.code}") from None
                 why = f"status {e.code}"
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            except TimeoutError:  # read timeout: a retry would generate just as long again
+                raise APIStatusFailure(f"ollama timeout after {timeout:.0f}s (reply too long for the "
+                                       f"server's speed?); not retried") from None
+            except (urllib.error.URLError, ConnectionError) as e:
                 if not waits:
                     raise APIStatusFailure(f"ollama unreachable: {type(e).__name__}") from None
                 why = type(e).__name__
             w = waits.pop(0)
+            left = self._left()
+            if left is not None and w >= left:
+                raise APIStatusFailure(f"ollama {why}; the next retry would pass the task deadline") from None
             self.logger("ollama_backoff", why=why, wait_s=w, left=len(waits))
             self.sleep(w)
 
     def call(self, conv, max_tokens):
         body = json.dumps({"model": self.model, "messages": conv["messages"], "tools": conv["tools"],
                            "stream": False, "think": self.think, "keep_alive": self.keep_alive,
-                           "options": {"num_ctx": self.num_ctx, "num_predict": max_tokens}}).encode()
+                           "options": {"num_ctx": self.num_ctx,
+                                       "num_predict": min(max_tokens, self.max_predict)}}).encode()
         t0 = time.monotonic()
         r = self._post(body)
         lat = time.monotonic() - t0
@@ -300,7 +327,12 @@ class OllamaChatProvider(Provider):
         usage = {"input": r.get("prompt_eval_count", 0) or 0, "output": r.get("eval_count", 0) or 0,
                  "cache_read": 0, "cache_write": 0}
         load_s = round((r.get("load_duration") or 0) / 1e9, 3)
+        thinking = len(m.get("thinking") or "")
+        if thinking and not self.think:
+            self.logger("ollama_think_ignored", model=self.model, thinking_chars=thinking)
+        ev_s = (r.get("eval_duration") or 0) / 1e9
         self.logger("ollama_call", model=self.model, load_s=load_s, latency_s=round(lat, 3),
-                    input=usage["input"], output=usage["output"], done_reason=r.get("done_reason"))
+                    input=usage["input"], output=usage["output"], done_reason=r.get("done_reason"),
+                    gen_tps=round(usage["output"] / ev_s, 2) if ev_s else None, thinking_chars=thinking)
         stop = "tool" if calls else {"length": "max_tokens"}.get(r.get("done_reason"), "end")
         return Turn(m.get("content") or "", calls, stop, usage, 0.0, lat, {"load_s": load_s})

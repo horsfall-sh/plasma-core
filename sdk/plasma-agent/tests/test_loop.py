@@ -69,6 +69,15 @@ class LoopTest(unittest.TestCase):
         self.assertNotIn("SECRETKEY", a.p.seen[0][0][1])
         self.assertAlmostEqual(self.ledger.spent_total(), 0.002)
 
+    def test_provider_sees_deadline_and_a_failure_at_it_is_a_timeout(self):
+        a = self.agent([APIStatusFailure("ollama timeout after 0s")])
+        r = a.run_task("x", "t", timeout_s=0.5)
+        self.assertIsNotNone(a.p.deadline)
+        self.assertEqual(r.status, "timeout")
+        a = self.agent([APIStatusFailure("ollama status 400")])
+        self.assertEqual(a.run_task("x", "t", timeout_s=3600).status, "api_error")
+        self.assertEqual(self.ledger.spent_total(), 0.0)
+
     def test_cancel_and_interrupt_and_timeout_at_boundary(self):
         a = self.agent([turn("end")])
         a.interrupt = True

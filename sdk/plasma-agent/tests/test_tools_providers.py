@@ -194,6 +194,68 @@ class ProvidersTest(unittest.TestCase):
         with self.assertRaises(APIStatusFailure):
             p.call(conv, 10)                                            # not retried
 
+    def test_ollama_caps_num_predict(self):
+        seen = []
+
+        def opener(req, timeout):
+            seen.append(json.loads(req.data)["options"]["num_predict"])
+            return io.BytesIO(json.dumps({"message": {"content": "ok"}, "done_reason": "stop"}).encode())
+        p = OllamaChatProvider("http://x:11434", "m", opener=opener, max_predict=512, logger=lambda e, **kw: None)
+        p.call(p.new_conversation("s", []), 8000)
+        p.call(p.new_conversation("s", []), 100)
+        self.assertEqual(seen, [512, 100])
+
+    def test_ollama_timeout_bounded_by_deadline_and_read_timeout_not_retried(self):
+        now, timeouts = [1000.0], []
+
+        def slow(req, timeout):
+            timeouts.append(timeout)
+            raise TimeoutError("timed out")
+        p = OllamaChatProvider("http://x:11434", "m", opener=slow, timeout=300, clock=lambda: now[0],
+                               sleep=lambda w: self.fail("a read timeout is not retried"),
+                               logger=lambda e, **kw: None)
+        p.deadline = 1120.0
+        with self.assertRaises(APIStatusFailure) as cm:
+            p.call(p.new_conversation("s", []), 10)
+        self.assertEqual(timeouts, [120.0])
+        self.assertIn("not retried", str(cm.exception))
+        p.deadline = None
+        with self.assertRaises(APIStatusFailure):
+            p.call(p.new_conversation("s", []), 10)
+        self.assertEqual(timeouts[-1], 300)
+        p.deadline = 1000.5                                             # under 1 s left: no call
+        with self.assertRaises(APIStatusFailure) as cm:
+            p.call(p.new_conversation("s", []), 10)
+        self.assertEqual(len(timeouts), 2)
+        self.assertIn("deadline", str(cm.exception))
+
+    def test_ollama_backoff_never_waits_past_the_deadline(self):
+        now, waits = [0.0], []
+
+        def refused(req, timeout):
+            raise urllib.error.URLError(ConnectionRefusedError())
+
+        def sleep(w):
+            waits.append(w)
+            now[0] += w
+        p = OllamaChatProvider("http://x:11434", "m", opener=refused, backoff=(10, 30, 90), sleep=sleep,
+                               clock=lambda: now[0], logger=lambda e, **kw: None)
+        p.deadline = 60.0
+        with self.assertRaises(APIStatusFailure) as cm:
+            p.call(p.new_conversation("s", []), 10)
+        self.assertEqual(waits, [10, 30])                               # the 90 s wait would pass it
+        self.assertIn("deadline", str(cm.exception))
+
+    def test_ollama_logs_thinking_when_think_is_off(self):
+        logs = []
+        r = {"message": {"content": "ok", "thinking": "hmm" * 10}, "done_reason": "stop",
+             "eval_count": 30, "eval_duration": 2_000_000_000}
+        p = OllamaChatProvider("http://x:11434", "m", opener=lambda req, timeout: io.BytesIO(json.dumps(r).encode()),
+                               logger=lambda e, **kw: logs.append((e, kw)))
+        p.call(p.new_conversation("s", []), 10)
+        self.assertEqual(logs[0], ("ollama_think_ignored", {"model": "m", "thinking_chars": 30}))
+        self.assertEqual((logs[1][1]["gen_tps"], logs[1][1]["thinking_chars"]), (15.0, 30))
+
     def test_ollama_non_json_body_is_an_unbilled_failure(self):
         for raw in (b"<html>proxy error</html>", b"[1, 2]"):
             p = OllamaChatProvider("http://x:11434", "m", opener=lambda req, timeout, raw=raw: io.BytesIO(raw),
