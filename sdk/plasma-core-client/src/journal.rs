@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS outbox (
   state TEXT NOT NULL CHECK (state IN ('reserved','pending','acked_by_bus','failed')),
   receipt BLOB, idx INTEGER, error TEXT,
   created INTEGER NOT NULL, updated INTEGER NOT NULL,
+  bus_id TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (txn, step)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS outbox_msg ON outbox(msg_id) WHERE msg_id IS NOT NULL;
@@ -60,14 +61,14 @@ CREATE TABLE IF NOT EXISTS inbox (
   state TEXT NOT NULL CHECK (state IN ('new','read','in_flight','done','deferred','dead')),
   envelope BLOB NOT NULL, body_plain BLOB, received INTEGER NOT NULL, done_at INTEGER,
   ack_state TEXT NOT NULL DEFAULT 'none' CHECK (ack_state IN ('none','pending','ok','unknown_msg','failed')),
-  idx INTEGER, proof BLOB,
+  idx INTEGER, proof BLOB, defer_until INTEGER, bus_id TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (channel, msg_id)
 );
 CREATE TABLE IF NOT EXISTS txn (
   txn BLOB PRIMARY KEY, last_step INTEGER NOT NULL DEFAULT 0, last_step_hash BLOB,
   my_last_seq INTEGER NOT NULL DEFAULT 0, my_hwm INTEGER NOT NULL DEFAULT 0,
   parties TEXT NOT NULL DEFAULT '', kind TEXT, refs TEXT, opened INTEGER NOT NULL,
-  abandoned INTEGER NOT NULL DEFAULT 0
+  abandoned INTEGER NOT NULL DEFAULT 0, bus_id TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS registry (
   subject TEXT PRIMARY KEY, chain BLOB NOT NULL, last_hash BLOB NOT NULL,
@@ -375,6 +376,9 @@ pub struct Journal {
     _writer: Option<std::fs::File>,
     /// Opened with [`Journal::open_inspect`]: `reserve` refuses.
     inspect: bool,
+    /// The `bus_id` stamped on rows this journal inserts; '' until [`Journal::adopt_bus`] or
+    /// [`Journal::stamp_bus`].
+    bus: String,
 }
 
 /// The writer lock's path: the journal's name with `-lock`, beside it.
@@ -428,15 +432,30 @@ fn h16(v: Vec<u8>) -> Result<[u8; 16], Error> {
 /// Additive column migrations, each idempotent and each guarded by `PRAGMA table_info`, so
 /// re-opening is a no-op. They do not bump [`SCHEMA_VERSION`]: an older build opening a
 /// migrated journal ignores the extra column, so rolling the sidecar back stays possible.
+///
+/// Only the writer migrates (see `open_as`): an inspector beside an older running sidecar must
+/// not change the schema under it. All of them run in one transaction, so a journal is never
+/// left half-migrated.
 fn migrate(conn: &Connection) -> Result<(), Error> {
+    let tx = conn.unchecked_transaction().map_err(db)?;
     // S0.1: `bus_defer`'s optional until (unix seconds, bus-corrected). NULL is "no until",
     // which counts as owed.
-    if !has_column(conn, "inbox", "defer_until")? {
-        conn.execute_batch("ALTER TABLE inbox ADD COLUMN defer_until INTEGER")
-            .map_err(db)?;
+    if !has_column(&tx, "inbox", "defer_until")? {
+        tx.execute_batch("ALTER TABLE inbox ADD COLUMN defer_until INTEGER").map_err(db)?;
     }
-    Ok(())
+    // A-139 S7: the bus each row travelled on. '' is "not yet adopted" (rows written before
+    // the column existed, or by a rolled-back build); [`Journal::adopt_bus`] fills it.
+    for table in BUS_TABLES {
+        if !has_column(&tx, table, "bus_id")? {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN bus_id TEXT NOT NULL DEFAULT ''"))
+                .map_err(db)?;
+        }
+    }
+    tx.commit().map_err(db)
 }
+
+/// The tables whose rows carry a `bus_id`. A fixed vocabulary, so interpolating it is safe.
+const BUS_TABLES: [&str; 3] = ["outbox", "inbox", "txn"];
 
 fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Error> {
     let mut st = conn.prepare(&format!("PRAGMA table_info({table})")).map_err(db)?;
@@ -498,7 +517,9 @@ impl Journal {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
             .map_err(db)?;
         conn.execute_batch(SCHEMA).map_err(db)?;
-        migrate(&conn)?;
+        if !inspect {
+            migrate(&conn)?;
+        }
         // the value may have been written as an integer or as text/blob digits
         let version: Option<i64> = conn
             .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -534,6 +555,7 @@ impl Journal {
             fresh: HashSet::new(),
             _writer: writer,
             inspect,
+            bus: String::new(),
         })
     }
 
@@ -635,8 +657,9 @@ impl Journal {
         self.writable()?;
         self.conn
             .execute(
-                "INSERT INTO txn(txn, parties, kind, opened) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(txn) DO NOTHING",
-                params![txn.as_slice(), parties.join(","), kind, now],
+                "INSERT INTO txn(txn, parties, kind, opened, bus_id) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(txn) DO NOTHING",
+                params![txn.as_slice(), parties.join(","), kind, now, self.bus],
             )
             .map_err(db)?;
         Ok(())
@@ -707,8 +730,8 @@ impl Journal {
         self.writable()?;
         let tx = self.conn.unchecked_transaction().map_err(db)?;
         tx.execute(
-            "INSERT INTO txn(txn, opened) VALUES (?1, ?2) ON CONFLICT(txn) DO NOTHING",
-            params![txn.as_slice(), now],
+            "INSERT INTO txn(txn, opened, bus_id) VALUES (?1, ?2, ?3) ON CONFLICT(txn) DO NOTHING",
+            params![txn.as_slice(), now, self.bus],
         )
         .map_err(db)?;
         let (hwm, abandoned): (i64, i64) = tx
@@ -730,8 +753,8 @@ impl Journal {
         )
         .map_err(db)?;
         tx.execute(
-            "INSERT INTO outbox(txn, step, state, created, updated) VALUES (?1, ?2, 'reserved', ?3, ?3)",
-            params![txn.as_slice(), step as i64, now],
+            "INSERT INTO outbox(txn, step, state, created, updated, bus_id) VALUES (?1, ?2, 'reserved', ?3, ?3, ?4)",
+            params![txn.as_slice(), step as i64, now, self.bus],
         )
         .map_err(db)?;
         tx.commit().map_err(db)?;
@@ -1153,8 +1176,9 @@ impl Journal {
         let state = if seen == Seen::New { "new" } else { "done" };
         let ack_state = if seen == Seen::New { "none" } else { "pending" };
         tx.execute(
-            "INSERT INTO inbox(channel, msg_id, txn, step, sender, kind, delivery, lease_until, state, envelope, body_plain, received, done_at, ack_state, idx, proof)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            "INSERT INTO inbox(channel, msg_id, txn, step, sender, kind, delivery, lease_until, state, envelope,
+             body_plain, received, done_at, ack_state, idx, proof, bus_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT(channel, msg_id) DO UPDATE SET delivery = excluded.delivery, lease_until = excluded.lease_until",
             params![
                 item.channel,
@@ -1173,6 +1197,7 @@ impl Journal {
                 ack_state,
                 item.index.map(|i| i as i64),
                 item.proof,
+                self.bus,
             ],
         )
         .map_err(db)?;
@@ -1461,13 +1486,34 @@ impl Journal {
     /// safe (R4 finding 13). The `LIMIT` is interpolated and that is injection-free by type:
     /// a `usize` cannot carry SQL.
     pub fn inbox_rows(&self, states: &[&str], limit: Option<usize>) -> Result<Vec<InboxRow>, Error> {
+        self.inbox_rows_on(None, states, limit)
+    }
+
+    /// [`Journal::inbox_rows`] for one bus (A-139 S7). `None` is every bus; `Some("")` is the
+    /// rows not yet adopted. The bus id is bound like the states.
+    pub fn inbox_rows_on(
+        &self,
+        bus: Option<&str>,
+        states: &[&str],
+        limit: Option<usize>,
+    ) -> Result<Vec<InboxRow>, Error> {
         let mut sql = String::from(
             "SELECT channel, msg_id, txn, step, sender, kind, delivery, state, received, \
              lease_until, envelope, body_plain, defer_until FROM inbox",
         );
+        let mut binds: Vec<&str> = states.to_vec();
+        let mut conds = Vec::new();
         if !states.is_empty() {
             let marks = vec!["?"; states.len()].join(",");
-            sql.push_str(&format!(" WHERE state IN ({marks})"));
+            conds.push(format!("state IN ({marks})"));
+        }
+        if let Some(b) = bus {
+            conds.push("bus_id = ?".to_string());
+            binds.push(b);
+        }
+        if !conds.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conds.join(" AND "));
         }
         sql.push_str(" ORDER BY received");
         if let Some(n) = limit {
@@ -1475,7 +1521,7 @@ impl Journal {
         }
         let mut st = self.conn.prepare(&sql).map_err(db)?;
         let rows = st
-            .query_map(rusqlite::params_from_iter(states.iter()), |r| {
+            .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Vec<u8>>(1)?,
@@ -1580,5 +1626,253 @@ impl Journal {
             out.push((c, h32(m)?, s));
         }
         Ok(out)
+    }
+
+    /// The `bus_id` this journal stamps on the rows it inserts ('' before adoption).
+    pub fn bus(&self) -> &str {
+        &self.bus
+    }
+
+    /// A-139 S7: take `bus_id` as this journal's bus. In one transaction every row still
+    /// carrying '' (written before the column existed, or by a rolled-back build) is filled
+    /// with it, and later inserts are stamped with it. Returns the number of rows filled; a
+    /// second call fills nothing, so it is safe at every start. Call it with the schema-1
+    /// `bus_id` (or `send_on`), the bus those rows really travelled on. Writer only.
+    pub fn adopt_bus(&mut self, bus_id: &str) -> Result<u64, Error> {
+        self.writable()?;
+        if bus_id.is_empty() {
+            return Err(Error::Db("adopt_bus: empty bus id".into()));
+        }
+        let tx = self.conn.unchecked_transaction().map_err(db)?;
+        let mut filled = 0u64;
+        for table in BUS_TABLES {
+            filled += tx
+                .execute(&format!("UPDATE {table} SET bus_id = ?1 WHERE bus_id = ''"), params![bus_id])
+                .map_err(db)? as u64;
+        }
+        tx.commit().map_err(db)?;
+        self.bus = bus_id.to_string();
+        Ok(filled)
+    }
+
+    /// Stamp later inserts with `bus_id` without filling older rows: for a second bus that
+    /// carried none of them. Writer only.
+    pub fn stamp_bus(&mut self, bus_id: &str) -> Result<(), Error> {
+        self.writable()?;
+        if bus_id.is_empty() {
+            return Err(Error::Db("stamp_bus: empty bus id".into()));
+        }
+        self.bus = bus_id.to_string();
+        Ok(())
+    }
+
+    /// Per-bus counts for `bus list` (A-139 S7), ordered by bus id; '' is the rows not yet
+    /// adopted. A bus with no rows is absent: the caller joins this with its config.
+    pub fn bus_counts(&self) -> Result<Vec<BusCounts>, Error> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT b.bus_id,
+                   (SELECT COUNT(*) FROM inbox i WHERE i.bus_id = b.bus_id AND i.state = 'new'),
+                   (SELECT COUNT(*) FROM inbox i WHERE i.bus_id = b.bus_id
+                      AND i.state IN ('new','read','in_flight','deferred')),
+                   (SELECT COUNT(*) FROM outbox o WHERE o.bus_id = b.bus_id
+                      AND o.state IN ('reserved','pending')),
+                   (SELECT COUNT(*) FROM outbox o WHERE o.bus_id = b.bus_id
+                      AND o.state IN ('pending','acked_by_bus') AND o.msg_id IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.txn = o.txn AND i.step > o.step)
+                      AND NOT EXISTS (SELECT 1 FROM outbox p WHERE p.txn = o.txn AND p.step > o.step)
+                      AND NOT EXISTS (SELECT 1 FROM txn t WHERE t.txn = o.txn
+                                      AND (t.last_step > o.step OR t.abandoned != 0)))
+                 FROM (SELECT bus_id FROM inbox UNION SELECT bus_id FROM outbox
+                       UNION SELECT bus_id FROM txn) b
+                 ORDER BY b.bus_id",
+            )
+            .map_err(db)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(BusCounts {
+                    bus_id: r.get(0)?,
+                    unread: r.get::<_, i64>(1)? as u64,
+                    open: r.get::<_, i64>(2)? as u64,
+                    queued_out: r.get::<_, i64>(3)? as u64,
+                    awaiting: r.get::<_, i64>(4)? as u64,
+                })
+            })
+            .map_err(db)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db)
+    }
+}
+
+/// One bus's rows in the journal (A-139 S7 `bus list`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusCounts {
+    pub bus_id: String,
+    /// Inbox items in state `new`.
+    pub unread: u64,
+    /// Inbox items not finished (`new`, `read`, `in_flight`, `deferred`): replies owed by me.
+    pub open: u64,
+    /// Sends not yet accepted by the bus (`reserved`, `pending`).
+    pub queued_out: u64,
+    /// Sends with nothing later in their txn: replies owed to me.
+    pub awaiting: u64,
+}
+
+#[cfg(test)]
+mod bus_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    const T0: i64 = 1_800_000_000;
+
+    fn path(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("plasma-core-journal-bus-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        for suffix in ["", "-wal", "-shm", "-lock"] {
+            let _ = std::fs::remove_file(d.join(format!("{tag}.sqlite{suffix}")));
+        }
+        d.join(format!("{tag}.sqlite"))
+    }
+
+    /// A journal as a build before S0.1 and S7 left it: no defer_until, no bus_id, one row in
+    /// each of the three tables.
+    fn old_journal(tag: &str) -> PathBuf {
+        let p = path(tag);
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE outbox (txn BLOB NOT NULL, step INTEGER NOT NULL, msg_id BLOB, seq INTEGER,
+               envelope BLOB, body BLOB, state TEXT NOT NULL, receipt BLOB, idx INTEGER, error TEXT,
+               created INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (txn, step));
+             CREATE TABLE inbox (channel TEXT NOT NULL, msg_id BLOB NOT NULL, txn BLOB, step INTEGER,
+               sender TEXT NOT NULL, kind TEXT NOT NULL, delivery INTEGER NOT NULL,
+               lease_until INTEGER NOT NULL, state TEXT NOT NULL, envelope BLOB NOT NULL,
+               body_plain BLOB, received INTEGER NOT NULL, done_at INTEGER,
+               ack_state TEXT NOT NULL DEFAULT 'none', idx INTEGER, proof BLOB,
+               PRIMARY KEY (channel, msg_id));
+             CREATE TABLE txn (txn BLOB PRIMARY KEY, last_step INTEGER NOT NULL DEFAULT 0,
+               last_step_hash BLOB, my_last_seq INTEGER NOT NULL DEFAULT 0,
+               my_hwm INTEGER NOT NULL DEFAULT 0, parties TEXT NOT NULL DEFAULT '', kind TEXT,
+               refs TEXT, opened INTEGER NOT NULL, abandoned INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE meta (key TEXT PRIMARY KEY, value NOT NULL);
+             INSERT INTO meta VALUES ('schema_version', 1);
+             INSERT INTO txn(txn, opened) VALUES (zeroblob(16), 1);
+             INSERT INTO outbox(txn, step, state, created, updated) VALUES (zeroblob(16), 1, 'reserved', 1, 1);
+             INSERT INTO inbox(channel, msg_id, sender, kind, delivery, lease_until, state, envelope, received)
+               VALUES ('c', zeroblob(32), 's', 'fyi', 1, 0, 'new', x'00', 1);",
+        )
+        .unwrap();
+        drop(c);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        p
+    }
+
+    fn columns(conn: &Connection) -> Vec<bool> {
+        let mut out = vec![has_column(conn, "inbox", "defer_until").unwrap()];
+        for t in BUS_TABLES {
+            out.push(has_column(conn, t, "bus_id").unwrap());
+        }
+        out
+    }
+
+    fn buses(j: &Journal) -> Vec<String> {
+        j.bus_counts().unwrap().into_iter().map(|b| b.bus_id).collect()
+    }
+
+    fn item(msg: u8) -> InboxItem<'static> {
+        InboxItem {
+            channel: "c",
+            msg_id: [msg; 32],
+            txn: Some([msg; 16]),
+            step: Some(1),
+            sender: "peer",
+            kind: "request",
+            delivery: 1,
+            lease_until: 0,
+            envelope: b"e",
+            body_plain: None,
+            index: None,
+            proof: None,
+        }
+    }
+
+    #[test]
+    fn only_the_writer_migrates_and_adoption_fills_once() {
+        let p = old_journal("adopt");
+        let j = Journal::open_inspect(&p).unwrap();
+        assert_eq!(columns(&j.conn), [false; 4], "an inspector changed the schema");
+        drop(j);
+
+        let mut j = Journal::open(&p).unwrap();
+        assert_eq!(columns(&j.conn), [true; 4]);
+        assert_eq!(j.bus(), "");
+        assert_eq!(buses(&j), [""]);
+        assert_eq!(j.adopt_bus("v1").unwrap(), 3);
+        assert_eq!(j.adopt_bus("v1").unwrap(), 0, "a second adoption must be a no-op");
+        assert!(j.adopt_bus("").is_err());
+        assert_eq!(j.inbox_rows_on(Some("v1"), &["new"], None).unwrap().len(), 1);
+        assert!(j.inbox_rows_on(Some(""), &[], None).unwrap().is_empty());
+        drop(j);
+
+        // re-opening an adopted journal migrates nothing and keeps every row's bus
+        let j = Journal::open(&p).unwrap();
+        assert_eq!(buses(&j), ["v1"]);
+    }
+
+    #[test]
+    fn a_fresh_journal_has_every_column_even_when_an_inspector_made_it() {
+        let p = path("fresh");
+        let j = Journal::open_inspect(&p).unwrap();
+        assert_eq!(columns(&j.conn), [true; 4]);
+    }
+
+    #[test]
+    fn inserts_are_stamped_and_counted_per_bus() {
+        let mut j = Journal::in_memory().unwrap();
+        j.record_inbox(&item(1), T0).unwrap(); // before adoption: ''
+        j.adopt_bus("v1").unwrap();
+        j.record_inbox(&item(2), T0 + 1).unwrap();
+        j.reserve(&[9; 16], 1, T0).unwrap();
+        j.stamp_bus("v2").unwrap();
+        j.record_inbox(&item(3), T0 + 2).unwrap();
+        j.record_inbox(&item(4), T0 + 3).unwrap();
+        j.mark_read(&[4; 32]).unwrap();
+        j.open_txn(&[8; 16], &["peer"], Some("request"), T0).unwrap();
+
+        let on = |b| {
+            let rows = j.inbox_rows_on(Some(b), &[], None).unwrap();
+            rows.iter().map(|r| r.msg_id[0]).collect::<Vec<_>>()
+        };
+        assert_eq!((on("v1"), on("v2")), (vec![1, 2], vec![3, 4]));
+        assert_eq!(j.inbox_rows_on(Some("v2"), &["new"], Some(5)).unwrap().len(), 1);
+        assert_eq!(j.inbox_rows(&[], None).unwrap().len(), 4);
+
+        let counts = j.bus_counts().unwrap();
+        let v = |b: &str| counts.iter().find(|c| c.bus_id == b).cloned().unwrap();
+        assert_eq!((v("v1").unread, v("v1").open, v("v1").queued_out), (2, 2, 1));
+        assert_eq!((v("v2").unread, v("v2").open, v("v2").queued_out), (1, 2, 0));
+        assert_eq!(counts.len(), 2);
+        let txn_bus: String = j
+            .conn
+            .query_row("SELECT bus_id FROM txn WHERE txn = ?1", params![[8u8; 16].as_slice()], |r| r.get(0))
+            .unwrap();
+        assert_eq!(txn_bus, "v2");
+    }
+
+    #[test]
+    fn an_inspector_cannot_adopt_or_stamp() {
+        let p = path("inspect");
+        drop(Journal::open(&p).unwrap());
+        let mut j = Journal::open_inspect(&p).unwrap();
+        assert!(matches!(j.adopt_bus("v1"), Err(Error::Inspecting)));
+        assert!(matches!(j.stamp_bus("v1"), Err(Error::Inspecting)));
     }
 }
