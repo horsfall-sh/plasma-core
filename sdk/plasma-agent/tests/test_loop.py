@@ -1,5 +1,6 @@
 import datetime as dt
 import os
+import shutil
 import tempfile
 import unittest
 
@@ -44,6 +45,7 @@ def turn(stop="end", text="ok", calls=(), cost=0.001):
 class LoopTest(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
         self.ws_root = os.path.join(self.d, "ws")
         os.makedirs(self.ws_root)
         with open(os.path.join(self.ws_root, "a.txt"), "w") as f:

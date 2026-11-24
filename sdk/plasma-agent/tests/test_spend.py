@@ -1,5 +1,6 @@
 import datetime as dt
 import os
+import shutil
 import tempfile
 import unittest
 
@@ -22,6 +23,7 @@ def at(s):
 class SpendTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
         self.path = os.path.join(self.d, "spend.jsonl")
         self.clock = Clock(at("2026-11-24T10:00:00"))
 
