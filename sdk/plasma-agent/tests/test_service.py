@@ -1,4 +1,5 @@
 import datetime as dt
+import hashlib
 import os
 import shutil
 import tempfile
@@ -188,9 +189,36 @@ class ServiceTest(unittest.TestCase):
             svc.step(wait_ms=0)
             self.assertTrue(self.bus.replies[-1][1].startswith(f"result a3a3a3a3a3a3 part {n}/8"))
         joined = "".join(b.split("\n\n", 1)[1] for _, b in self.bus.replies[-8:]).encode()
-        self.assertEqual(len(joined), 90000)                 # parts split mid-character still reassemble
+        self.assertEqual(len(joined), 90000)
         for _, b in self.bus.replies:
             self.assertLessEqual(len(b.encode()), RENDER_MAX)
+
+    def test_parts_never_split_a_character(self):
+        # Mixed widths at an odd offset, so a plain 12000-byte cut would land inside a character.
+        r = Results(self._tmp())
+        text = "a" + "\u20ac" * 20000 + "\u00e9x" * 3001 + "\U0001f600" * 4001
+        ref = r.put("t1", text)
+        got, n = b"", 1
+        while True:
+            body, err = r.get("t1", n)
+            if err:
+                break
+            self.assertLessEqual(len(body.encode()), RENDER_MAX)
+            self.assertNotIn("\ufffd", body)
+            got += body.split("\n\n", 1)[1].encode()
+            n += 1
+        self.assertEqual(n - 1, ref["parts"])
+        self.assertEqual(got, text.encode())
+        self.assertEqual(hashlib.sha256(got).hexdigest(), ref["sha256"])
+        self.assertEqual(Results(self._tmp()).put("e", "")["parts"], 1)
+
+    def test_redelivered_old_long_reply_is_fit(self):
+        self.svc.finished.finished("ab" * 32, "x" * 60000 + "\nspend: total $1 of $38")
+        self.bus.inbox = [dict(item("ab" * 32, "go"), delivery=2)]
+        self.svc.step(wait_ms=0)
+        b = [b for m, b in self.bus.replies if m == "ab" * 32][0]
+        self.assertLessEqual(len(b.encode()), RENDER_MAX)
+        self.assertTrue(b.endswith("spend: total $1 of $38"))
 
     def test_fit_keeps_head_and_spend_line(self):
         self.assertEqual(fit("short\nspend: x"), "short\nspend: x")

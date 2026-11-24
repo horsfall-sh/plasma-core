@@ -90,7 +90,7 @@ def fit(text, limit=RENDER_MAX):
     data = text.encode()
     if len(data) <= limit:
         return text
-    tail = text.rsplit("\n", 1)[-1].encode()[-400:]
+    tail = text.rsplit("\n", 1)[-1].encode()[-1000:]   # the spend line, which is the last line
     mark = f"\n[... {len(data)} bytes cut to fit the bus render limit of {limit} bytes]\n".encode()
     head = data[:limit - len(tail) - len(mark)]
     return (head.decode(errors="ignore") + mark.decode() + tail.decode(errors="ignore"))
@@ -113,12 +113,23 @@ class Results:
         self.root, self.part = root, part
         os.makedirs(root, mode=0o700, exist_ok=True)
 
+    def bounds(self, data):
+        """Part boundaries of at most self.part bytes, never inside a UTF-8 character, so the parts
+        decode strictly and rejoin byte-exact."""
+        out, start = [], 0
+        while start < len(data) or not out:
+            end = min(start + self.part, len(data))
+            while end < len(data) and end > start + 1 and data[end] & 0xC0 == 0x80:
+                end -= 1
+            out.append((start, end))
+            start = end
+        return out
+
     def put(self, task_id, text):
         data = text.encode()
         with open(os.path.join(self.root, task_id + ".txt"), "wb") as f:
             f.write(data)
-        return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                "parts": max(1, -(-len(data) // self.part))}
+        return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "parts": len(self.bounds(data))}
 
     def get(self, prefix, n):
         names = [x for x in os.listdir(self.root) if x.endswith(".txt") and x.startswith(prefix)]
@@ -126,11 +137,11 @@ class Results:
             return None, f"no single result matches {prefix!r} ({len(names)} found)"
         with open(os.path.join(self.root, names[0]), "rb") as f:
             data = f.read()
-        parts = max(1, -(-len(data) // self.part))
-        if not 1 <= n <= parts:
-            return None, f"part {n} out of range 1..{parts}"
-        chunk = data[(n - 1) * self.part:n * self.part].decode(errors="replace")
-        return f"result {names[0][:-4]} part {n}/{parts}\n\n{chunk}", None
+        b = self.bounds(data)
+        if not 1 <= n <= len(b):
+            return None, f"part {n} out of range 1..{len(b)}"
+        chunk = data[b[n - 1][0]:b[n - 1][1]].decode(errors="replace")   # strict for UTF-8 text we stored
+        return f"result {names[0][:-4]} part {n}/{len(b)}\n\n{chunk}", None
 
 
 class Finished:
@@ -280,7 +291,7 @@ class Service:
         state, stored = self.finished.lookup(mid)
         if state == "reply":
             log("redelivery_answered", task=mid[:12], delivery=it.get("delivery"))
-            self._safe("reply", self.bus.reply, mid, stored)
+            self._safe("reply", self.bus.reply, mid, fit(stored))   # stored before the render limit: may be long
             self._safe("done", self.bus.done, mid)
             return
         if state == "bad_id":
@@ -373,7 +384,7 @@ class Service:
             r = box["r"]
             if r.status == "done":
                 self.pace.add(elapsed)
-            warn = f" warnings: {'; '.join(r.warnings[:5])}." if r.warnings else ""
+            warn = f"\n\nwarnings: {'; '.join(r.warnings[:5])}." if r.warnings else ""
             text, pline = r.text, ""
             p = getattr(r, "patch", None)
             if p and p.get("commits"):
@@ -389,7 +400,7 @@ class Service:
                         f"{ref['parts']} parts; send FETCH {mid[:12]} <n> for part n"
                         f"{'; the patch follows the line ' + PATCH_MARK if p and p.get('commits') else ''}]")
             pline = f"\n\n{pline}" if pline else ""
-            out = f"result: {r.status}{pline}\n\n{text}\n\n{spend_line(self.ledger, r)}; wall {elapsed:.0f}s.{warn}"
+            out = f"result: {r.status}{pline}\n\n{text}{warn}\n\n{spend_line(self.ledger, r)}; wall {elapsed:.0f}s."
             log("task_end", task=mid[:12], status=r.status, usd=round(r.usd, 4), turns=r.turns)
         out = fit(out)
         self.finished.finished(mid, out)   # before the reply: a crash after it re-sends, never re-runs
