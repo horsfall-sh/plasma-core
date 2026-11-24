@@ -283,8 +283,15 @@ impl Settings {
     /// `run`, `enrol`, `decode` and `verify` cannot drift apart on what a home directory means.
     /// This is the journal's one writer (`run`, `enrol`): a second one on the same home while
     /// this one lives is refused (`Locked`).
+    ///
+    /// Every writer start adopts the journal's bus first (A-139 S7, [`Journal::adopt_on_start`]):
+    /// rows from before the bus column get the bus they travelled on, and later rows `send_on`.
     pub fn open_signer(&self) -> Result<Signer<HttpLink>, String> {
-        self.signer_on(Journal::open(&journal_path(&self.home)))
+        let journal = Journal::open(&journal_path(&self.home)).and_then(|mut j| {
+            j.adopt_on_start(&self.bus_id, self.buses.len() == 1)?;
+            Ok(j)
+        });
+        self.signer_on(journal)
     }
 
     /// The same signer over an inspect-only journal, for `decode` and `verify`: they only look,

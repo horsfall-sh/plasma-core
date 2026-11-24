@@ -1714,6 +1714,45 @@ impl Journal {
         Ok(())
     }
 
+    /// A-139 S7, run by the writer at every start: adopt the right bus for the '' rows, then
+    /// stamp later inserts with `send_on`. The bus adopted before is adopted again, so a start
+    /// after a bus move never relabels rows that travelled on the old bus. A journal never
+    /// adopted takes `send_on` when that cannot be wrong: the home knows one bus, or no row is
+    /// unlabelled. Otherwise it fails closed and changes nothing, because the '' rows travelled
+    /// on a bus this start cannot name. Returns the number of rows filled; 0 on every later
+    /// start. Writer only.
+    pub fn adopt_on_start(&mut self, send_on: &str, one_bus: bool) -> Result<u64, Error> {
+        self.writable()?;
+        let target = match self.meta(ADOPTED)? {
+            Some(v) => String::from_utf8(v).map_err(|_| Error::Db("bus_adopted: not text".into()))?,
+            None if one_bus || self.unlabelled()? == 0 => send_on.to_string(),
+            None => {
+                return Err(Error::Db(
+                    "adopt_on_start: rows with no bus and several buses configured; \
+                     start once with only the bus they travelled on"
+                        .into(),
+                ));
+            }
+        };
+        let filled = self.adopt_bus(&target)?;
+        if target != send_on {
+            self.stamp_bus(send_on)?;
+        }
+        Ok(filled)
+    }
+
+    /// The rows in every bus-scoped table that carry no bus yet.
+    fn unlabelled(&self) -> Result<u64, Error> {
+        let mut n = 0u64;
+        for table in BUS_TABLES {
+            n += self
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE bus_id = ''"), [], |r| r.get::<_, i64>(0))
+                .map_err(db)? as u64;
+        }
+        Ok(n)
+    }
+
     /// Per-bus counts for `bus list` (A-139 S7), ordered by bus id; '' is the rows not yet
     /// adopted. A bus with no rows is absent: the caller joins this with its config. Archived
     /// rows count only as `carried`. Safe for an inspector on an unmigrated journal.
@@ -2042,6 +2081,48 @@ mod bus_tests {
         // re-opening an adopted journal migrates nothing and keeps every row's bus
         let j = Journal::open(&p).unwrap();
         assert_eq!(buses(&j), ["v1"]);
+    }
+
+    #[test]
+    fn every_start_adopts_once_and_keeps_the_first_bus_after_a_move() {
+        let p = old_journal("adopt-start");
+        let mut j = Journal::open(&p).unwrap();
+        assert_eq!(j.adopt_on_start("v1", true).unwrap(), 3, "the first start labels the 1.1 rows");
+        assert_eq!(j.bus(), "v1");
+        drop(j);
+        let mut j = Journal::open(&p).unwrap();
+        assert_eq!(j.adopt_on_start("v1", true).unwrap(), 0, "a second start must be a no-op");
+        drop(j);
+
+        // after a move send_on is the new bus: old rows keep v1, new inserts get v2
+        let mut j = Journal::open(&p).unwrap();
+        assert_eq!(j.adopt_on_start("v2", false).unwrap(), 0);
+        assert_eq!(j.bus(), "v2");
+        assert_eq!(buses(&j), ["v1"]);
+        j.record_inbox(&item(7), T0).unwrap();
+        assert_eq!(j.inbox_rows_on(Some("v2"), &[], None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unlabelled_rows_with_several_buses_fail_closed_and_change_nothing() {
+        let p = old_journal("adopt-ambiguous");
+        let mut j = Journal::open(&p).unwrap();
+        assert!(j.adopt_on_start("v2", false).is_err(), "'' rows must not be guessed onto a bus");
+        assert_eq!(buses(&j), [""]);
+        assert!(j.meta(ADOPTED).unwrap().is_none());
+        assert_eq!(j.bus(), "");
+        // a fresh journal has no '' rows, so several buses are fine
+        let mut f = Journal::in_memory().unwrap();
+        assert_eq!(f.adopt_on_start("v2", false).unwrap(), 0);
+        assert_eq!(f.bus(), "v2");
+    }
+
+    #[test]
+    fn an_inspector_never_adopts() {
+        let p = old_journal("adopt-inspect");
+        drop(Journal::open(&p).unwrap()); // migrate the columns
+        let mut j = Journal::open_inspect(&p).unwrap();
+        assert!(matches!(j.adopt_on_start("v1", true), Err(Error::Inspecting)));
     }
 
     #[test]

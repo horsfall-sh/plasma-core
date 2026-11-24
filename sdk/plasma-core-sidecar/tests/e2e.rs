@@ -438,6 +438,9 @@ fn a_fresh_home_enrols_and_hands_a_body_back_fenced() {
     // and the sealed body comes from the bus's payload store, so the file is byte-for-byte the
     // message a delivery carries (`Message` of protocol §5: envelope plus sealed body).
     let jrn = Journal::open(&home.join("journal.sqlite")).unwrap();
+    // A-139 S7: the writer's start adopted the bus, so nothing it journalled is left unlabelled.
+    let on: Vec<String> = jrn.bus_counts().unwrap().into_iter().map(|c| c.bus_id).collect();
+    assert_eq!(on, [BUS], "every row must carry the bus it travelled on");
     let rows = jrn.inbox_rows(&["new", "read", "in_flight", "deferred"], None).unwrap();
     let row = rows
         .iter()
