@@ -17,6 +17,7 @@ pub mod call;
 pub mod hooks;
 pub mod http_map;
 pub mod info;
+pub mod quiesce;
 pub mod ops;
 pub mod refusals;
 pub mod space_call;
