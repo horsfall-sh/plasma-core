@@ -100,6 +100,12 @@ refused if the total stop (`--total-stop`) or today's cap would be crossed.
   the target date)`. It is fixed at the first touch of each UTC day and logged
   as a `day_cap` record.
 - **Task caps.** `--task-usd-cap` and `--task-token-cap` limit a single task.
+  The token cap counts input, output and cache-write tokens, not cache reads: a
+  cache read re-reads a prefix already counted when it was written, and its cost is
+  already in the USD cap.
+- **Output limit.** A reply cut off by the output limit is answered with "continue"
+  up to 3 times per task, and the pieces are joined into one report. A cut-off tool
+  call cannot be continued and ends the task with status `max_tokens`.
 - **Settling.** After the call the reservation is settled to the measured cost
   from the response's `usage`. The cost includes cache reads and writes, and
   1-hour cache writes are priced separately.

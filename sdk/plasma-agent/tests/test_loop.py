@@ -32,6 +32,7 @@ class FakeProvider(Provider):
         return self.worst
 
     def call(self, conv, max_tokens):
+        self.seen_conv = conv
         x = self.script.pop(0)
         if isinstance(x, Exception):
             raise x
@@ -118,6 +119,40 @@ class LoopTest(unittest.TestCase):
     def test_max_turns_and_pause(self):
         r = self.agent([turn("pause"), turn("pause"), turn("end")], max_turns=2).run_task("x", "t")
         self.assertEqual((r.status, r.turns), ("max_turns", 2))
+
+
+    def test_token_cap_does_not_count_cache_reads(self):
+        heavy = Turn("t", [ToolCall("t1", "list_dir", {"path": "."})], "tool",
+                     {"input": 10, "output": 10, "cache_read": 900_000, "cache_write": 50}, 0.001, 0.1, {})
+        r = self.agent([heavy, turn("end", "fin")], task_token_cap=1000).run_task("x", "t")
+        self.assertEqual((r.status, r.turns), ("done", 2))      # 70 counted tokens, not 900070
+        self.assertEqual(r.tokens["cache_read"], 900_000)        # still reported
+        big = Turn("t", [ToolCall("t1", "list_dir", {"path": "."})], "tool",
+                   {"input": 600, "output": 300, "cache_read": 0, "cache_write": 100}, 0.001, 0.1, {})
+        r = self.agent([big, turn("end")], task_token_cap=1000).run_task("x", "t")
+        self.assertEqual((r.status, r.turns), ("budget_exhausted", 1))   # 1000 counted: the cap holds
+        self.assertIn("cache reads not counted", r.text)
+
+    def test_output_limit_is_continued_and_joined(self):
+        a = self.agent([turn("max_tokens", "part one, "), turn("max_tokens", "part two, "), turn("end", "end.")])
+        r = a.run_task("x", "t")
+        self.assertEqual((r.status, r.turns, r.text), ("done", 3, "part one, part two, end."))
+        conts = [m for m in a.p.seen_conv["msgs"] if m[0] == "user"][1:]
+        self.assertEqual(len(conts), 2)
+        self.assertIn("cut off by the output limit", conts[0][1])
+        self.assertEqual(len([w for w in r.warnings if "output limit" in w]), 2)
+
+    def test_output_limit_continues_are_bounded(self):
+        r = self.agent([turn("max_tokens", "a")] * 3, max_continues=2).run_task("x", "t")
+        self.assertEqual((r.status, r.turns), ("max_tokens", 3))
+        self.assertIn("still hit after 2 continues", r.text)
+        self.assertTrue(r.text.endswith("aaa"))
+
+    def test_cut_off_tool_call_is_not_continued(self):
+        cut = turn("max_tokens", "", calls=[ToolCall("t1", "list_dir", {"path": "."})])
+        r = self.agent([cut, turn("end")]).run_task("x", "t")
+        self.assertEqual((r.status, r.turns), ("max_tokens", 1))
+        self.assertIn("tool call was cut off", r.text)
 
 
 if __name__ == "__main__":
