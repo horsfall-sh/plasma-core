@@ -25,9 +25,10 @@
 //! ticker holding a `Sender` made "every sender dropped" stop meaning "every caller gone".
 
 use std::ffi::OsString;
-use std::io::{BufReader, Cursor, Read, Write};
+use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 use plasma_core_client::bus::HttpLink;
@@ -35,6 +36,7 @@ use plasma_core_client::health::{TASK_CLASS_NONE, TICK_PERIOD_S};
 use plasma_core_client::signer::{Signer, Upkeep};
 use plasma_core_proto::request::Status;
 use plasma_core_sidecar::admin::{self, Fail};
+use plasma_core_sidecar::quiesce::{self, Gate, Lane};
 use plasma_core_sidecar::rpc::{Dispatch, INTERNAL_ERROR, RpcError};
 use plasma_core_sidecar::selfupdate::{self, Adopted, ExecPlan, Inherited, LOCAL_CHECK_CAP, McpResume};
 use plasma_core_sidecar::settings::{self, Argv, Flags, Settings};
@@ -211,6 +213,7 @@ fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<Step7, String> {
     // back and the old binary claims the lock afresh. Never a retry of the adopt, and never a
     // fresh claim by this binary (red-keep T3-b.4a).
     let signer = set.open_signer_adopted(lock)?;
+    eprintln!("plasma-core-sidecar: step 7: journal open on the handed-over lock");
     // The "bad inherited state" fixture: everything adopted and the journal open, then a local
     // check fails, so the rollback must release what the successor already holds.
     plasma_core_sidecar::fault::fail("fail-step7")?;
@@ -352,8 +355,12 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     let mut service = Service::new(signer);
     let (jobs, rx) = mpsc::channel::<Job>();
 
+    // Every transport reads through one gate, so a self-update can stop them in the order step
+    // 5 needs (a139 T3-d2a). The stdio lane's buffer starts as the carry, if one was handed over.
+    let gate = Arc::new(Gate::new(t.stdio.then_some(carried)));
     if t.stdio {
         let jobs = jobs.clone();
+        let g = gate.clone();
         std::thread::spawn(move || {
             // Whoever launched us on stdio owns our lifetime, so EOF on stdin is the shutdown
             // signal and it is sent, not inferred (D32). `serve` returns on EOF as well as on
@@ -361,10 +368,10 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
             let stop = jobs.clone();
             let mut proxy = Proxy::new(jobs);
             let out = std::io::stdout();
-            // A successor reads what the old process had buffered first, then stdin where the
-            // old reader stopped (a139 step 7): the client sees one unbroken stream.
-            let input = BufReader::new(Cursor::new(carried).chain(std::io::stdin()));
-            if let Err(e) = plasma_core_sidecar::serve(&mut proxy, input, out.lock()) {
+            // A successor's gate already holds what the old process had buffered, so that is
+            // read first and then stdin where the old reader stopped (a139 step 7): the client
+            // sees one unbroken stream.
+            if let Err(e) = quiesce::serve_gated(&g, Lane::Stdio, &mut proxy, &std::io::stdin(), out.lock()) {
                 eprintln!("plasma-core-sidecar: stdio ended: {e}");
             }
             let _ = stop.send(Job::Stop);
@@ -373,6 +380,7 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     }
     if let Some(l) = listener {
         let jobs = jobs.clone();
+        let g = gate.clone();
         std::thread::spawn(move || {
             // Bounded concurrency (R4 finding 7). A thread per connection with no ceiling is
             // several megabytes of stack per caller for anything able to open the socket, and
@@ -381,28 +389,30 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
             // a caller that is told no can retry, one left hanging cannot tell.
             const MAX_CONNS: usize = 16;
             let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            for conn in l.incoming() {
-                match conn {
-                    Ok(stream) => {
-                        use std::sync::atomic::Ordering;
-                        if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNS {
-                            live.fetch_sub(1, Ordering::SeqCst);
-                            eprintln!("plasma-core-sidecar: {MAX_CONNS} connections already open; refusing one");
-                            drop(stream);
-                            continue;
-                        }
-                        let jobs = jobs.clone();
-                        let live = live.clone();
-                        std::thread::spawn(move || {
-                            let mut proxy = Proxy::new(jobs);
-                            if let Err(e) = socket::serve_conn(&mut proxy, stream) {
-                                eprintln!("plasma-core-sidecar: socket connection ended: {e}");
-                            }
-                            live.fetch_sub(1, Ordering::SeqCst);
-                        });
+            let accepted = quiesce::accept_gated(&g, &l, |conn| match conn {
+                Ok(stream) => {
+                    use std::sync::atomic::Ordering;
+                    if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNS {
+                        live.fetch_sub(1, Ordering::SeqCst);
+                        eprintln!("plasma-core-sidecar: {MAX_CONNS} connections already open; refusing one");
+                        drop(stream);
+                        return;
                     }
-                    Err(e) => eprintln!("plasma-core-sidecar: accept failed: {e}"),
+                    let jobs = jobs.clone();
+                    let live = live.clone();
+                    let g = g.clone();
+                    std::thread::spawn(move || {
+                        let mut proxy = Proxy::new(jobs);
+                        if let Err(e) = quiesce::serve_gated(&g, Lane::Socket, &mut proxy, &stream, &stream) {
+                            eprintln!("plasma-core-sidecar: socket connection ended: {e}");
+                        }
+                        live.fetch_sub(1, Ordering::SeqCst);
+                    });
                 }
+                Err(e) => eprintln!("plasma-core-sidecar: accept failed: {e}"),
+            });
+            if let Err(e) = accepted {
+                eprintln!("plasma-core-sidecar: accept loop ended: {e}");
             }
         });
         eprintln!("plasma-core-sidecar: socket at {}", t.socket.as_ref().unwrap().display());

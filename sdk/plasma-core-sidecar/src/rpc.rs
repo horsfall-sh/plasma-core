@@ -83,7 +83,7 @@ fn ok(id: Value, result: Value) -> String {
     serde_json::to_string(&r).unwrap_or_else(|e| fail(Value::Null, &RpcError::new(INTERNAL_ERROR, e.to_string())))
 }
 
-fn fail(id: Value, e: &RpcError) -> String {
+pub(crate) fn fail(id: Value, e: &RpcError) -> String {
     let mut err = json!({"code": e.code, "message": e.message});
     if let Some(d) = &e.data {
         err["data"] = json!({"code": d});

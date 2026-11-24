@@ -485,6 +485,13 @@ fn the_fail_step7_fault_rolls_back() {
         .position(|l| l.contains("step 7 failed: t3-fault fail-step7"))
         .expect(&err);
     assert!(at("start") < at("end") && at("end") < failed, "{err}");
+    // The fault sits after the adopt: the successor held the handed lock when it failed, so the
+    // rollback is releasing state it really took (red-keep d1 SHOULD-2).
+    let adopted = err
+        .lines()
+        .position(|l| l.contains("step 7: journal open on the handed-over lock"))
+        .unwrap_or_else(|| panic!("the fault fired before the adopt: {err}"));
+    assert!(adopted < at("start"), "{err}");
     assert_eq!(rolled(&out)[2], "unset", "no handover variable reaches the old binary");
     drop(lock);
     let fresh = fs::OpenOptions::new()
