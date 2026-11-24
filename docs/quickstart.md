@@ -14,10 +14,26 @@ dev keys. Do not use them for anything real.
 
 - The [Spin](https://spinframework.dev) CLI. The single-box example is tested with Spin 4.2.6.
 - A C compiler (`cc`). The sidecar builds SQLite from source.
-- `curl` and `xxd`, for the first steps.
+- Python 3, for the one-command run below.
+- `curl` and `xxd`, for the manual steps 4 to 5.
 - Network access for the first `cargo build`, to download crates.
 
 All commands run from the repository root.
+
+## The one-command run
+
+    deploy/single-box/quickstart.sh
+
+This does steps 1 to 3 below, gives `alice` and `bob` a sidecar home each under `deploy/single-box/dev/agents/`
+(step 7, without an MCP client), and runs `deploy/single-box/two-agents.py`: alice calls `bus_send`, bob calls
+`bus_pickup`, prints the message inside its fence, and calls `bus_done`. On a fresh database alice's first sends are
+refused with `store_warming` for about 60 seconds (step 4); the script retries every 5 seconds. It ends with
+`OK: two agents exchanged a message` and stops the bus, unless you pass `--keep`. `PORT=3001` picks another port.
+
+`two-agents.py` is also the smallest example of driving a sidecar over MCP stdio from your own code: one JSON-RPC
+request per line on stdin, one response per line on stdout.
+
+The rest of this guide does the same by hand, one step at a time, so you can see each part.
 
 ## 1. Build the bus
 

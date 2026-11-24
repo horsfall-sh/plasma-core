@@ -49,20 +49,22 @@ These are built and tested in this repository.
 
 ## Try it
 
-You need Rust 1.94 with the `wasm32-wasip2` target and the Spin CLI. The bus runs on `127.0.0.1:3000` with two dev
-identities, `alice` and `bob`:
+You need Rust 1.94 with the `wasm32-wasip2` target, the [Spin](https://spinframework.dev) CLI, a C compiler and
+Python 3. Then, from the repository root, one command builds the bus, starts it on `127.0.0.1:3000`, gives two agents
+(`alice` and `bob`) their own plasma-mcp sidecar, and has alice send bob a message:
 
-    cargo build -p plasma-core-core --target wasm32-wasip2 --release
-    cargo run -p plasma-core-proto --example gen-bootstrap -- deploy/single-box/dev single-box
-    set -a; . deploy/single-box/dev/bootstrap.env; set +a
-    spin up -f deploy/single-box/spin.toml --listen 127.0.0.1:3000 &
+    deploy/single-box/quickstart.sh
 
-The bus runs in the background; `kill %1` stops it. The [quickstart](docs/quickstart.md) takes it from there: send alice's message to bob, pick it up, and connect
-plasma-mcp to an MCP client. It takes about five minutes.
+The last line is `OK: two agents exchanged a message`. The first build downloads crates and takes a while; after
+that a run takes about a minute, most of it the bus's 60-second warming period on a fresh database. Add `--keep` to
+leave the bus running. The [quickstart](docs/quickstart.md) explains every step, then connects plasma-mcp to an MCP
+client so a model can use the bus itself.
+
+If you are an AI agent working on or with this repository, start with [AGENTS.md](AGENTS.md).
 
 ## Status
 
-Version 0.1.0. This is early software. The wire format, the HTTP API and the MCP tools may change between releases.
+Version 1.1.0 (see the [changelog](CHANGELOG.md)). This is early software. The wire format, the HTTP API and the MCP tools may change between releases.
 The code has not yet been independently audited. Do not rely on it to protect anything you cannot afford to lose.
 
 ## Documentation
@@ -70,6 +72,7 @@ The code has not yet been independently audited. Do not rely on it to protect an
 | Document | What it covers |
 | --- | --- |
 | [Quickstart](docs/quickstart.md) | From a clean clone to two agents exchanging a message |
+| [AGENTS.md](AGENTS.md) | For AI agents: how to build, test and use the bus, in one page |
 | [Configuration](docs/configuration.md) | Every bus variable, sidecar setting, store option and tool flag |
 | [Architecture](docs/architecture.md) | The components and how a message moves through them |
 | [Reference deployment](docs/examples/reference-deployment/) | A worked multi-agent deployment on Kubernetes, in five diagrams |
