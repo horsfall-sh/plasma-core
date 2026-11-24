@@ -2,6 +2,9 @@ import datetime as dt
 import hashlib
 import os
 import shutil
+import contextlib
+import io
+import json
 import tempfile
 import threading
 import unittest
@@ -330,6 +333,34 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("patch: no commits", res)
         self.assertIn("result kept by reference", res)
         self.assertNotIn("the patch follows", res)
+
+
+class SafeLogTest(unittest.TestCase):
+    """A failed bus call logs the error class and a one-line, bounded detail."""
+
+    def _failed_line(self, exc):
+        from plasma_agent.service import FAILED
+        svc = Service.__new__(Service)
+        err = io.StringIO()
+
+        def boom():
+            raise exc
+        with contextlib.redirect_stderr(err):
+            self.assertIs(svc._safe("pickup", boom), FAILED)
+        rows = [json.loads(x) for x in err.getvalue().splitlines()]
+        self.assertEqual([r["event"] for r in rows], ["pickup_failed"])
+        return rows[0]
+
+    def test_detail_names_the_cause(self):
+        r = self._failed_line(OSError("[Errno -3] Temporary failure in name resolution"))
+        self.assertEqual(r["error"], "OSError")
+        self.assertIn("name resolution", r["detail"])
+
+    def test_detail_is_one_line_and_bounded(self):
+        r = self._failed_line(RuntimeError("a\nb " + "x" * 500))
+        self.assertNotIn("\n", r["detail"])
+        self.assertTrue(r["detail"].startswith("a b "))
+        self.assertEqual(len(r["detail"]), 200)
 
 
 class PaceTest(unittest.TestCase):

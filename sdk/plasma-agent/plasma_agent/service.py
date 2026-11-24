@@ -222,7 +222,9 @@ class Service:
         try:
             return fn(*a, **kw)
         except Exception as e:  # the bus being away must not kill a task in flight
-            log(what + "_failed", error=type(e).__name__)
+            # The class alone hid the cause of bus-call blips (a DNS lookup refused by the network
+            # policy looked the same as the bus being down), so the detail goes in too, on one line.
+            log(what + "_failed", error=type(e).__name__, detail=" ".join(str(e).split())[:200])
             return FAILED
 
     def status_text(self):
