@@ -58,6 +58,12 @@ def main(argv=None):
     ap.add_argument("--total-stop", type=float, required=True, help="USD: no new spend once reached")
     ap.add_argument("--target-date", required=True, help="YYYY-MM-DD: the daily cap spreads the rest to here")
     ap.add_argument("--day-floor", type=float, default=20.0)
+    # Daily cap = max(day_floor, pace_factor * remaining / days_left), fixed once per UTC day.
+    # 1.0 spreads the credit to --target-date; the library default of 1.5 front-loads it and
+    # exhausts the budget well before that date. 1.0 self-corrects: an underspent day raises
+    # the later caps automatically.
+    ap.add_argument("--pace-factor", type=float, default=1.0,
+                    help="daily-cap pace multiplier (1.0 lasts to --target-date; higher front-loads)")
     ap.add_argument("--task-usd-cap", type=float, default=3.0)
     ap.add_argument("--task-token-cap", type=int, default=1_000_000)
     ap.add_argument("--max-tokens", type=int, default=8000)
@@ -106,7 +112,7 @@ def main(argv=None):
         provider = OpenAIChatProvider(a.base_url, a.model, api_key=key)
 
     ledger = SpendLedger(a.ledger, total_stop=a.total_stop, target_date=dt.date.fromisoformat(a.target_date),
-                         day_floor=a.day_floor)
+                         day_floor=a.day_floor, pace_factor=a.pace_factor)
     if bool(a.workspace) == bool(a.tools_sock):
         ap.error("give exactly one of --workspace or --tools-sock")
     if a.workspace and not a.unsafe_in_process:

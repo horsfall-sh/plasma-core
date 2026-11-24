@@ -18,6 +18,16 @@ class Price:
 PRICES = {
     "claude-sonnet-5-5": Price(input=2.00, output=10.00, cache_read=0.10,
                                cache_write_5m=2.50, cache_write_1h=4.00),
+    # Opus 5.5 is exactly 2x Sonnet 5.5 in every bucket. Verified against the
+    # Claude API pricing reference 2026-11-24 (independently confirmed by red-keep).
+    #
+    # These are the STANDARD rates. Opus 5.5 also has a fast mode that bills 2x
+    # again ($8 in / $40 out), and this table is keyed by model id alone, so a
+    # fast-mode request priced from this row would be logged at HALF its true
+    # cost -- against a hard spend cap. Never set `speed` on a request; if fast
+    # mode is ever wanted it needs its own price row, not this one.
+    "claude-opus-5-5": Price(input=4.00, output=20.00, cache_read=0.20,
+                             cache_write_5m=5.00, cache_write_1h=8.00),
 }
 
 

@@ -96,9 +96,19 @@ The residual risks are:
 Every model call goes through `SpendLedger.reserve(worst_case)`. The call is
 refused if the total stop (`--total-stop`) or today's cap would be crossed.
 
-- **Daily cap.** The cap is `max(day_floor, 1.5 × remaining / UTC days left to
-  the target date)`. It is fixed at the first touch of each UTC day and logged
-  as a `day_cap` record.
+- **Daily cap.** The cap is `max(day_floor, pace_factor × remaining / UTC days
+  left to the target date)`. It is fixed at the first touch of each UTC day and
+  logged as a `day_cap` record. `--pace-factor` defaults to `1.0`, which spreads
+  the credit to `--target-date`; a factor above 1.0 front-loads and exhausts the
+  budget before that date. An underspent day raises the later caps automatically.
+  Because the cap is fixed at the day's first touch, **lowering `--pace-factor`
+  takes effect at the next UTC day, not on restart** — a worker that has already
+  logged today's `day_cap` keeps it.
+- **One worker per ledger.** The cap is enforced per ledger file, and
+  `SpendLedger` assumes one process writes it. There is no cross-process or
+  fleet-wide counter, so N workers each get a full cap and the effective spend is
+  N × the cap. Only one API worker is expected to run; **starting a second one
+  reopens the budget review** and needs a shared counter first.
 - **Task caps.** `--task-usd-cap` and `--task-token-cap` limit a single task.
   The token cap counts input, output and cache-write tokens, not cache reads: a
   cache read re-reads a prefix already counted when it was written, and its cost is
