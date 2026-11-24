@@ -182,6 +182,13 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("started before a restart", self.bus.replies[-1][1])
         self.assertIn(mid, self.bus.dones)
 
+    def test_non_hex_id_is_refused_not_run(self):
+        self.bus.inbox = [item("not-hex!", "job")]
+        self.svc.step(wait_ms=0)
+        self.assertEqual(self.agent.calls, [])
+        self.assertIn("not hex", self.bus.replies[-1][1])
+        self.assertIn("not-hex!", self.bus.dones)
+
     def test_no_report_without_report_to(self):
         self.svc.report_to = None
         self.svc.step(wait_ms=0)

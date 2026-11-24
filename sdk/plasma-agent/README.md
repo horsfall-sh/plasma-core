@@ -7,7 +7,7 @@ Anthropic provider needs the `anthropic` SDK (pinned with hashes in
 
 | Module | What it does |
 |---|---|
-| `providers` | `AnthropicProvider` (official SDK: adaptive thinking, effort, strict tools, automatic prompt caching) and `OpenAIChatProvider` (any OpenAI-compatible `/chat/completions` with tool calls: Ollama, vLLM, LM Studio). |
+| `providers` | `AnthropicProvider` (official SDK: adaptive thinking, effort, strict tools, automatic prompt caching) `OpenAIChatProvider` (any OpenAI-compatible `/chat/completions` with tool calls: vLLM, LM Studio) and `OllamaChatProvider` (Ollama's native `/api/chat`: think off, keep_alive, num_ctx, backoff on a busy or loading server). |
 | `loop` | `Agent.run_task`: the tool loop. It checks the caps before every call and settles every call in the spend ledger. It stops at a turn boundary on interrupt, cancel or timeout. |
 | `spend` | `SpendLedger`: an append-only JSONL record of USD spend. Each call is reserved at its worst case before it runs and settled after. It enforces a total hard stop and an adaptive daily cap, and it writes the burn line. |
 | `pricing` | Per-model prices. An unknown model is refused (fail closed). |
@@ -31,8 +31,8 @@ python3 examples/api-agent/agent.py \
 Local model (no cost; tokens and latency are still recorded):
 
 ```sh
-python3 examples/api-agent/agent.py --provider openai \
-    --base-url http://ollama:11434/v1 --model <model> \
+python3 examples/api-agent/agent.py --provider ollama \
+    --base-url http://ollama:11434 --model <model> \
     --tools-sock /run/tools/sock --ledger /data/spend.jsonl --total-stop 0 \
     --target-date 2026-12-31 --push-suffix=-agent --allow-from lead
 ```
@@ -47,6 +47,17 @@ deployment states its own. `--report-to` is off unless given.
 
 `OpenAIChatProvider` warns at start if it would send a key over plain `http` to
 a host that is not loopback.
+
+Use `--provider ollama` for Ollama rather than its `/v1` endpoint: `/v1` ignores
+`think` and `num_ctx`, so a thinking model spends its output budget thinking. The
+native provider sends `think: false` (`--think` turns it on), `keep_alive` (default
+`2m`) and `num_ctx` (default 8192; the server may cap it lower). On a busy or
+loading server (HTTP 429/500/502/503, a refused connection or a timeout) it waits
+10, 30, 90 and then 180 s, retrying after each wait, and then fails the turn at $0.
+A short `keep_alive` means an idle agent gives the model slot back
+instead of holding it, which matters on a server that loads one model at a time.
+Every call logs `ollama_call` with `load_s`: the time Ollama spent loading the
+model, which measures the cost of a model switch.
 
 ## Deployment shape and residual risk
 

@@ -138,6 +138,11 @@ class Finished:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        dfd = os.open(self.root, os.O_RDONLY)      # make the rename itself durable
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
 
     def started(self, mid):
         p = self.root and self._path(mid, ".started")
@@ -150,9 +155,11 @@ class Finished:
             self._write(p, reply)
 
     def lookup(self, mid):
-        """('reply', text), ('started', None) or (None, None)."""
-        if not self.root or not self._path(mid, ""):
+        """('reply', text), ('started', None), ('bad_id', None) or (None, None)."""
+        if not self.root:
             return None, None
+        if not self._path(mid, ""):
+            return "bad_id", None                  # can't be recorded, so it is never run
         p = self._path(mid, ".reply")
         if os.path.exists(p):
             with open(p) as f:
@@ -253,6 +260,11 @@ class Service:
         if state == "reply":
             log("redelivery_answered", task=mid[:12], delivery=it.get("delivery"))
             self._safe("reply", self.bus.reply, mid, stored)
+            self._safe("done", self.bus.done, mid)
+            return
+        if state == "bad_id":
+            log("task_refused_bad_id", delivery=it.get("delivery"))
+            self._safe("reply", self.bus.reply, mid, "result: refused\n\nmessage id is not hex; not run")
             self._safe("done", self.bus.done, mid)
             return
         if state == "started":

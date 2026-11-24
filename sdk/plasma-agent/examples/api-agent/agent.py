@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from plasma_agent.bus import Bus  # noqa: E402
 from plasma_agent.loop import Agent, log  # noqa: E402
 from plasma_agent.pace import Pace  # noqa: E402
-from plasma_agent.providers import AnthropicProvider, OpenAIChatProvider  # noqa: E402
+from plasma_agent.providers import AnthropicProvider, OllamaChatProvider, OpenAIChatProvider  # noqa: E402
 from plasma_agent.spend import SpendLedger  # noqa: E402
 from plasma_agent.runner import RemoteWorkspace  # noqa: E402
 from plasma_agent.service import Results, Service  # noqa: E402
@@ -41,9 +41,12 @@ def read_key(path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--provider", choices=["anthropic", "openai"], default="anthropic")
+    ap.add_argument("--provider", choices=["anthropic", "openai", "ollama"], default="anthropic")
     ap.add_argument("--model", default="claude-sonnet-5-5")
-    ap.add_argument("--base-url", help="openai provider: e.g. http://ollama:11434/v1")
+    ap.add_argument("--base-url", help="openai: e.g. http://ollama:11434/v1; ollama: http://ollama:11434")
+    ap.add_argument("--keep-alive", default="2m", help="ollama: how long the model stays loaded after a call")
+    ap.add_argument("--num-ctx", type=int, default=8192, help="ollama: context length (the server may cap it)")
+    ap.add_argument("--think", action="store_true", help="ollama: let a thinking model think (off by default)")
     ap.add_argument("--key-file", help="file holding the API key (anthropic: required)")
     ap.add_argument("--effort", default="medium", choices=["low", "medium", "high"])
     ap.add_argument("--workspace", help="run the tools in-process on this clone (local trials only; "
@@ -82,6 +85,11 @@ def main(argv=None):
         key = read_key(a.key_file)
         secrets.append(key)
         provider = AnthropicProvider(anthropic.Anthropic(api_key=key, max_retries=2), a.model, a.effort)
+    elif a.provider == "ollama":
+        if not a.base_url:
+            ap.error("--base-url is required for the ollama provider")
+        provider = OllamaChatProvider(a.base_url, a.model, think=a.think, keep_alive=a.keep_alive,
+                                      num_ctx=a.num_ctx, logger=log)
     else:
         if not a.base_url:
             ap.error("--base-url is required for the openai provider")
