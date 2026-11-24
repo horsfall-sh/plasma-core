@@ -53,13 +53,18 @@ pub struct Admins {
 }
 
 pub fn admins(bus_id: &str, ts: i64) -> Admins {
+    admins_with_roster(bus_id, ts, None)
+}
+
+/// [`admins`], with the bootstrap pinning an A-139 S8 roster hash (a moved bus).
+pub fn admins_with_roster(bus_id: &str, ts: i64, roster: Option<[u8; 32]>) -> Admins {
     let a0 = ident("admin0", 0xa1);
     let a1 = ident("admin1", 0xa2);
     let e = RegEntry {
         op: RegOp::Admins,
         subject: registry::SUBJECT_ADMINS.into(),
         body: Body::Admins {
-            roster: None,
+            roster,
             t: 2,
             members: vec![
                 Admin {
@@ -91,6 +96,23 @@ pub fn enrol_entry(bus_id: &str, adm: &Admins, id: &Id, ts: i64) -> Vec<u8> {
             kem_key: id.kem_cose.clone(),
             att: vec![0],
             pop,
+        },
+        prev: None,
+        ts,
+        by: vec!["admin0".into(), "admin1".into()],
+    };
+    sign_entry(&e, bus_id, &[(&adm.a0.sk, adm.a0.kid), (&adm.a1.sk, adm.a1.kid)]).unwrap()
+}
+
+/// A `carry` entry for `id` under `roster` (A-139 S8), signed by both admins and no PoP.
+pub fn carry_entry(bus_id: &str, adm: &Admins, id: &Id, roster: [u8; 32], ts: i64) -> Vec<u8> {
+    let e = RegEntry {
+        op: RegOp::Carry,
+        subject: id.name.into(),
+        body: Body::Carry {
+            sig_key: id.sig_cose.clone(),
+            kem_key: id.kem_cose.clone(),
+            roster,
         },
         prev: None,
         ts,

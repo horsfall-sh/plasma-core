@@ -1297,6 +1297,13 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 )
                 .await;
         }
+        // A-139 S8 (§9.2): a carry has no PoP and is valid for its move order, not the ±60 s
+        // write window, so it enters only through the bootstrap file, never by request
+        if e.op == RegOp::Carry {
+            return self
+                .deny(auth, "bad_header", "carry enters only through the bootstrap file", now)
+                .await;
+        }
         // F-005: the entry's ts picks the admin set that judges it, so it may not be ahead of
         // the bus clock, and its admin set must be the one in force now (a removed admin
         // cannot back-date a record)
@@ -5573,6 +5580,77 @@ mod tests {
                 .await;
             assert!(r.ok, "the current quorum's enrol: {r:?}");
         });
+    }
+
+    #[test]
+    fn an_admins_rotation_cannot_pin_a_roster_at_write() {
+        use plasma_core_proto::registry::Admin;
+        block_on(async {
+            let adm = admins();
+            let a = ident("alice", 1);
+            let mut bus = bus_with(&adm, &[&a]).await;
+            let boot = registry::entry_hash(&adm.bootstrap);
+            let rot = |roster| {
+                let body = Body::Admins {
+                    roster,
+                    t: 2,
+                    members: vec![
+                        Admin {
+                            id: "admin0".into(),
+                            sig_key: adm.a0.sig_cose.clone(),
+                        },
+                        Admin {
+                            id: "admin1".into(),
+                            sig_key: adm.a1.sig_cose.clone(),
+                        },
+                    ],
+                };
+                testkit::admin_entry(BUS, &adm, registry::SUBJECT_ADMINS, body, boot, T0)
+            };
+            // the bus verifies the admins chain with the candidate: a roster on n > 0 is refused
+            let r = bus
+                .handle("admin", &request(&a, Args::Admin { entry: rot(Some([7; 32])) }, 1, T0), T0, "t")
+                .await;
+            assert_eq!(r.code().as_deref(), Some("bad_header"), "{r:?}");
+            // control: the same rotation without a roster is written
+            let r = bus
+                .handle("admin", &request(&a, Args::Admin { entry: rot(None) }, 2, T0), T0, "t")
+                .await;
+            assert!(r.ok, "{r:?}");
+        })
+    }
+
+    #[test]
+    fn a_carry_is_refused_by_request_even_on_a_moved_bus() {
+        block_on(async {
+            let pin = [7; 32];
+            let adm = testkit::admins_with_roster(BUS, T0 - 86_400, Some(pin));
+            let a = ident("alice", 1);
+            let c = ident("carol", 3);
+            let mut bus = bus_with(&adm, &[&a]).await;
+            let e = testkit::carry_entry(BUS, &adm, &c, pin, T0);
+            // the entry itself is one the verifier would take: only the route refuses it
+            let sets = registry::verify_admins_chain(
+                std::slice::from_ref(&adm.bootstrap),
+                &registry::entry_hash(&adm.bootstrap),
+                BUS,
+            )
+            .unwrap();
+            assert!(registry::verify_subject_chain("carol", std::slice::from_ref(&e), &sets, BUS).is_ok());
+            for (n, op) in [(1, "admin"), (2, "enrol")] {
+                let args = if op == "admin" {
+                    Args::Admin { entry: e.clone() }
+                } else {
+                    Args::Enrol { entry: e.clone() }
+                };
+                let r = bus.handle(op, &request(&a, args, n, T0), T0, "t").await;
+                assert_eq!(r.code().as_deref(), Some("bad_header"), "{op}: {r:?}");
+            }
+            let r = bus
+                .handle("inbox_summary", &request(&c, Args::InboxSummary, 3, T0 + 1), T0 + 1, "t")
+                .await;
+            assert_eq!(r.code().as_deref(), Some("unknown_kid"), "carol was not carried in");
+        })
     }
 
     #[test]

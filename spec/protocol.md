@@ -1253,7 +1253,7 @@ payload:
 | key | name | type | meaning |
 |---|---|---|---|
 | 1 | `v` | uint | 1 |
-| 2 | `op` | tstr | `admins`, `enrol`, `rotate_sig`, `rotate_kem`, `recover`, `revoke_key`, `suspend`, `reactivate`, `revoke`, `group`, `acl`, `policy`, `subscribe`, `unsubscribe`, `topic`, `svc`, `rule`, `space`, `inbox_acl`, `audit_key` |
+| 2 | `op` | tstr | `admins`, `enrol`, `rotate_sig`, `rotate_kem`, `recover`, `revoke_key`, `suspend`, `reactivate`, `revoke`, `group`, `acl`, `policy`, `subscribe`, `unsubscribe`, `topic`, `svc`, `rule`, `space`, `inbox_acl`, `audit_key`, `carry` |
 | 3 | `subject` | tstr | the identity, group, topic pattern or policy name |
 | 4 | `body` | map | op-specific (§9.2–9.5) |
 | 5 | `prev` | bstr(32) / null | SHA-256 of the previous entry for this subject |
@@ -1262,7 +1262,7 @@ payload:
 
 `entry_hash = SHA-256(entry bytes)`. Entries for one subject form a chain through `prev`
 (`prev = null` only for the first entry), with non-decreasing `ts`. For an identity the first
-entry is `enrol` and `enrol` appears only first; `revoke` is final. Every signature on an entry
+entry is `enrol` or `carry` (§9.2), and either appears only first; `revoke` is final. Every signature on an entry
 is by the subject's **current** signing key or by a member of the admin set current at the
 entry's `ts`; any other kid is `bad_signature`, and a kid may sign an entry once. No admin set
 covers a `ts` before the bootstrap entry's, so such an entry is refused. An entry whose chain
@@ -1305,9 +1305,28 @@ start-up; the authority is always in the entry's own signatures, never in the re
 the ledger's `registry` entry names the submitting identity as `actor` and the entry hash as
 `ref`. A `recover` entry is ledgered as `security`.
 
+**Carried identity (A-139 S8, a bus move).** `op = carry`, `body = { kem_key: COSE_Key,
+roster: bstr 32, sig_key: COSE_Key }`, both keys as in `enrol`. It brings an identity's
+verified keys from the old bus to a new one, so there is no `pop`: the subject is not present
+to sign, and the proof is the roster row. A `carry` **MUST**:
+- be the subject's first entry, and carry `t` admin signatures and no subject signature;
+- be judged under the bootstrap admin set (set 0) and no later one, and name in `roster` the
+  hash that set's bootstrap entry pins (§9.4). On a bus whose bootstrap pins no roster, or at
+  any `ts` a later admin set covers, a `carry` is refused (`bad_header`). After the move the
+  only way in is `enrol`;
+- have keys equal to the subject's roster row `(id, sig_kid, kem_kid)`. The chain holds only
+  the roster's hash, so this is checked where the preimage is: when the bus loads its
+  bootstrap file (`bootstrap_order`). The roster lists only identities `active` on the old bus
+  at the checkpoint; revoked or expired ones are left off and reported.
+
+A `carry` reaches the bus **only** through the bootstrap file. A `carry` sent in an
+`enrol`/`admin` request is refused. So it is never under the §9.1 write rule's ±60 s window:
+the roster and its entries are signed once, ahead of the move, and stay valid for the move
+order's own `not_before..not_after`, not for 60 s.
+
 ### 9.3 Rotation, revocation, status
 
-A key that `enrol`, `recover`, `rotate_sig` or `rotate_kem` adds **MUST** have a `kid` not
+A key that `enrol`, `carry`, `recover`, `rotate_sig` or `rotate_kem` adds **MUST** have a `kid` not
 seen before on that subject's chain, whether live, retired or revoked; a reused `kid` is
 refused (`bad_header`). So no `kid` names two lifetimes, and a revoked key cannot come back.
 
@@ -1379,8 +1398,12 @@ after the status change, which is already in the log.
 ### 9.4 Threshold and the admin set
 
 The admin set and threshold `t` (default 2) are themselves a registry subject (`admins`) whose
-entries have `op = admins` and `body = { t: uint, members: [{ id: tstr, sig_key: COSE_Key }] }`
-(`1 ≤ t ≤ len(members)`). Admins are the operator's keys, not agents: they have no inbox and
+entries have `op = admins` and `body = { t: uint, members: [{ id: tstr, sig_key: COSE_Key }],
+? roster: bstr 32 }` (`1 ≤ t ≤ len(members)`). `roster`, when present, is the A-139 S8 roster
+hash, `SHA-256("plasma-core a139 roster v1" || roster encoding)` (`proto/plasma-core-proto/src/roster.rs`).
+Only the bootstrap entry may carry it, which marks the bus as a moved one (`carry`, §9.2).
+When absent the key is omitted from the encoding, never `null`.
+Admins are the operator's keys, not agents: they have no inbox and
 no status, and their public keys live inline in the `admins` entries, so an admin kid resolves
 without any other subject. The `admins` chain also carries `audit_key` entries (§6.4) with
 `body = { pk: COSE_Key, blob_hash: bstr 32, auditor_master: bstr 16, retiring: null / { pk:

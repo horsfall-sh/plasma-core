@@ -167,10 +167,12 @@ pub enum RegOp {
     /// The valid senders of one inbox, subject `inbox:<id>` (A-107 §10.2).
     InboxAcl,
     AuditKey,
+    /// A-139 S8: an identity carried onto a moved bus, checked against the bootstrap's roster.
+    Carry,
 }
 
 impl RegOp {
-    pub const ALL: [RegOp; 20] = [
+    pub const ALL: [RegOp; 21] = [
         RegOp::Admins,
         RegOp::Enrol,
         RegOp::RotateSig,
@@ -191,6 +193,7 @@ impl RegOp {
         RegOp::Space,
         RegOp::InboxAcl,
         RegOp::AuditKey,
+        RegOp::Carry,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -214,6 +217,7 @@ impl RegOp {
             RegOp::Space => "space",
             RegOp::InboxAcl => "inbox_acl",
             RegOp::AuditKey => "audit_key",
+            RegOp::Carry => "carry",
         }
     }
     pub fn parse(s: &str) -> Option<RegOp> {
@@ -325,6 +329,13 @@ pub enum Body {
         att: Vec<u8>,
         pop: Vec<u8>,
     },
+    /// A-139 S8: an identity's keys copied from the old bus. Admin threshold, no subject PoP:
+    /// the roster row it matches, pinned by `roster` (the bootstrap's hash), is the proof.
+    Carry {
+        sig_key: Vec<u8>,
+        kem_key: Vec<u8>,
+        roster: [u8; 32],
+    },
     RotateSig {
         new_key: Vec<u8>,
         pop: Vec<u8>,
@@ -399,6 +410,7 @@ impl Body {
         match self {
             Body::Admins { .. } => RegOp::Admins,
             Body::Enrol { .. } => RegOp::Enrol,
+            Body::Carry { .. } => RegOp::Carry,
             Body::RotateSig { .. } => RegOp::RotateSig,
             Body::RotateKem { .. } => RegOp::RotateKem,
             Body::Recover { .. } => RegOp::Recover,
@@ -449,6 +461,15 @@ impl Body {
                 (t("att"), b(att)),
                 (t("kem_key"), b(kem_key)),
                 (t("pop"), b(pop)),
+                (t("sig_key"), b(sig_key)),
+            ]),
+            Body::Carry {
+                sig_key,
+                kem_key,
+                roster,
+            } => Value::Map(vec![
+                (t("kem_key"), b(kem_key)),
+                (t("roster"), b(roster)),
                 (t("sig_key"), b(sig_key)),
             ]),
             Body::RotateSig { new_key, pop } | Body::RotateKem { new_key, pop } => {
@@ -565,6 +586,15 @@ impl Body {
                     kem_key: bytes("kem_key")?,
                     att: bytes("att")?,
                     pop: bytes("pop")?,
+                }
+            }
+            RegOp::Carry => {
+                expect_keys(&["kem_key", "roster", "sig_key"])?;
+                Body::Carry {
+                    sig_key: bytes("sig_key")?,
+                    kem_key: bytes("kem_key")?,
+                    roster: <[u8; 32]>::try_from(bytes("roster")?.as_slice())
+                        .map_err(|_| Error::header("body.roster"))?,
                 }
             }
             RegOp::RotateSig => {
@@ -882,7 +912,9 @@ impl Entry {
                     return Err(Error::header("admins: member keys"));
                 }
             }
-            Body::Enrol { sig_key, kem_key, .. } | Body::Recover { sig_key, kem_key, .. } => {
+            Body::Enrol { sig_key, kem_key, .. }
+            | Body::Carry { sig_key, kem_key, .. }
+            | Body::Recover { sig_key, kem_key, .. } => {
                 parse_ed25519(sig_key)?;
                 parse_xwing(kem_key)?;
             }
@@ -1402,13 +1434,24 @@ pub fn verify_subject_chain(
         if e.ts < st.last_ts {
             return Err(Error::header("chain: ts order"));
         }
-        if (n == 0) != (e.op == RegOp::Enrol) {
+        if n > 0 && e.op == RegOp::Carry {
+            return Err(Error::header("chain: carry is only first"));
+        }
+        if (n == 0) != matches!(e.op, RegOp::Enrol | RegOp::Carry) {
             return Err(Error::header("chain: the first entry is enrol and enrol is only first"));
         }
         if st.status == IdentityStatus::Revoked {
             return Err(Error::header("chain: revoked is final"));
         }
         let set = admins_at(admins, e.ts)?;
+        // A-139 S8: a carry is judged by the bootstrap set alone, and only on a bus whose
+        // bootstrap pinned this very roster. A later set (or a bus that was not moved) cannot
+        // mint carried identities: from then on the only way in is enrol.
+        if let Body::Carry { roster, .. } = &e.body
+            && (admins_index(admins, e.ts) != Some(0) || admins[0].roster != Some(*roster))
+        {
+            return Err(Error::header("carry: not under the bootstrap's roster pin"));
+        }
         // classify the signatures
         let cur_sig = st.current_sig().cloned();
         let mut subject_signed = false;
@@ -1443,7 +1486,9 @@ pub fn verify_subject_chain(
         let threshold = admin_sigs as u64 >= set.t;
         // §9.3 rules
         let rule_ok = match e.op {
-            RegOp::Enrol | RegOp::Recover | RegOp::Reactivate | RegOp::Revoke => threshold && !subject_signed,
+            RegOp::Enrol | RegOp::Carry | RegOp::Recover | RegOp::Reactivate | RegOp::Revoke => {
+                threshold && !subject_signed
+            }
             RegOp::RotateSig => threshold && subject_signed,
             RegOp::RotateKem => subject_signed && admin_sigs == 0,
             RegOp::Suspend => (threshold && !subject_signed) || (subject_signed && admin_sigs == 0),
@@ -1498,6 +1543,27 @@ pub fn verify_subject_chain(
                     retired_at: None,
                     revoked_at: None,
                 });
+                st.status = IdentityStatus::Active;
+            }
+            Body::Carry { sig_key, kem_key, .. } => {
+                // no PoP: the subject is not here to sign. Its keys are the old bus's verified
+                // keys; that they are the roster row's is checked where the roster preimage is
+                // (bootstrap_order, c.1d), since the chain holds only its hash.
+                let pk = parse_ed25519(sig_key)?;
+                let kem = parse_xwing(kem_key)?;
+                let (ks, kk) = (kid_of(sig_key), kid_of(kem_key));
+                fresh_kid(&st, &ks)?;
+                fresh_kid(&st, &kk)?;
+                for (kid, kind, public) in [(ks, KeyKind::Sig, pk.to_vec()), (kk, KeyKind::Kem, kem)] {
+                    st.keys.push(KeyState {
+                        kid,
+                        kind,
+                        public,
+                        valid_from: e.ts,
+                        retired_at: None,
+                        revoked_at: None,
+                    });
+                }
                 st.status = IdentityStatus::Active;
             }
             Body::Recover {
@@ -2943,6 +3009,104 @@ mod tests {
             verify_admins_chain(&[boot.clone(), rot(Some([9; 32]))], &entry_hash(&boot), BUS),
             Err(Error::BadHeader(d)) if d.contains("roster outside the bootstrap")
         ));
+    }
+
+    /// A-139 S8 (T2-c.1c): a carry is admin-threshold signed with no PoP, first only, and only
+    /// under a bootstrap that pinned the same roster.
+    #[test]
+    fn a_carry_is_first_only_and_bound_to_the_bootstrap_roster() {
+        let (a0, a1, a2) = (signer(1), signer(2), signer(3));
+        let pin = [7; 32];
+        let boot = bootstrap_with(&[&a0, &a1, &a2], 2, 1000, Some(pin));
+        let sets = verify_admins_chain(std::slice::from_ref(&boot), &entry_hash(&boot), BUS).unwrap();
+        let red = signer(10);
+        let (_dk, kem_pk) = Kem::keygen_derand(&[0x42; 32]);
+        let kem_cose = cose_key_xwing(&kem_pk);
+        let carry_entry = |roster: [u8; 32], prev, ts| Entry {
+            op: RegOp::Carry,
+            subject: "heidi".into(),
+            body: Body::Carry {
+                sig_key: red.cose.clone(),
+                kem_key: kem_cose.clone(),
+                roster,
+            },
+            prev,
+            ts,
+            by: vec!["admin0".into(), "admin1".into()],
+        };
+        let two = [(&a0.sk, a0.kid), (&a1.sk, a1.kid)];
+        let carry = |roster, ts| sign_entry(&carry_entry(roster, None, ts), BUS, &two).unwrap();
+
+        // the encoding round-trips, and its body keys are exact
+        let e = carry_entry(pin, None, 1100);
+        let v = canonical::decode_strict(&e.encode().unwrap()).unwrap();
+        assert_eq!(Entry::from_value(&v).unwrap(), e);
+        let Value::Map(mut m) = e.to_value() else { unreachable!() };
+        for (k, v) in m.iter_mut() {
+            if *k == int(4)
+                && let Value::Map(b) = v
+            {
+                b.push((t("att"), Value::Bytes(vec![0])));
+            }
+        }
+        assert!(matches!(Entry::from_value(&Value::Map(m)), Err(Error::BadHeader(_))), "extra key");
+
+        // accepted: the keys are live from ts, with no PoP
+        let ok = carry(pin, 1100);
+        let st = verify_subject_chain("heidi", std::slice::from_ref(&ok), &sets, BUS).unwrap();
+        assert_eq!(st.status, IdentityStatus::Active);
+        assert_eq!(st.current_sig().unwrap().kid, red.kid);
+        assert_eq!(st.current_kem().unwrap().kid, kid_of(&kem_cose));
+        assert_eq!(st.current_sig().unwrap().valid_from, 1100);
+
+        let refused = |chain: &[Vec<u8>], sets: &[AdminSet], why: &str| {
+            assert!(verify_subject_chain("heidi", chain, sets, BUS).is_err(), "{why} was accepted");
+        };
+        // a roster other than the bootstrap's pin
+        refused(&[carry([8; 32], 1100)], &sets, "a roster mismatch");
+        // a bus whose bootstrap pinned no roster
+        let plain = bootstrap(&[&a0, &a1, &a2], 2, 1000);
+        let plain_sets = verify_admins_chain(std::slice::from_ref(&plain), &entry_hash(&plain), BUS).unwrap();
+        refused(&[carry(pin, 1100)], &plain_sets, "a carry on an unmoved bus");
+        // below the threshold, or signed by the subject
+        let one = sign_entry(&carry_entry(pin, None, 1100), BUS, &[(&a0.sk, a0.kid)]).unwrap();
+        refused(&[one], &sets, "one admin");
+        let mut by_subject = carry_entry(pin, None, 1100);
+        by_subject.by.push("heidi".into());
+        let by_subject = sign_entry(&by_subject, BUS, &[(&a0.sk, a0.kid), (&a1.sk, a1.kid), (&red.sk, red.kid)]);
+        refused(&[by_subject.unwrap()], &sets, "a subject-signed carry");
+        // not first: after an enrol, and after a carry
+        let e1 = enrol("heidi", &red, &kem_pk, &[&a0, &a1], 1050);
+        let late = sign_entry(&carry_entry(pin, Some(entry_hash(&e1)), 1100), BUS, &two).unwrap();
+        refused(&[e1, late.clone()], &sets, "a carry after an enrol");
+        let late = sign_entry(&carry_entry(pin, Some(entry_hash(&ok)), 1200), BUS, &two).unwrap();
+        refused(&[ok.clone(), late], &sets, "a second carry");
+
+        // under admin set 1 (a later set), even signed by its quorum and naming the old pin
+        let rot = Entry {
+            op: RegOp::Admins,
+            subject: SUBJECT_ADMINS.into(),
+            body: Body::Admins {
+                roster: None,
+                t: 2,
+                members: [&a0, &a1, &a2]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| Admin {
+                        id: format!("admin{i}"),
+                        sig_key: a.cose.clone(),
+                    })
+                    .collect(),
+            },
+            prev: Some(entry_hash(&boot)),
+            ts: 2000,
+            by: vec!["admin0".into(), "admin1".into()],
+        };
+        let rot = sign_entry(&rot, BUS, &two).unwrap();
+        let sets2 = verify_admins_chain(&[boot.clone(), rot], &entry_hash(&boot), BUS).unwrap();
+        let replay = verify_subject_chain("heidi", std::slice::from_ref(&ok), &sets2, BUS);
+        assert!(replay.is_ok(), "an old carry still replays under the later set");
+        refused(&[carry(pin, 2100)], &sets2, "a carry under admin set 1");
     }
 
     /// Q2-03: the admin set is chosen by the entry's own `ts`, so the write rule must stop a
