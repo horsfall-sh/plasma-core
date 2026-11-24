@@ -54,16 +54,21 @@ class Agent:
         return r.get("structuredContent") or {}, text, r.get("isError", False)
 
     def close(self):
-        self.p.stdin.close()
-        self.p.wait(timeout=10)
+        """Closing stdin is how an MCP client stops the sidecar."""
+        try:
+            self.p.stdin.close()
+            self.p.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            self.p.kill()
 
 
 def main():
     sidecar, alice_home, bob_home = sys.argv[1:4]
     body = "hello bob, from alice (%d)" % int(time.time())
-    alice = Agent(sidecar, alice_home, "alice")
-    bob = Agent(sidecar, bob_home, "bob")
+    agents = []
     try:
+        alice = Agent(sidecar, alice_home, "alice"); agents.append(alice)
+        bob = Agent(sidecar, bob_home, "bob"); agents.append(bob)
         me, _, _ = alice.tool("bus_whoami")
         print("alice is %s on bus %s" % (me.get("id"), me.get("bus")))
 
@@ -84,16 +89,20 @@ def main():
             if err:
                 sys.exit("bob: bus_pickup refused: %s" % text)
             for item in out.get("items", []):
-                bob.tool("bus_done", msg_id=item["msg_id"])
-                if item.get("from") == "alice" and body in item.get("fenced", ""):
+                # Handle the message first, then acknowledge it: bus_done says "processed".
+                # Anything else in bob's inbox (an earlier run's message) is simply acknowledged.
+                ours = item.get("from") == "alice" and body in item.get("fenced", "")
+                if ours:
                     print("bob received %s from alice:" % item["msg_id"])
                     print(item["fenced"])
+                bob.tool("bus_done", msg_id=item["msg_id"])
+                if ours:
                     print("OK: two agents exchanged a message")
                     return 0
         sys.exit("bob: no message from alice within %d s" % ARRIVE_FOR)
     finally:
-        alice.close()
-        bob.close()
+        for a in agents:
+            a.close()
 
 
 if __name__ == "__main__":

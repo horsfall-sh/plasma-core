@@ -11,6 +11,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 PORT="${PORT:-3000}"
+case "$PORT" in ''|*[!0-9]*) echo "PORT must be a number from 1 to 65535" >&2; exit 2 ;; esac
+[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || { echo "PORT must be a number from 1 to 65535" >&2; exit 2; }
 KEEP=0
 for a in "$@"; do
   case "$a" in
@@ -48,12 +50,14 @@ step "4/6 starting the bus on 127.0.0.1:$PORT (log: $DEV/spin.log)"
 spin up -f deploy/single-box/spin.toml --listen "127.0.0.1:$PORT" > "$DEV/spin.log" 2>&1 &
 SPIN=$!
 stop_bus() { kill "$SPIN" 2>/dev/null || true; wait "$SPIN" 2>/dev/null || true; }
-if [ "$KEEP" = 1 ]; then trap 'kill "$SPIN" 2>/dev/null || true' INT TERM; else trap stop_bus EXIT; fi
+trap stop_bus EXIT   # any failure from here on stops the bus; --keep lifts this only on success
+listening() { python3 -I -c "import socket,sys; s=socket.socket(); sys.exit(s.connect_ex(('127.0.0.1', $PORT)))"; }
 for _ in $(seq 60); do
-  python3 -I -c "import socket,sys; s=socket.socket(); sys.exit(s.connect_ex(('127.0.0.1', $PORT)))" && break
+  listening && break
   kill -0 "$SPIN" 2>/dev/null || { tail -20 "$DEV/spin.log" >&2; fail "spin exited; its log is above"; }
   sleep 1
 done
+listening || { tail -20 "$DEV/spin.log" >&2; fail "the bus did not open 127.0.0.1:$PORT within 60 s; its log is above"; }
 
 step "5/6 giving alice and bob each a sidecar home under $DEV/agents"
 # A real agent makes its own keys with `init` and is enrolled by the bus admins. Here each
@@ -76,6 +80,7 @@ step "6/6 alice sends bob a message; bob picks it up"
 python3 -I deploy/single-box/two-agents.py "$SIDECAR" "$PWD/$DEV/agents/alice" "$PWD/$DEV/agents/bob"
 
 if [ "$KEEP" = 1 ]; then
+  trap - EXIT
   echo
   echo "The bus is still running on 127.0.0.1:$PORT (pid $SPIN). Stop it with: kill $SPIN"
   echo "Point an MCP client at a sidecar as in docs/quickstart.md, with --home $PWD/$DEV/agents/alice"
