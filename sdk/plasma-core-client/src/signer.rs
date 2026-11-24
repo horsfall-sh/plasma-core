@@ -1547,15 +1547,15 @@ impl<L: BusLink> Signer<L> {
 
     // ---- the parts the public calls are made of -------------------------------------------
 
-    /// The transaction a `send` belongs to. A named transaction with no journal row is one this
-    /// signer has no record of signing in: it is abandoned, not continued (§8.7 rule 3,
-    /// client-api §4.2 "journal missing").
     /// A-139 S7: whether `row` belongs to the bus this signer is pinned to. A row with no bus
     /// ('' before adoption) can only be from the one bus a schema-1 build knew, which is this one.
     fn on_this_bus(&self, row: &journal::TxnRow) -> bool {
         row.bus_id.is_empty() || row.bus_id == self.pins.bus_id
     }
 
+    /// The transaction a `send` belongs to. A named transaction with no journal row is one this
+    /// signer has no record of signing in: it is abandoned, not continued (§8.7 rule 3,
+    /// client-api §4.2 "journal missing").
     fn txn_for(&mut self, to: &str, opts: &SendOpts, now: i64) -> Result<[u8; 16], Error> {
         let Some(txn) = opts.txn else {
             let mut txn = [0u8; 16];
