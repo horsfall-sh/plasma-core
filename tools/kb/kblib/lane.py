@@ -46,7 +46,7 @@ def head(root: Path) -> str | None:
     r = subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", "HEAD"],
                        capture_output=True, text=True)
     out = r.stdout.strip()
-    return out if r.returncode == 0 and _SHA.match(out) else None
+    return out if r.returncode == 0 and _SHA.fullmatch(out) else None
 
 
 def stat(p: Path) -> tuple[int, int]:
@@ -99,7 +99,7 @@ def load(cfg: Config, name: str, version: int, entry_keys: tuple[str, ...]) -> d
     files = idx.get("files")
     cursor = idx.get("cursor")
     bad = None
-    if cursor is not None and not (isinstance(cursor, str) and _SHA.match(cursor)):
+    if cursor is not None and not (isinstance(cursor, str) and _SHA.fullmatch(cursor)):
         bad = "cursor"
     elif not isinstance(files, dict):
         bad = "files"

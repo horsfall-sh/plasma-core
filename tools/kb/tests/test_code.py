@@ -395,7 +395,7 @@ class TestCursorShape(CodeFixture):
         for lane_cmd, mod in (("index", keyword), ("code", code)):
             mod.build(self.cfg(), self.tracked())
             p = mod.index_path(self.cfg())
-            for bad in ("--help", "HEAD", "abc123", "g" * 40):
+            for bad in ("--help", "HEAD", "abc123", "g" * 40, "a" * 40 + "\n"):
                 idx = json.loads(p.read_text())
                 idx["cursor"] = bad
                 p.write_text(json.dumps(idx))
