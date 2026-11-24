@@ -840,10 +840,12 @@ pub fn handover_env(
 }
 
 /// [`ENV_MCP_RESUME`]: the MCP session the old process negotiated, as one JSON object,
-/// `{"protocolVersion": "<rev>", "capabilities": {...}}`. Step 7 reads the protocol version from
-/// here and never waits on stdin for a second `initialize`: the client sent its only one to the
-/// old process (spec §S14 step 7). The capabilities are carried for the record; the dispatcher
-/// keeps no per-session state ([`crate::mcp::Service`]), so nothing else needs restoring.
+/// `{"protocolVersion": "<rev>", "capabilities": {...}}`, or [`NO_SESSION`] when there is none
+/// (no `--mcp-stdio`, or no `initialize` yet; red-keep SHOULD-1). Step 6 always sets it. Step 7
+/// reads the protocol version from here and never waits on stdin for a second `initialize`: the
+/// client sent its only one to the old process (spec §S14 step 7). The capabilities are carried
+/// for the record; the dispatcher keeps no per-session state ([`crate::mcp::Service`]), so
+/// nothing else needs restoring.
 #[derive(Debug, Clone, PartialEq)]
 pub struct McpResume {
     pub protocol_version: String,
@@ -851,18 +853,33 @@ pub struct McpResume {
 }
 
 impl McpResume {
-    /// The value step 6 puts in [`ENV_MCP_RESUME`].
+    /// The value step 6 puts in [`ENV_MCP_RESUME`] for a session.
     pub fn encode(&self) -> String {
         serde_json::json!({"protocolVersion": self.protocol_version, "capabilities": self.capabilities}).to_string()
     }
 
-    /// Step 7's MCP check: the handed-over state parses, and this binary serves the revision the
-    /// old one negotiated (`serves`, [`crate::mcp::PROTOCOL_VERSION`]). Anything else fails
-    /// closed, and step 8 rolls back to the binary that agreed that revision with the client.
-    pub fn check(value: &OsStr, serves: &str) -> Result<McpResume, UpdateError> {
+    /// The value step 6 puts in [`ENV_MCP_RESUME`], with or without a session.
+    pub fn encode_opt(session: Option<&McpResume>) -> String {
+        session.map_or_else(|| NO_SESSION.to_string(), McpResume::encode)
+    }
+
+    /// Step 7's MCP check: the handed-over state parses, and, when a session was handed over,
+    /// this binary serves the revision the old one negotiated (`serves`,
+    /// [`crate::mcp::PROTOCOL_VERSION`]). [`NO_SESSION`] is `Ok(None)`: nobody agreed a revision
+    /// with the old process, so there is nothing to compare. Anything else fails closed, and
+    /// step 8 rolls back to the binary that agreed that revision with the client.
+    pub fn check(value: &OsStr, serves: &str) -> Result<Option<McpResume>, UpdateError> {
         let bad = |why: &str| UpdateError::Inherited(format!("{ENV_MCP_RESUME}: {why}"));
         let text = value.to_str().ok_or_else(|| bad("not UTF-8"))?;
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| bad(&format!("not JSON: {e}")))?;
+        if let Some(o) = v.as_object().filter(|o| o.contains_key("session")) {
+            // Exactly `{"session": null}`: a "session" key beside anything else, or not null, was
+            // not written by step 6.
+            if o.len() != 1 || !o["session"].is_null() {
+                return Err(bad(r#"a "session" key is only ever {"session": null}"#));
+            }
+            return Ok(None);
+        }
         let version = v
             .get("protocolVersion")
             .and_then(serde_json::Value::as_str)
@@ -877,12 +894,15 @@ impl McpResume {
                 "the session speaks MCP {version:?}; this binary serves {serves:?}"
             )));
         }
-        Ok(McpResume {
+        Ok(Some(McpResume {
             protocol_version: version.to_string(),
             capabilities,
-        })
+        }))
     }
 }
+
+/// [`ENV_MCP_RESUME`] when no MCP session is handed over (spec §S14 step 6, red-keep SHOULD-1).
+pub const NO_SESSION: &str = r#"{"session":null}"#;
 
 /// The most a carry may hold: one request line ([`crate::rpc::MAX_LINE`]). Step 5.1 stops
 /// reading stdin at a message boundary, so the carry is what the old reader had buffered

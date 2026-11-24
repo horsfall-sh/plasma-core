@@ -23,6 +23,7 @@ pub mod mcp;
 pub mod quiesce;
 pub mod render;
 pub mod rpc;
+pub mod selfcheck;
 pub mod selfupdate;
 pub mod settings;
 pub mod socket;

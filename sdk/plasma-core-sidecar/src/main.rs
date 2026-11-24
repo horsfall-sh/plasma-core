@@ -53,6 +53,7 @@ plasma-core-sidecar run     [--id NAME] [--bus URL] [--bus-id ID] [--bootstrap H
 plasma-core-sidecar decode  <message.cbor> [--body]
 plasma-core-sidecar verify  <message.cbor>
 plasma-core-sidecar clear-halt --by NAME   (the operator's clear of a §9.6 halt; sidecar stopped)
+plasma-core-sidecar selfcheck [--mcp-resume JSON]   (a self-update's preflight; changes nothing)
 plasma-core-sidecar version | help
 
 Every subcommand takes --home (default $HOME/.plasma-core). Flags override config.toml, which
@@ -176,8 +177,9 @@ fn successor() -> Option<Successor> {
 /// Step 7, the rest, before any thread and before the bus is called: the transports match what
 /// was handed over, the config resolves **without** migrating (a rollback may still run a binary
 /// that refuses schema 2), the journal opens on the handed-over writer lock, and all of it fits
-/// in [`LOCAL_CHECK_CAP`]. The MCP session resumes rather than restarts: this binary must serve
-/// the protocol revision the old one negotiated ([`McpResume::check`]), and the stdin bytes the
+/// in [`LOCAL_CHECK_CAP`]. The MCP session resumes rather than restarts: if one was handed over,
+/// this binary must serve the protocol revision the old one negotiated ([`McpResume::check`]);
+/// with none, a stdio client's `initialize` is taken as at a cold start. The stdin bytes the
 /// old reader held past the last whole message come back from the sealed carry
 /// ([`selfupdate::read_carry`]) to be read before stdin itself. On an error every adopted fd has
 /// been dropped, and so closed, by the time this returns.
@@ -189,6 +191,11 @@ fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<Step7, String> {
     } = s;
     let resume =
         McpResume::check(&inherited.mcp_resume, plasma_core_sidecar::mcp::PROTOCOL_VERSION).map_err(|e| e.to_string())?;
+    // A session is stdio's, like a carry: without --mcp-stdio nothing would serve its client
+    // (red-keep SHOULD-1).
+    if resume.is_some() && !t.stdio {
+        return Err("step 6 handed over an MCP session, but this run has no --mcp-stdio".into());
+    }
     // A carry is stdin's, so it needs a stdio transport to be replayed on; without one its bytes
     // would be dropped, and the old binary, which still has them, keeps serving instead.
     let carried = match carry {
@@ -232,7 +239,8 @@ struct Step7 {
     set: Settings,
     signer: Signer<HttpLink>,
     listen: UnixListener,
-    resume: McpResume,
+    /// `None` when no MCP session was handed over (`{"session": null}`).
+    resume: Option<McpResume>,
     /// The carry's bytes, replayed on stdio before stdin; empty when nothing was carried.
     carried: Vec<u8>,
 }
@@ -269,11 +277,17 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
         }
         Some(s) => match step7(a, &t, s) {
             Ok(p) => {
-                eprintln!(
-                    "plasma-core-sidecar: resumed MCP {}, {} carried bytes",
-                    p.resume.protocol_version,
-                    p.carried.len()
-                );
+                match &p.resume {
+                    Some(r) => eprintln!(
+                        "plasma-core-sidecar: resumed MCP {}, {} carried bytes",
+                        r.protocol_version,
+                        p.carried.len()
+                    ),
+                    None => eprintln!(
+                        "plasma-core-sidecar: no MCP session handed over, {} carried bytes",
+                        p.carried.len()
+                    ),
+                }
                 (p.set, p.signer, Some(p.listen), p.carried)
             }
             Err(why) => step8(&why),
@@ -567,6 +581,11 @@ fn dispatch(cmd: &str, args: Vec<String>, succ: Option<Successor>) -> Result<(),
             let a = split(args, &[], &[])?;
             only(&a, 1, "verify <message.cbor>")?;
             admin::verify(&a, &a.positional[0].clone())
+        }
+        "selfcheck" => {
+            let a = split(args, &[plasma_core_sidecar::selfcheck::MCP_RESUME_FLAG], &[])?;
+            only(&a, 0, "selfcheck [--mcp-resume JSON]")?;
+            plasma_core_sidecar::selfcheck::selfcheck(&a)
         }
         "clear-halt" => {
             let a = split(args, &["by"], &[])?;

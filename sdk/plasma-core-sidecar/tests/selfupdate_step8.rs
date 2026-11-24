@@ -22,7 +22,7 @@ use std::process::{Command, Output, Stdio};
 use plasma_core_client::journal::Journal;
 use plasma_core_sidecar::fault::ENV_T3_FAULT;
 use plasma_core_sidecar::selfupdate::{
-    ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, McpResume, set_cloexec,
+    ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, McpResume, NO_SESSION, set_cloexec,
 };
 use plasma_core_sidecar::settings::journal_path;
 
@@ -200,7 +200,7 @@ fn a_refused_writer_lock_rolls_back_and_never_claims() {
     let o = bounded(c.cmd(&[
         (ENV_LISTEN_FD, hv(&listen)),
         (ENV_LOCK_FD, hv(&stranger)),
-        (ENV_MCP_RESUME, resume("2025-06-18")),
+        (ENV_MCP_RESUME, NO_SESSION.to_string()),
     ]));
     let (out, err) = text(&o);
     assert!(o.status.success(), "{out}\n{err}");
@@ -226,7 +226,7 @@ fn a_stray_handed_fd_fails_closed() {
     let o = bounded(c.cmd(&[
         (ENV_LISTEN_FD, hv(&listen)),
         (ENV_LOCK_FD, hv(&unlocked)),
-        (ENV_MCP_RESUME, resume("2025-06-18")),
+        (ENV_MCP_RESUME, NO_SESSION.to_string()),
     ]));
     let (out, err) = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}\n{err}");
@@ -330,7 +330,7 @@ fn a_stdio_successor_replays_the_carry() {
 fn a_bad_resume_or_carry_rolls_back() {
     let line = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}
 "#;
-    let cases: [(&str, String, Option<bool>, bool, &str); 4] = [
+    let cases: [(&str, String, Option<bool>, bool, &str); 6] = [
         (
             "version",
             resume("1999-01-01"),
@@ -348,10 +348,25 @@ fn a_bad_resume_or_carry_rolls_back() {
         ),
         (
             "nostdio",
-            resume("2025-06-18"),
+            NO_SESSION.to_string(),
             Some(true),
             false,
             "a stdin carry, but this run has no --mcp-stdio",
+        ),
+        // red-keep SHOULD-1: a session is stdio's, like a carry.
+        (
+            "session-nostdio",
+            resume("2025-06-18"),
+            None,
+            false,
+            "an MCP session, but this run has no --mcp-stdio",
+        ),
+        (
+            "badsession",
+            r#"{"session":{}}"#.into(),
+            None,
+            true,
+            r#"a "session" key is only ever {"session": null}"#,
         ),
     ];
     for (tag, value, sealed, stdio, want) in cases {
@@ -408,7 +423,7 @@ fn a_good_handover_passes_step_7(fault: Option<&str>) {
     let mut env = vec![
         (ENV_LISTEN_FD, hv(&listen)),
         (ENV_LOCK_FD, hv(&lock)),
-        (ENV_MCP_RESUME, resume("2025-06-18")),
+        (ENV_MCP_RESUME, NO_SESSION.to_string()),
     ];
     if let Some(f) = fault {
         env.push((ENV_T3_FAULT, f.to_string()));
@@ -451,6 +466,11 @@ fn a_good_handover_passes_step_7(fault: Option<&str>) {
     let _ = child.wait();
     assert!(serving, "not serving within 30 s:\n{}", seen.join("\n"));
     assert!(passed, "{}", seen.join("\n"));
+    assert!(
+        seen.iter().any(|l| l.contains("no MCP session handed over")),
+        "a socket-only run hands over no session (SHOULD-1): {}",
+        seen.join("\n")
+    );
     assert!(!seen.iter().any(|l| l.contains("step 7 failed")), "{}", seen.join("\n"));
     assert!(!seen.iter().any(|l| l.starts_with("t3-fault ")), "{}", seen.join("\n"));
     println!("ok: good handover (fault var {fault:?}): step 7 passed and the successor serves");
@@ -467,7 +487,7 @@ fn the_fail_step7_fault_rolls_back() {
     let cmd = c.cmd(&[
         (ENV_LISTEN_FD, hv(&listen)),
         (ENV_LOCK_FD, hv(&lock)),
-        (ENV_MCP_RESUME, resume("2025-06-18")),
+        (ENV_MCP_RESUME, NO_SESSION.to_string()),
         (ENV_T3_FAULT, "fail-step7".into()),
     ]);
     let o = bounded(cmd);
@@ -522,7 +542,7 @@ fn a_rejected_flag_after_a_good_handover_rolls_back() {
     let mut cmd = c.cmd(&[
         (ENV_LISTEN_FD, hv(&listen)),
         (ENV_LOCK_FD, hv(&lock)),
-        (ENV_MCP_RESUME, resume("2025-06-18")),
+        (ENV_MCP_RESUME, NO_SESSION.to_string()),
     ]);
     cmd.arg("--bogus");
     let o = bounded(cmd);

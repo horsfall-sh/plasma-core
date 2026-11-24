@@ -5,7 +5,7 @@
 use std::ffi::OsStr;
 use std::io::Write as _;
 use plasma_core_sidecar::mcp::PROTOCOL_VERSION;
-use plasma_core_sidecar::selfupdate::{CARRY_MAX, McpResume, read_carry};
+use plasma_core_sidecar::selfupdate::{CARRY_MAX, McpResume, NO_SESSION, read_carry};
 
 fn refused(value: &str) -> String {
     McpResume::check(OsStr::new(value), PROTOCOL_VERSION)
@@ -19,7 +19,35 @@ fn encode_then_check_round_trips() {
         protocol_version: PROTOCOL_VERSION.into(),
         capabilities: serde_json::json!({"roots": {"listChanged": true}}),
     };
-    assert_eq!(McpResume::check(OsStr::new(&r.encode()), PROTOCOL_VERSION).unwrap(), r);
+    assert_eq!(
+        McpResume::check(OsStr::new(&r.encode()), PROTOCOL_VERSION).unwrap(),
+        Some(r.clone())
+    );
+    assert_eq!(McpResume::encode_opt(Some(&r)), r.encode());
+}
+
+/// red-keep SHOULD-1: with no session there is no revision to compare, so any binary passes.
+#[test]
+fn no_session_passes_whatever_the_revision() {
+    assert_eq!(McpResume::encode_opt(None), NO_SESSION);
+    for serves in [PROTOCOL_VERSION, "2099-12-31"] {
+        assert_eq!(McpResume::check(OsStr::new(NO_SESSION), serves).unwrap(), None);
+        assert_eq!(
+            McpResume::check(OsStr::new(r#"{ "session" : null }"#), serves).unwrap(),
+            None
+        );
+    }
+}
+
+#[test]
+fn a_session_key_is_only_ever_null_alone() {
+    for v in [
+        r#"{"session":{}}"#,
+        r#"{"session":false}"#,
+        r#"{"session":null,"protocolVersion":"2025-06-18","capabilities":{}}"#,
+    ] {
+        assert!(refused(v).contains(r#"only ever {"session": null}"#), "{v}");
+    }
 }
 
 #[test]
