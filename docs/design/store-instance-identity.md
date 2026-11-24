@@ -282,11 +282,13 @@ On `SIGTERM` or `SIGINT`:
    about crash copies rather than about every copy.
 5. Exit 0.
 
-The handler is the only `unsafe` in the project: a documented `libc::sigaction` in `main.rs` whose
+The handler is one of the project's `unsafe` sites, all listed with their counts in
+`ci/unsafe-sites.txt` and checked by ci (D87; the fd adoption in `sdk/plasma-core-fdpass`, a139 S14,
+is another): a documented `libc::sigaction` in `main.rs` whose
 handler writes one `AtomicBool` and returns. No `signal-hook` and no `nix` are in the offline
-registry, and both would be a dependency for twenty lines. The libraries keep
-`#![forbid(unsafe_code)]`; only the binary's `main.rs` carries the allowance, with the reason in a
-comment.
+registry, and both would be a dependency for twenty lines. The libraries forbid or deny
+`unsafe_code`; the store binary's `main.rs` carries this allowance, with the reason in a
+comment, and `plasma-core-fdpass` carries `#![deny(unsafe_code)]` with one `#[allow]` on one fn (D87).
 
 Deployment side, and the reason the Kubernetes default is wrong for this pod:
 `terminationGracePeriodSeconds` must exceed the drain grace, and a `preStop` sleep gives the

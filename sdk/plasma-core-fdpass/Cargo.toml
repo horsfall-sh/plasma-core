@@ -1,0 +1,20 @@
+[package]
+name = "plasma-core-fdpass"
+description = "Adopt the fds a sidecar hands across exec (a139 §5 S14): the one unsafe from_raw_fd, checked"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix.workspace = true # fcntl for CLOEXEC; already in the tree, no new crate
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["fs"] } # memfd_create for the carry test only; a feature, not a crate
+
+# Adoption refuses a process with more than one thread, as the top of main is, so the tests run
+# from a plain single-threaded main rather than libtest's threads.
+[[test]]
+name = "adopt"
+harness = false

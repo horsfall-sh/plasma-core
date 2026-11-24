@@ -3416,6 +3416,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "plasma-core-fdpass"
+version = "1.1.0"
+dependencies = [
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "plasma-core-proto"
 version = "1.1.0"
 dependencies = [

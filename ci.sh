@@ -56,6 +56,8 @@ if [ "${SKIP_NOTE_GO:-0}" != 1 ]; then
   go version >/dev/null 2>&1 \
     || missing+=("go, for the sumdb/note cross-check (or set SKIP_NOTE_GO=1 to skip it, loudly)")
 fi
+# perl strips comments and literals for the unsafe-site count (D87).
+perl -e 1 >/dev/null 2>&1 || missing+=("perl, for the unsafe-site count (ci/unsafe-sites.sh)")
 if [ "${#missing[@]}" -gt 0 ]; then
   echo "ci: ENVIRONMENT INCOMPLETE -- no gate was run, nothing was judged." >&2
   printf '  missing: %s\n' "${missing[@]}" >&2
@@ -70,6 +72,11 @@ gate "publish checks (ci/publish-checks.sh)"
 # against this tree, and this tree carries no export lists.
 ci/publish-checks-test.sh
 ci/publish-checks.sh
+
+gate "unsafe sites (ci/unsafe-sites.sh, D87)"
+# Every `unsafe` in the tree is listed with its count in ci/unsafe-sites.txt; a new site or a
+# changed count fails here until a D row and the lead's ack put it in the list.
+ci/unsafe-sites.sh
 
 # Every crate's manifest must declare the licence IN THE PLACE CARGO READS, and this is a
 # PARSE, not a grep. knights-watch found the reason at review: my own 94de918f put

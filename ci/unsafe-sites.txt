@@ -1,0 +1,8 @@
+# D87: every unsafe site in the project, "<path> <count>". Checked by ci/unsafe-sites.sh.
+# Adding a site, or changing a count, needs a D row and the lead's ack first.
+conformance/wasm32-probe/src/lib.rs 2
+console/plasma-core-console-verify/src/lib.rs 11
+crypto/plasma-core-crypto/tests/zeroize.rs 1
+sdk/plasma-core-fdpass/src/lib.rs 1
+store/plasma-core-store-server/src/main.rs 1
+store/plasma-core-store/src/lib.rs 1

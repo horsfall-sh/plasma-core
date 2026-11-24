@@ -8,6 +8,7 @@ members = [
   "crypto/plasma-core-crypto",
   "proto/plasma-core-proto",
   "sdk/plasma-core-client",
+  "sdk/plasma-core-fdpass",
   "sdk/plasma-core-sidecar",
   "store/plasma-core-store",
   "store/plasma-core-store-server",

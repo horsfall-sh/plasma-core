@@ -17,12 +17,12 @@
 //! file holds one `identity <64 hex>` line per bus identity (public keys, so it may be a
 //! ConfigMap). The cipher defaults to `aes256gcm`; `aegis256` is the only other value.
 //!
-//! This file carries the project's only `unsafe`: a `sigaction` whose handler sets one
-//! `AtomicBool` and returns. `SIGTERM`/`SIGINT` stop the accept loop, which then drains, rolls
-//! every open transaction back and checkpoints the WAL before exiting 0; `SIGHUP` re-reads the
-//! identities file, which is how an identity is revoked without a restart. The libraries keep
-//! `#![forbid(unsafe_code)]`; neither `signal-hook` nor `nix` is in the offline registry, and
-//! either would be a dependency for twenty lines.
+//! This file carries one `unsafe` (every site is listed in `ci/unsafe-sites.txt`, D87): a
+//! `sigaction` whose handler sets one `AtomicBool` and returns. `SIGTERM`/`SIGINT` stop the
+//! accept loop, which then drains, rolls every open transaction back and checkpoints the WAL
+//! before exiting 0; `SIGHUP` re-reads the identities file, which is how an identity is revoked
+//! without a restart. The libraries forbid or deny `unsafe_code`; neither `signal-hook` nor `nix`
+//! is in the offline registry, and either would be a dependency for twenty lines.
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,7 @@ fn install_handlers() -> Result<(), String> {
     // SAFETY: `action` is a fully initialised `sigaction` whose handler is an `extern "C"` function
     // that only stores to a `static AtomicBool`. `sigaction` is called before any thread is
     // spawned, with a null `oldact` we do not read, for three signals that exist on every platform
-    // this binary is built for (linux/amd64, darwin/arm64). The only unsafe block in the project.
+    // this binary is built for (linux/amd64, darwin/arm64). Listed in ci/unsafe-sites.txt (D87).
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = on_signal as *const () as libc::sighandler_t;
