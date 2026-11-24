@@ -79,6 +79,8 @@ def main(argv=None):
     ap.add_argument("--min-timeout", type=int, default=600)
     ap.add_argument("--max-timeout", type=int, default=3 * 3600)
     a = ap.parse_args(argv)
+    if a.max_predict <= 0:
+        ap.error("--max-predict must be at least 1")
     if not a.allow_from:
         ap.error("--allow-from is required (who may send tasks)")
 

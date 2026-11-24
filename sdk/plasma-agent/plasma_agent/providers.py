@@ -224,7 +224,12 @@ class OllamaChatProvider(Provider):
       deadline     each request's timeout is min(timeout, time left to the task deadline),
                    and no backoff wait runs past it;
       timeout      a read timeout is not retried: the same request would generate as long
-                   again. A refused or unreachable server still is;
+                   again. A refused or unreachable server still is. Nor is a 500 that comes
+                   after more than half the timeout (`ollama_slow_500`): that is the server's
+                   own generation limit, not a transient error. The urlopen timeout bounds
+                   each socket operation, not the whole request; it acts as a total only
+                   because stream=False sends nothing until the reply is complete. Turning
+                   on streaming would lose that bound;
       think        a reply that carries thinking text although think is False is logged
                    (`ollama_think_ignored`): the server is not honouring the switch.
     """
@@ -271,6 +276,7 @@ class OllamaChatProvider(Provider):
             if left is not None and left < 1:
                 raise APIStatusFailure("ollama not called: the task deadline has passed")
             timeout = self.timeout if left is None else min(self.timeout, left)
+            t0 = self.clock()
             try:
                 with self.opener(req, timeout=timeout) as resp:
                     raw = resp.read()
@@ -282,6 +288,10 @@ class OllamaChatProvider(Provider):
                     raise APIStatusFailure("ollama sent a body that is not an object")
                 return r
             except urllib.error.HTTPError as e:
+                lat = self.clock() - t0
+                if e.code == 500 and lat > timeout / 2:  # the server's own generation timeout
+                    self.logger("ollama_slow_500", latency_s=round(lat, 1), timeout_s=round(timeout, 1))
+                    raise APIStatusFailure(f"ollama status 500 after {lat:.0f}s; not retried") from None
                 if e.code not in self.RETRY_STATUS or not waits:
                     raise APIStatusFailure(f"ollama status {e.code}") from None
                 why = f"status {e.code}"
