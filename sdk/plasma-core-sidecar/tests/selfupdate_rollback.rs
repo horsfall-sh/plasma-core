@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! a139 §5 S14 steps 7 and 8 (slice T3-b): the checks of the handed-over state, the local cap,
+//! the migration deferral and the rollback to the `.bak`. `/bin/sh` stands in for a sidecar
+//! binary.
+
+use std::ffi::OsString;
+use std::fs;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+use plasma_core_sidecar::selfupdate::{
+    self, ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ExecPlan, FileId, HeldBinary,
+    Inherited, LOCAL_CHECK_CAP, UpdateError, may_migrate, restore_name, rollback, rollback_target, within_cap,
+};
+
+const SH: &str = "/bin/sh";
+
+/// A fresh directory under the build's TMPDIR, removed on drop.
+struct Dir(PathBuf);
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let p = base.join(format!("wb-t3b-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Dir(p)
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+fn sh_at(path: &Path) {
+    fs::copy(SH, path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn id(path: &Path) -> FileId {
+    FileId::of_path(path).unwrap()
+}
+
+type Env = Vec<(OsString, OsString)>;
+
+fn env(pairs: &[(&str, String)]) -> Env {
+    pairs
+        .iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect()
+}
+
+/// A listening socket and a locked file, as step 6 hands them over.
+struct Handover {
+    _d: Dir,
+    listen: UnixListener,
+    lock: fs::File,
+    unlocked: fs::File,
+}
+
+fn handover(tag: &str) -> Handover {
+    let d = Dir::new(tag);
+    let listen = UnixListener::bind(d.path("sock")).unwrap();
+    let lock = fs::File::create(d.path("journal.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let unlocked = fs::File::create(d.path("other")).unwrap();
+    Handover {
+        _d: d,
+        listen,
+        lock,
+        unlocked,
+    }
+}
+
+fn good_env(h: &Handover) -> Vec<(&'static str, String)> {
+    vec![
+        (ENV_LISTEN_FD, h.listen.as_raw_fd().to_string()),
+        (ENV_LOCK_FD, h.lock.as_raw_fd().to_string()),
+        (ENV_MCP_RESUME, "2025-06-18".into()),
+        (ENV_UPGRADE_FROM, "/opt/plasma-core/bin/plasma-core-sidecar.1.2.0.bak".into()),
+    ]
+}
+
+#[test]
+fn step7_accepts_what_step6_hands_over() {
+    let h = handover("ok");
+    let got = Inherited::check(&env(&good_env(&h))).unwrap();
+    assert_eq!(got.listen, h.listen.as_raw_fd());
+    assert_eq!(got.lock, h.lock.as_raw_fd());
+    assert_eq!(got.carry, None);
+    assert_eq!(got.mcp_resume, "2025-06-18");
+    assert_eq!(got.upgrade_from, Path::new("/opt/plasma-core/bin/plasma-core-sidecar.1.2.0.bak"));
+}
+
+#[test]
+fn step7_refuses_bad_inherited_state() {
+    let h = handover("bad");
+    let (listen, lock, other) = (
+        h.listen.as_raw_fd().to_string(),
+        h.lock.as_raw_fd().to_string(),
+        h.unlocked.as_raw_fd().to_string(),
+    );
+    let with = |k: &'static str, v: String| {
+        let mut e = good_env(&h);
+        e.retain(|(x, _)| *x != k);
+        e.push((k, v));
+        env(&e)
+    };
+    let without = |k: &'static str| {
+        let mut e = good_env(&h);
+        e.retain(|(x, _)| *x != k);
+        env(&e)
+    };
+    let cases: Vec<(&str, Env, &str)> = vec![
+        ("no listen fd", without(ENV_LISTEN_FD), "not set"),
+        ("no lock fd", without(ENV_LOCK_FD), "not set"),
+        ("no MCP state", without(ENV_MCP_RESUME), "not set"),
+        ("empty MCP state", with(ENV_MCP_RESUME, String::new()), "not set"),
+        ("no rollback target", without(ENV_UPGRADE_FROM), "not set"),
+        (
+            "relative target",
+            with(ENV_UPGRADE_FROM, "x.bak".into()),
+            "not absolute",
+        ),
+        ("not a number", with(ENV_LISTEN_FD, "3a".into()), "not an fd number"),
+        ("negative", with(ENV_LISTEN_FD, "-4".into()), "not an fd number"),
+        ("stdio", with(ENV_LISTEN_FD, "1".into()), "names stdio"),
+        ("closed fd", with(ENV_LISTEN_FD, "987654".into()), "987654"),
+        ("lock is a socket", with(ENV_LOCK_FD, listen.clone()), "repeat"),
+        ("listen is a file", with(ENV_LISTEN_FD, other.clone()), "not a socket"),
+        (
+            "lock not held",
+            with(ENV_LOCK_FD, other.clone()),
+            "does not hold the lock",
+        ),
+        ("carry is a file", with(ENV_STDIN_CARRY, other.clone()), "not a memfd"),
+        ("carry repeats", with(ENV_STDIN_CARRY, lock.clone()), "repeat"),
+    ];
+    for (what, e, want) in cases {
+        match Inherited::check(&e) {
+            Err(UpdateError::Inherited(why)) => assert!(why.contains(want), "{what}: {why}"),
+            r => panic!("{what}: {r:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_local_cap_and_the_migration_deferral() {
+    let t0 = Instant::now();
+    assert!(within_cap("local checks", t0, LOCAL_CHECK_CAP).is_ok());
+    let late = Instant::now() - Duration::from_millis(400);
+    match within_cap("local checks", late, LOCAL_CHECK_CAP) {
+        Err(UpdateError::OverBudget { what, cap, took }) => {
+            assert_eq!(what, "local checks");
+            assert_eq!(cap, Duration::from_millis(300));
+            assert!(took >= Duration::from_millis(400));
+        }
+        r => panic!("{r:?}"),
+    }
+    // Under an upgrade, config.toml stays at schema 1 until step 7 has passed.
+    assert!(may_migrate(&env(&[("HOME", "/h".into())])));
+    assert!(!may_migrate(&env(&[(ENV_UPGRADE_FROM, "/x.bak".into())])));
+}
+
+#[test]
+fn only_a_bak_of_the_name_is_a_rollback_target() {
+    let d = Dir::new("target");
+    let o = Dir::new("target-other");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"new");
+    let bak = d.path("plasma-core-sidecar.1.2.0-rc1.bak");
+    write(&bak, b"old");
+    assert_eq!(rollback_target(&bak, &exe).unwrap(), "1.2.0-rc1");
+
+    write(&o.path("plasma-core-sidecar.1.2.0.bak"), b"old");
+    write(&d.path("plasma-core-other.1.2.0.bak"), b"old");
+    write(&d.path("plasma-core-sidecar.1.2.0"), b"old");
+    write(&d.path("plasma-core-sidecar..bak"), b"old");
+    for bad in [
+        o.path("plasma-core-sidecar.1.2.0.bak"),
+        d.path("plasma-core-other.1.2.0.bak"),
+        d.path("plasma-core-sidecar.1.2.0"),
+        d.path("plasma-core-sidecar..bak"),
+    ] {
+        assert!(
+            matches!(
+                rollback_target(&bad, &exe),
+                Err(UpdateError::BadRollback(_) | UpdateError::BadVersion(_))
+            ),
+            "{}",
+            bad.display()
+        );
+    }
+    let link = d.path("plasma-core-sidecar.1.1.0.bak");
+    std::os::unix::fs::symlink(&bak, &link).unwrap();
+    assert!(matches!(rollback_target(&link, &exe), Err(UpdateError::NotRegular(_))));
+}
+
+#[test]
+fn restore_name_puts_the_bak_back_and_keeps_it() {
+    let d = Dir::new("restore");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"new");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    write(&bak, b"old");
+    let held = HeldBinary::open(&bak).unwrap();
+    restore_name(&held, &bak, &exe).unwrap();
+    assert_eq!(id(&exe), held.id());
+    assert_eq!(id(&bak), held.id(), "the .bak stays");
+    assert_eq!(fs::read(&exe).unwrap(), b"old");
+    // A re-run is a no-op.
+    restore_name(&held, &bak, &exe).unwrap();
+
+    // A .bak swapped after it was held is refused, and the name is untouched.
+    let d = Dir::new("restore-swap");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"new");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    write(&bak, b"old");
+    let held = HeldBinary::open(&bak).unwrap();
+    write(&d.path("evil"), b"evil");
+    fs::rename(d.path("evil"), &bak).unwrap();
+    assert!(matches!(restore_name(&held, &bak, &exe), Err(UpdateError::NotHeld(_))));
+    assert_eq!(fs::read(&exe).unwrap(), b"new");
+}
+
+/// The rollback replaces the process, so it runs in a child: this test binary re-run with
+/// `T3B_ROLLBACK_CHILD` set, filtered to [`rollback_child`].
+#[test]
+fn rollback_runs_the_bak_with_the_original_argv_and_no_handover_env() {
+    let d = Dir::new("rollback");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"the new binary that failed step 7");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    sh_at(&bak);
+    let bak_id = id(&bak);
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["rollback_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env("T3B_ROLLBACK_CHILD", &d.0)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "child failed: {stdout}\n{stderr}");
+    let line = stdout
+        .lines()
+        .find_map(|l| l.find("T3B|").map(|i| &l[i..]))
+        .unwrap_or_else(|| panic!("no T3B line: {stdout}\n{stderr}"));
+    let f: Vec<&str> = line.split('|').collect();
+    assert_eq!(f[1], "/opt/plasma-core/bin/plasma-core-sidecar -c", "argv: {line}");
+    assert_eq!(f[2], "kept", "the plan's env: {line}");
+    assert_eq!(f[3], "scrubbed", "no handover env: {line}");
+    assert_eq!(id(&exe), bak_id, "the name is the .bak again");
+    assert_eq!(id(&bak), bak_id, "the .bak stays");
+}
+
+#[test]
+fn rollback_child() {
+    let Some(dir) = std::env::var_os("T3B_ROLLBACK_CHILD") else {
+        return; // only meaningful as the child of the test above
+    };
+    let dir = PathBuf::from(dir);
+    let exe = dir.join("plasma-core-sidecar");
+    let bak = dir.join("plasma-core-sidecar.1.2.0.bak");
+    let script = "printf 'T3B|%s|%s|%s\\n' \
+        \"$(tr '\\0' ' ' </proc/$$/cmdline | sed 's/ $//; s/ -c .*/ -c/')\" \
+        \"${KEEP:-lost}\" \
+        \"${PLASMA_CORE_LISTEN_FD:-}${PLASMA_CORE_LOCK_FD:-}${PLASMA_CORE_STDIN_CARRY:-}${PLASMA_CORE_MCP_RESUME:-}${PLASMA_CORE_UPGRADE_FROM:-scrubbed}\"";
+    let mut env = vec![
+        (OsString::from("KEEP"), OsString::from("kept")),
+        (OsString::from("PATH"), std::env::var_os("PATH").unwrap_or_default()),
+    ];
+    for k in selfupdate::HANDOVER_ENV {
+        env.push((k.into(), "7".into()));
+    }
+    let plan = ExecPlan {
+        argv: vec!["/opt/plasma-core/bin/plasma-core-sidecar".into(), "-c".into(), script.into()],
+        env,
+        inherit: vec![],
+    };
+    let err = rollback(&bak, &exe, &plan);
+    panic!("rollback returned: {err}");
+}
+
+#[test]
+fn rollback_refuses_before_touching_the_name() {
+    let d = Dir::new("rollback-refuse");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"new");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    sh_at(&bak);
+    let plan = |argv0: &str| ExecPlan {
+        argv: vec![argv0.into()],
+        env: vec![],
+        inherit: vec![],
+    };
+    // The .bak path is never argv[0] (knights-watch MUST-2).
+    let e = rollback(&bak, &exe, &plan(bak.to_str().unwrap()));
+    assert!(matches!(e, UpdateError::BadArgv0(_)), "{e}");
+    // A .bak that group can write is not run.
+    fs::set_permissions(&bak, fs::Permissions::from_mode(0o775)).unwrap();
+    let e = rollback(&bak, &exe, &plan("plasma-core-sidecar"));
+    assert!(matches!(e, UpdateError::Writable { .. }), "{e}");
+    // A target outside the name's pattern is not run.
+    let e = rollback(&exe, &exe, &plan("plasma-core-sidecar"));
+    assert!(matches!(e, UpdateError::BadRollback(_)), "{e}");
+    assert_eq!(fs::read(&exe).unwrap(), b"new", "the name is untouched");
+}

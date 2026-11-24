@@ -17,6 +17,10 @@
 //!   still the held inode, so the name matches what will run.
 //! - [`HeldBinary::exec`]: step 6. Re-hash the held fd, then exec those bytes with the
 //!   **original** argv and only the named fds inherited.
+//! - [`Inherited::check`] and [`within_cap`]: step 7's fd checks and the [`LOCAL_CHECK_CAP`].
+//!   [`may_migrate`] keeps `config.toml` at schema 1 until the rollback is no longer possible.
+//! - [`rollback`]: step 8. The `.bak` is held, put back at the name and executed with the
+//!   original argv and a scrubbed environment.
 //!
 //! **How the held fd is executed** (red-keep ruling on T3-a: accepted). The spec names
 //! `execveat(fd, "", .., AT_EMPTY_PATH)`. This crate is `forbid(unsafe_code)`, and the only
@@ -37,9 +41,9 @@
 //! **What the re-hash does and does not cover** (red-keep S-3). Hash-then-exec is not atomic:
 //! a writer could change an already-hashed block and close it before the exec, which also
 //! avoids `ETXTBSY`. So the re-hash is not the guard against a writer; ownership is.
-//! [`HeldBinary::open`] refuses a file that is not owned by this process's euid or that group
-//! or other can write, so the only writer left is this uid, which can already ptrace this
-//! process. The re-hash then catches an accident, not an attacker.
+//! [`HeldBinary::open`] refuses a file that is not owned by this process's euid (or root) or
+//! that group or other can write, so the only writers left are this uid, which can already
+//! ptrace this process, and root. The re-hash then catches an accident, not an attacker.
 //!
 //! **Which fds cross the exec** (red-keep S3). std opens every fd `CLOEXEC`. The fds a caller
 //! names in [`ExecPlan::inherit`] have it cleared just before the exec, and set again if the
@@ -135,6 +139,16 @@ pub enum UpdateError {
     Selfcheck(String),
     /// The exec itself failed. The process carries on unchanged.
     Exec(io::Error),
+    /// Step 7: a handed-over fd or value is missing or not what it should be.
+    Inherited(String),
+    /// A step ran past its cap (step 7's local checks: [`LOCAL_CHECK_CAP`]).
+    OverBudget {
+        what: &'static str,
+        took: Duration,
+        cap: Duration,
+    },
+    /// The rollback target is not a `.bak` of the name in its directory.
+    BadRollback(String),
 }
 
 impl fmt::Display for UpdateError {
@@ -176,6 +190,16 @@ impl fmt::Display for UpdateError {
             UpdateError::StrayFds(fds) => write!(f, "fds {fds:?} would cross the exec without being named"),
             UpdateError::Selfcheck(why) => write!(f, "selfcheck {why}"),
             UpdateError::Exec(e) => write!(f, "exec: {e}"),
+            UpdateError::Inherited(why) => write!(f, "inherited state: {why}"),
+            UpdateError::OverBudget { what, took, cap } => {
+                write!(
+                    f,
+                    "{what} took {}ms, over the {}ms cap",
+                    took.as_millis(),
+                    cap.as_millis()
+                )
+            }
+            UpdateError::BadRollback(why) => write!(f, "rollback target: {why}"),
         }
     }
 }
@@ -247,7 +271,7 @@ pub fn hash_fd(file: &File) -> io::Result<[u8; 32]> {
 
 impl HeldBinary {
     /// Opens `path` once and hashes the fd. The open is read-only and `CLOEXEC`. Refused unless
-    /// the file is regular, owned by this euid, and not writable by group or other (S-3).
+    /// the file is regular, owned by this euid or root, and not writable by group or other (S-3).
     pub fn open(path: &Path) -> Result<HeldBinary, UpdateError> {
         let file = File::open(path).map_err(io_err(format!("open {}", path.display())))?;
         // fstat, not stat: the question is what this fd is, not what the name is now.
@@ -256,7 +280,9 @@ impl HeldBinary {
             return Err(UpdateError::NotRegular(path.to_path_buf()));
         }
         let euid = rustix::process::geteuid().as_raw();
-        if meta.uid() != euid || meta.mode() & 0o022 != 0 {
+        // Root may own it too (an image-installed binary, a `.bak` of it): root can write
+        // anything anyway, so that adds no writer.
+        if (meta.uid() != euid && meta.uid() != 0) || meta.mode() & 0o022 != 0 {
             return Err(UpdateError::Writable {
                 path: path.to_path_buf(),
                 uid: meta.uid(),
@@ -732,4 +758,251 @@ impl AsFd for HeldBinary {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.file.as_fd()
     }
+}
+
+// ---- T3-b: step 7's local checks, the budget and step 8's rollback --------------------------
+
+/// Step 5.1's long cap: how long an MCP call or a journal transaction may keep the process
+/// busy before the update is deferred (`update deferred: busy`).
+pub const MCP_QUIET_CAP: Duration = Duration::from_secs(120);
+/// Step 5.2's cap: how long `accept()` may be stopped before the exec.
+pub const ACCEPT_STOP_CAP: Duration = Duration::from_secs(2);
+/// The waiter start budget: 5.2, 5.3, the exec and step 7's local checks together. A waiter
+/// that connects just after `accept()` stops has 3 s for its first answer. This is a design
+/// budget that T3 measures; what is enforced in the process is [`LOCAL_CHECK_CAP`].
+pub const SWITCH_BUDGET: Duration = Duration::from_millis(2500);
+/// Step 7's local checks (fd types, config parse, journal open, MCP protocol version). Over it,
+/// the process rolls back with nothing served.
+pub const LOCAL_CHECK_CAP: Duration = Duration::from_millis(300);
+
+/// Refuses if `started.elapsed()` is over `cap`. A check cannot be pre-empted without threads,
+/// so the cap is applied when the checks end: a slow check still rolls back before anything
+/// is served.
+pub fn within_cap(what: &'static str, started: Instant, cap: Duration) -> Result<Duration, UpdateError> {
+    let took = started.elapsed();
+    if took > cap {
+        return Err(UpdateError::OverBudget { what, took, cap });
+    }
+    Ok(took)
+}
+
+/// Whether this start may migrate `config.toml` now. Under [`ENV_UPGRADE_FROM`] the process may
+/// still roll back to a binary that refuses schema 2, so the config is resolved without
+/// migrating (`Settings::resolve_with(home, flags, false)`) and migrated only once step 7 has
+/// passed and the rollback is no longer possible. A rollback therefore never has a migrated
+/// config to restore.
+pub fn may_migrate(env: &[(OsString, OsString)]) -> bool {
+    lookup(env, ENV_UPGRADE_FROM).is_none()
+}
+
+fn lookup<'e>(env: &'e [(OsString, OsString)], key: &str) -> Option<&'e OsStr> {
+    env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_os_str())
+}
+
+/// What step 6 handed over, as step 7 found it. The fds are still raw numbers: adopting them is
+/// a separate step, because it cannot be done without unsafe code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inherited {
+    /// The listening socket.
+    pub listen: RawFd,
+    /// The journal lock, with the lock held through this open file.
+    pub lock: RawFd,
+    /// The stdin bytes read but not yet handled, if there were any.
+    pub carry: Option<RawFd>,
+    /// The MCP session state the old process negotiated.
+    pub mcp_resume: OsString,
+    /// The `.bak` to roll back to.
+    pub upgrade_from: PathBuf,
+}
+
+fn fd_var(env: &[(OsString, OsString)], key: &str) -> Result<Option<RawFd>, UpdateError> {
+    let Some(v) = lookup(env, key) else { return Ok(None) };
+    let n = v
+        .to_str()
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<RawFd>().ok())
+        .ok_or_else(|| UpdateError::Inherited(format!("{key}={:?} is not an fd number", v.to_string_lossy())))?;
+    if n <= 2 {
+        return Err(UpdateError::Inherited(format!("{key}={n} names stdio")));
+    }
+    Ok(Some(n))
+}
+
+fn fd_path(fd: RawFd) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{fd}"))
+}
+
+fn fd_meta(key: &str, fd: RawFd) -> Result<Metadata, UpdateError> {
+    fs::metadata(fd_path(fd)).map_err(|e| UpdateError::Inherited(format!("{key}={fd}: {e}")))
+}
+
+/// Whether this open file holds a lock: `/proc/self/fdinfo` lists the locks a file description
+/// owns, one `lock:` line each.
+fn fd_holds_lock(fd: RawFd) -> io::Result<bool> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))?;
+    Ok(info.lines().any(|l| l.starts_with("lock:")))
+}
+
+impl Inherited {
+    /// Step 7's fd and value checks, all local. `env` is this process's environment. Each fd is
+    /// looked at by its `/proc/self/fd` path, which needs no ownership of it:
+    ///
+    /// - [`ENV_LISTEN_FD`] is a socket;
+    /// - [`ENV_LOCK_FD`] is a regular file whose open file description holds a lock;
+    /// - [`ENV_STDIN_CARRY`], if set, is a memfd;
+    /// - [`ENV_MCP_RESUME`] is set and not empty, and [`ENV_UPGRADE_FROM`] is an absolute path;
+    /// - no two of the fds are the same number.
+    pub fn check(env: &[(OsString, OsString)]) -> Result<Inherited, UpdateError> {
+        let need = |key: &str| UpdateError::Inherited(format!("{key} is not set"));
+        let listen = fd_var(env, ENV_LISTEN_FD)?.ok_or_else(|| need(ENV_LISTEN_FD))?;
+        let lock = fd_var(env, ENV_LOCK_FD)?.ok_or_else(|| need(ENV_LOCK_FD))?;
+        let carry = fd_var(env, ENV_STDIN_CARRY)?;
+        let mcp_resume = lookup(env, ENV_MCP_RESUME)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| need(ENV_MCP_RESUME))?
+            .to_os_string();
+        let upgrade_from = PathBuf::from(lookup(env, ENV_UPGRADE_FROM).ok_or_else(|| need(ENV_UPGRADE_FROM))?);
+        if !upgrade_from.is_absolute() {
+            return Err(UpdateError::Inherited(format!(
+                "{ENV_UPGRADE_FROM}={} is not absolute",
+                upgrade_from.display()
+            )));
+        }
+        let mut seen = vec![listen, lock];
+        seen.extend(carry);
+        let mut sorted = seen.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != seen.len() {
+            return Err(UpdateError::Inherited(format!(
+                "the handed-over fds repeat a number: {seen:?}"
+            )));
+        }
+
+        use std::os::unix::fs::FileTypeExt as _;
+        if !fd_meta(ENV_LISTEN_FD, listen)?.file_type().is_socket() {
+            return Err(UpdateError::Inherited(format!(
+                "{ENV_LISTEN_FD}={listen} is not a socket"
+            )));
+        }
+        if !fd_meta(ENV_LOCK_FD, lock)?.file_type().is_file() {
+            return Err(UpdateError::Inherited(format!(
+                "{ENV_LOCK_FD}={lock} is not a regular file"
+            )));
+        }
+        let locked = fd_holds_lock(lock).map_err(|e| UpdateError::Inherited(format!("{ENV_LOCK_FD}={lock}: {e}")))?;
+        if !locked {
+            return Err(UpdateError::Inherited(format!(
+                "{ENV_LOCK_FD}={lock} does not hold the lock"
+            )));
+        }
+        if let Some(c) = carry {
+            fd_meta(ENV_STDIN_CARRY, c)?;
+            let target =
+                fs::read_link(fd_path(c)).map_err(|e| UpdateError::Inherited(format!("{ENV_STDIN_CARRY}={c}: {e}")))?;
+            if !target.as_os_str().as_bytes().starts_with(b"/memfd:") {
+                return Err(UpdateError::Inherited(format!("{ENV_STDIN_CARRY}={c} is not a memfd")));
+            }
+        }
+        Ok(Inherited {
+            listen,
+            lock,
+            carry,
+            mcp_resume,
+            upgrade_from,
+        })
+    }
+}
+
+/// Checks that `bak` is a rollback target for the name `exe`: a regular file in the same
+/// directory, named `<name>.<version>.bak` with a valid version. Returns the version. The path
+/// comes from the environment, so it is never trusted to name anything else.
+pub fn rollback_target(bak: &Path, exe: &Path) -> Result<String, UpdateError> {
+    let (dir, name) = split_exe(exe)?;
+    let (bak_dir, bak_name) = split_exe(bak)?;
+    if bak_dir != dir {
+        return Err(UpdateError::BadRollback(format!(
+            "{} is not in the directory of {}",
+            bak.display(),
+            exe.display()
+        )));
+    }
+    let version = bak_name
+        .strip_prefix(name)
+        .and_then(|r| r.strip_prefix('.'))
+        .and_then(|r| r.strip_suffix(".bak"))
+        .ok_or_else(|| UpdateError::BadRollback(format!("{bak_name} is not {name}.<version>.bak")))?;
+    check_version(version)?;
+    FileId::of_path(bak)?;
+    Ok(version.to_string())
+}
+
+/// Puts the held `.bak` back at the name `exe`, so a later restart runs what the rollback
+/// runs. The `.bak` stays: a link of it is made at a temporary name, checked to be the held
+/// inode, and renamed over `exe`; the directory is synced. A re-run is a no-op.
+pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), UpdateError> {
+    let (dir, name) = split_exe(exe)?;
+    if FileId::of_path(bak)? != held.id {
+        return Err(UpdateError::NotHeld(bak.to_path_buf()));
+    }
+    if FileId::of_path(exe).ok() == Some(held.id) {
+        return Ok(());
+    }
+    let tmp = dir.join(format!(".{name}.rollback.tmp"));
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(format!("remove {}", tmp.display()))(e)),
+    }
+    fs::hard_link(bak, &tmp).map_err(io_err(format!("link {}", tmp.display())))?;
+    if FileId::of_path(&tmp)? != held.id {
+        let _ = fs::remove_file(&tmp);
+        return Err(UpdateError::NotHeld(bak.to_path_buf()));
+    }
+    fs::rename(&tmp, exe).map_err(io_err(format!("rename {} -> {}", tmp.display(), exe.display())))?;
+    if FileId::of_path(exe).ok() != Some(held.id) {
+        return Err(UpdateError::InstalledMismatch(exe.to_path_buf()));
+    }
+    let d = File::open(dir).map_err(io_err(format!("open {}", dir.display())))?;
+    d.sync_all().map_err(io_err(format!("sync {}", dir.display())))?;
+    Ok(())
+}
+
+/// Step 8: roll back to `bak` (from [`ENV_UPGRADE_FROM`]) after step 7 failed. The `.bak` is
+/// checked with [`rollback_target`] and opened as a [`HeldBinary`] (owner and mode, S-3), the
+/// name is restored to it ([`restore_name`]), and it is executed with the **original** argv of
+/// `plan` (whose `argv[0]` ends in `-sidecar`, never the `.bak` path), the plan's environment
+/// with every handover variable scrubbed, and no fd inherited besides stdio. On success this
+/// never returns.
+///
+/// Every handed-over fd must be `CLOEXEC` again first, or the exec is refused
+/// ([`UpdateError::StrayFds`]): the old binary starts afresh, takes the journal lock and binds
+/// the socket itself.
+pub fn rollback(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> UpdateError {
+    match rollback_inner(bak, exe, plan) {
+        Ok(never) => match never {},
+        Err(e) => e,
+    }
+}
+
+fn rollback_inner(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> Result<std::convert::Infallible, UpdateError> {
+    rollback_target(bak, exe)?;
+    let held = HeldBinary::open(bak)?;
+    if let Some(argv0) = plan.argv.first() {
+        check_argv0(argv0)?;
+    }
+    let mut env = plan.env.clone();
+    scrub_handover_env(&mut env);
+    let back = ExecPlan {
+        argv: plan.argv.clone(),
+        env,
+        inherit: Vec::new(),
+    };
+    // Refuse before the name changes if the exec would be refused anyway.
+    let stray = stray_inheritable_fds(&[]).map_err(io_err("read /proc/self/fdinfo"))?;
+    if !stray.is_empty() {
+        return Err(UpdateError::StrayFds(stray));
+    }
+    restore_name(&held, bak, exe)?;
+    Err(held.exec(&back))
 }
