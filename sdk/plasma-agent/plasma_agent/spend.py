@@ -51,7 +51,14 @@ def _utcnow():
 
 
 class SpendLedger:
-    def __init__(self, path, *, total_stop, target_date, day_floor=20.0, pace_factor=1.5,
+    # pace_factor is KEYWORD-REQUIRED ON PURPOSE - no default (red-keep A-170 NIT-2).
+    # It used to default to 1.5, which silently front-loads any caller that does not think
+    # about pacing: a 1.5 factor spends 1.5x the even daily share of the remaining budget,
+    # and because day_cap() fixes the cap at the FIRST TOUCH of a UTC day, a caller that
+    # inherited 1.5 by accident could not lower it again that day. Every caller now states
+    # the pacing it means. The operational value for api-test-agent is 1.0, set in
+    # examples/api-agent/agent.py's argparse default and asserted by test_agent_defaults.
+    def __init__(self, path, *, total_stop, target_date, pace_factor, day_floor=20.0,
                  clock=_utcnow):
         self.path, self.total_stop, self.target_date = path, float(total_stop), target_date
         self.day_floor, self.pace_factor, self.clock = float(day_floor), float(pace_factor), clock

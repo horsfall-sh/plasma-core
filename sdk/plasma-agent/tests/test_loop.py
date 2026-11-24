@@ -53,7 +53,7 @@ class LoopTest(unittest.TestCase):
             f.write("SECRETKEY in a file\n")
         clock = lambda: dt.datetime(2026, 11, 24, 1, 0, tzinfo=dt.timezone.utc)  # noqa: E731
         self.ledger = SpendLedger(os.path.join(self.d, "l.jsonl"), total_stop=190.0,
-                                  target_date=dt.date(2026, 12, 3), clock=clock)
+                                  target_date=dt.date(2026, 12, 3), clock=clock, pace_factor=1.5)
         self.ws = Workspace(self.ws_root, "-agent")
 
     def agent(self, script, **kw):
@@ -193,7 +193,7 @@ class PatchOutLoopTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d, True)
         clock = lambda: dt.datetime(2026, 11, 24, 1, 0, tzinfo=dt.timezone.utc)  # noqa: E731
         self.ledger = SpendLedger(os.path.join(self.d, "l.jsonl"), total_stop=190.0,
-                                  target_date=dt.date(2026, 12, 3), clock=clock)
+                                  target_date=dt.date(2026, 12, 3), clock=clock, pace_factor=1.5)
 
     def agent(self, ws, script, **kw):
         return Agent(FakeProvider(script), self.ledger, ws, secrets=["SECRETKEY"],

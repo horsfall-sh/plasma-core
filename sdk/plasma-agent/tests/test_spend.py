@@ -31,6 +31,9 @@ class SpendTests(unittest.TestCase):
     def L(self, **kw):
         kw.setdefault("total_stop", 190.0)
         kw.setdefault("target_date", dt.date(2026, 12, 3))
+        # STATED, not inherited: pace_factor has no library default (NIT-2). 1.5 is what these
+        # tests were written against, so their expected caps (28.50 etc.) are unchanged.
+        kw.setdefault("pace_factor", 1.5)
         return SpendLedger(self.path, clock=self.clock, **kw)
 
     def test_pricing_sonnet(self):

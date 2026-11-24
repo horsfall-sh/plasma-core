@@ -76,7 +76,7 @@ class ServiceTest(unittest.TestCase):
         self.bus, self.agent, self.clock = FakeBus(), FakeAgent(), Clock()
         self.d = d
         led = SpendLedger(os.path.join(d, "l.jsonl"), total_stop=190.0, target_date=dt.date(2026, 12, 3),
-                          clock=lambda: NOW)
+                          clock=lambda: NOW, pace_factor=1.5)
         self.pace = Pace(os.path.join(d, "pace.json"), default_eta=60, min_timeout=600)
         self.svc = Service(self.bus, self.agent, led, self.pace, Results(os.path.join(d, "res"), part=10),
                            ["orchestrator"], heartbeat_s=60, inline_max=50, clock=self.clock,
@@ -171,7 +171,7 @@ class ServiceTest(unittest.TestCase):
         self.assertLess(INLINE_MAX + 2000, RENDER_MAX)
         d = self._tmp()
         led = SpendLedger(os.path.join(d, "l.jsonl"), total_stop=190.0, target_date=dt.date(2026, 12, 3),
-                          clock=lambda: NOW)
+                          clock=lambda: NOW, pace_factor=1.5)
         svc = Service(self.bus, self.agent, led, self.pace, Results(os.path.join(d, "res")), ["orchestrator"],
                       heartbeat_s=60, clock=self.clock, utcnow=lambda: NOW, finished_dir=os.path.join(d, "tasks"))
         self.svc = svc

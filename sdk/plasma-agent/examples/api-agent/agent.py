@@ -39,7 +39,13 @@ def read_key(path):
     return key
 
 
-def main(argv=None):
+def build_parser():
+    """The CLI parser, extracted from main() so its DEFAULTS are testable.
+
+    red-keep A-170 NIT-1: the 1.0 operational pace_factor lived only in this parser's
+    default, with no test reading it, so mutating it back to 1.5 left the suite green. The
+    parser is now reachable and test_agent_defaults asserts the default it actually produces.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("--provider", choices=["anthropic", "openai", "ollama"], default="anthropic")
     ap.add_argument("--model", default="claude-sonnet-5-5")
@@ -59,9 +65,10 @@ def main(argv=None):
     ap.add_argument("--target-date", required=True, help="YYYY-MM-DD: the daily cap spreads the rest to here")
     ap.add_argument("--day-floor", type=float, default=20.0)
     # Daily cap = max(day_floor, pace_factor * remaining / days_left), fixed once per UTC day.
-    # 1.0 spreads the credit to --target-date; the library default of 1.5 front-loads it and
-    # exhausts the budget well before that date. 1.0 self-corrects: an underspent day raises
-    # the later caps automatically.
+    # 1.0 spreads the credit to --target-date; a higher factor front-loads it and exhausts the
+    # budget well before that date. 1.0 self-corrects: an underspent day raises the later caps
+    # automatically. SpendLedger has NO default for this (NIT-2) - the value below is the only
+    # operational source, which is why test_agent_defaults asserts it.
     ap.add_argument("--pace-factor", type=float, default=1.0,
                     help="daily-cap pace multiplier (1.0 lasts to --target-date; higher front-loads)")
     ap.add_argument("--task-usd-cap", type=float, default=3.0)
@@ -85,6 +92,11 @@ def main(argv=None):
     ap.add_argument("--default-eta", type=int, default=120, help="ETA before any task has been measured")
     ap.add_argument("--min-timeout", type=int, default=600)
     ap.add_argument("--max-timeout", type=int, default=3 * 3600)
+    return ap
+
+
+def main(argv=None):
+    ap = build_parser()
     a = ap.parse_args(argv)
     if a.max_predict <= 0:
         ap.error("--max-predict must be at least 1")
