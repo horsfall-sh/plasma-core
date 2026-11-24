@@ -220,7 +220,7 @@ class OllamaChatProvider(Provider):
 
     RETRY_STATUS = (429, 500, 502, 503)
 
-    def __init__(self, base_url, model, think=False, keep_alive="2m", num_ctx=8192, timeout=900,
+    def __init__(self, base_url, model, think=False, keep_alive="2m", num_ctx=8192, timeout=300,
                  backoff=(10, 30, 90, 180), opener=None, sleep=time.sleep, logger=None):
         self.base_url, self.model = base_url.rstrip("/"), model
         self.think, self.keep_alive, self.num_ctx, self.timeout = think, keep_alive, num_ctx, timeout
@@ -253,7 +253,14 @@ class OllamaChatProvider(Provider):
         while True:
             try:
                 with self.opener(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read())
+                    raw = resp.read()
+                try:
+                    r = json.loads(raw)
+                except ValueError:
+                    raise APIStatusFailure("ollama sent a body that is not JSON") from None
+                if not isinstance(r, dict):
+                    raise APIStatusFailure("ollama sent a body that is not an object")
+                return r
             except urllib.error.HTTPError as e:
                 if e.code not in self.RETRY_STATUS or not waits:
                     raise APIStatusFailure(f"ollama status {e.code}") from None

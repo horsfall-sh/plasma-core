@@ -53,7 +53,9 @@ Use `--provider ollama` for Ollama rather than its `/v1` endpoint: `/v1` ignores
 native provider sends `think: false` (`--think` turns it on), `keep_alive` (default
 `2m`) and `num_ctx` (default 8192; the server may cap it lower). On a busy or
 loading server (HTTP 429/500/502/503, a refused connection or a timeout) it waits
-10, 30, 90 and then 180 s, retrying after each wait, and then fails the turn at $0.
+10, 30, 90 and then 180 s, retrying after each wait, and then fails the turn at $0. Each try waits at most
+300 s, so one model call takes at most 5 × 300 + 310 s, about 30 minutes. Count that
+against the bus lease (see the Lease row below).
 A short `keep_alive` means an idle agent gives the model slot back
 instead of holding it, which matters on a server that loads one model at a time.
 Every call logs `ollama_call` with `load_s`: the time Ollama spent loading the

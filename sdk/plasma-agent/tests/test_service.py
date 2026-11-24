@@ -1,5 +1,6 @@
 import datetime as dt
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -58,8 +59,14 @@ class Clock:
 
 
 class ServiceTest(unittest.TestCase):
+    def _tmp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
     def setUp(self):
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
         self.bus, self.agent, self.clock = FakeBus(), FakeAgent(), Clock()
         self.d = d
         led = SpendLedger(os.path.join(d, "l.jsonl"), total_stop=190.0, target_date=dt.date(2026, 12, 3),
@@ -203,8 +210,13 @@ class ServiceTest(unittest.TestCase):
 
 
 class PaceTest(unittest.TestCase):
+    def _tmp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
     def test_eta_timeout_and_persist(self):
-        p = os.path.join(tempfile.mkdtemp(), "p.json")
+        p = os.path.join(self._tmp(), "p.json")
         a = Pace(p, default_eta=100, min_timeout=600, max_timeout=3600)
         self.assertEqual((a.eta(), a.timeout()), (100, 600))
         for s in [10, 20, 30, 40, 1000]:

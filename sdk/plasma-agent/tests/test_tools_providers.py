@@ -2,6 +2,7 @@ import io
 import json
 import os
 import subprocess
+import shutil
 import tempfile
 import threading
 import types
@@ -20,8 +21,14 @@ def git(root, *a):
 
 
 class ToolsTest(unittest.TestCase):
+    def _tmp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
     def setUp(self):
         self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
         git(self.root, "init", "-q")
         with open(os.path.join(self.root, "f.txt"), "w") as f:
             f.write("hello\n")
@@ -58,7 +65,7 @@ class ToolsTest(unittest.TestCase):
             self.assertFalse(t["input_schema"]["additionalProperties"], t["name"])
 
     def test_runner_roundtrip(self):
-        sock = os.path.join(tempfile.mkdtemp(), "t.sock")
+        sock = os.path.join(self._tmp(), "t.sock")
         srv = make_server(sock, self.ws)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
@@ -86,6 +93,11 @@ class FakeAnthropic:
 
 
 class ProvidersTest(unittest.TestCase):
+    def _tmp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
     def test_anthropic_request_shape_usage_and_cost(self):
         usage = ns(input_tokens=1000, output_tokens=100, cache_read_input_tokens=5000,
                    cache_creation_input_tokens=200, cache_creation=None)
@@ -181,6 +193,13 @@ class ProvidersTest(unittest.TestCase):
         p.opener = bad
         with self.assertRaises(APIStatusFailure):
             p.call(conv, 10)                                            # not retried
+
+    def test_ollama_non_json_body_is_an_unbilled_failure(self):
+        for raw in (b"<html>proxy error</html>", b"[1, 2]"):
+            p = OllamaChatProvider("http://x:11434", "m", opener=lambda req, timeout, raw=raw: io.BytesIO(raw),
+                                   sleep=lambda w: self.fail("not retried"))
+            with self.assertRaises(APIStatusFailure):
+                p.call(p.new_conversation("s", []), 10)
 
     def test_plain_http_key_warning(self):
         from plasma_agent.providers import warn_plain_http_key
