@@ -147,7 +147,11 @@ git.
 **Fusion.** Reciprocal rank fusion (k = 60) across the lanes that answered,
 then tiers. Tier 1 is a hit in two or more lanes; tier 2 is a hit at rank 3
 or better in exactly one lane; everything else is tier 3 and is listed only
-when tiers 1 and 2 hold fewer than five results. The skill then reads the cited lines (targeted reads within a
+when tiers 1 and 2 hold fewer than five results. Lanes are fused by
+document: a document's rank in a lane is that of its best hit there, and a
+note whose `code:` field covers a source file shares that file's rank in the
+code lane, so a note and its code meet in tier 1. Tiers order before score.
+`kb search` exits 0 with results, 1 with none and 2 on an error. The skill then reads the cited lines (targeted reads within a
 line budget, never whole files), and answers **first**, with `path:line`
 citations after.
 

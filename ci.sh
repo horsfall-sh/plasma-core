@@ -300,6 +300,19 @@ fi
 gate "knowledge store: kb tests + kb audit (tools/kb)"
 python3 -I -m unittest discover -s tools/kb/tests -t tools/kb
 python3 -I tools/kb/kb.py audit
+# §11 item 1: on a copy of the tracked tree with no extras installed, both lanes build and a
+# fused search answers. The copy keeps this checkout's own .kb/ untouched.
+gate "knowledge store: clean-tree build + kb search (tools/kb)"
+kb_tmp="$(mktemp -d)"
+git ls-files -z | tar --null -T - -cf - | tar -xf - -C "${kb_tmp}"
+git -C "${kb_tmp}" init -q && git -C "${kb_tmp}" add -A
+kb_rc=0
+kb_out="$(kb() { python3 -I "${kb_tmp}/tools/kb/kb.py" --root "${kb_tmp}" "$@"; }
+  kb index build >/dev/null && kb code build >/dev/null && kb search replay window)" || kb_rc=$?
+rm -rf "${kb_tmp}"
+[ "${kb_rc}" = 0 ]
+[ "$(printf '%s\n' "${kb_out}" | head -n 1)" = "local overlay: none" ]
+printf '%s\n' "${kb_out}" | grep -qx 'tier [12]'
 
 skipped=""
 [ "${SKIP_WASM32_PROBE:-0}" = 1 ] && skipped+=" wasm32-probe"
