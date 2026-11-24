@@ -10,6 +10,14 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+### Added
+
+- `sdk/plasma-agent`: a provider-neutral tool-loop agent in Python (Anthropic and any
+  OpenAI-compatible endpoint) that takes tasks from bus mail. It has a spend ledger with a total
+  stop and an adaptive daily cap, a separate tool runner, and async task semantics: receipts,
+  progress, cancel, measured timeouts and results by reference. Standard library only, apart
+  from the pinned `anthropic` SDK.
+
 ## [1.1.0]
 
 Wire version unchanged: 1.1 speaks the same protocol as 1.0 and is a MINOR. The release is the
