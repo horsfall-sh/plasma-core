@@ -1763,9 +1763,13 @@ impl Journal {
     /// A-139 S10 retire: copy every row of `bus_id` to a new archive journal at `dest`, check
     /// the copy, and only then mark those rows archived here. Fails closed: if the copy or its
     /// check fails, nothing here changes and the partial file is removed. `dest` must not exist
-    /// (it is created `0600`, in a directory with no group/other write bit). The bus this
-    /// journal stamps is refused. Open inbox items on the bus stay readable and are reported as
-    /// `carried`. Writer only.
+    /// and must be an absolute path that does not start with `file:` (SQLite would read that as
+    /// a URI, not the file made here). It is created `0600`, in a directory with no group/other
+    /// write bit; SQLite's short-lived rollback file beside it (`-journal`) follows the process
+    /// umask. The archive and its directory entry are synced to disk before the mark, so a crash
+    /// cannot leave rows marked with no archive. The bus this journal stamps is refused. Open
+    /// inbox items on the bus stay readable and are reported as `carried`. A second retire of the
+    /// same bus copies it again and marks nothing new. Writer only.
     pub fn archive_bus(&mut self, bus_id: &str, dest: &Path) -> Result<ArchiveReport, Error> {
         self.writable()?;
         if bus_id.is_empty() {
@@ -1775,9 +1779,13 @@ impl Journal {
             return Err(Error::Db("archive_bus: that is the bus this journal sends on".into()));
         }
         let name = dest.to_str().ok_or_else(|| Error::Db("archive_bus: path is not UTF-8".into()))?;
+        if !dest.is_absolute() || name.starts_with("file:") {
+            return Err(Error::Db("archive_bus: the archive path must be absolute and not a URI".into()));
+        }
         create_archive(dest)?;
         let copied = self.copy_bus(bus_id, name);
         let _ = self.conn.execute_batch("DETACH DATABASE arch");
+        let copied = copied.and_then(|c| sync_archive(dest).map(|()| c));
         let copied = match copied {
             Ok(c) => c,
             Err(e) => {
@@ -1791,7 +1799,7 @@ impl Journal {
         };
         let tx = self.conn.unchecked_transaction().map_err(db)?;
         for table in BUS_TABLES {
-            tx.execute(&format!("UPDATE {table} SET archived = 1 WHERE bus_id = ?1"), params![bus_id])
+            tx.execute(&format!("UPDATE {table} SET archived = 1 WHERE bus_id = ?1 AND archived = 0"), params![bus_id])
                 .map_err(db)?;
         }
         let carried: i64 = tx
@@ -1871,6 +1879,18 @@ pub struct ArchiveReport {
     pub txn: u64,
     /// Open inbox items left on the retired bus: still readable, `carried`.
     pub carried: u64,
+}
+
+/// Flush the finished archive and the directory entry naming it (review S-1): the live rows
+/// are marked archived only after this returns.
+fn sync_archive(dest: &Path) -> Result<(), Error> {
+    let io = |e: std::io::Error| Error::Db(format!("archive_bus: sync {}: {e}", dest.display()));
+    std::fs::File::open(dest).and_then(|f| f.sync_all()).map_err(io)?;
+    #[cfg(unix)]
+    if let Some(dir) = dest.parent() {
+        std::fs::File::open(dir).and_then(|f| f.sync_all()).map_err(io)?;
+    }
+    Ok(())
 }
 
 /// Create the archive file exclusively (never over an existing name or through a link), then
@@ -2171,5 +2191,67 @@ mod bus_tests {
         let dest = path("inspect-archive-dest");
         assert!(matches!(j.archive_bus("v1", &dest), Err(Error::Inspecting)));
         assert!(!dest.exists());
+    }
+
+    #[test]
+    fn an_archive_path_must_be_absolute_and_not_a_uri() {
+        let mut j = Journal::open(&path("uri")).unwrap();
+        j.adopt_bus("v1").unwrap();
+        j.record_inbox(&item(1), T0).unwrap();
+        j.stamp_bus("v2").unwrap();
+        for bad in ["rel.sqlite", "file:x.sqlite", "file:/tmp/x.sqlite?mode=memory"] {
+            assert!(j.archive_bus("v1", Path::new(bad)).is_err(), "{bad}");
+            assert!(!Path::new(bad).exists());
+        }
+        assert_eq!(j.item_bus(&[1; 32]).unwrap(), Some(("v1".to_string(), false)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_fails_after_the_file_exists_marks_nothing_and_leaves_no_file() {
+        // an old journal had no CHECK on state: a row the archive schema refuses fails the copy
+        let p = old_journal("copyfail");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(
+            "INSERT INTO inbox(channel, msg_id, sender, kind, delivery, lease_until, state, envelope, received)
+               VALUES ('d', zeroblob(32), 's', 'fyi', 1, 0, 'weird', x'00', 1);",
+        )
+        .unwrap();
+        drop(c);
+        let mut j = Journal::open(&p).unwrap();
+        j.adopt_bus("v1").unwrap();
+        j.stamp_bus("v2").unwrap();
+        let before = j.bus_counts().unwrap();
+        let dest = path("copyfail-archive");
+        let e = j.archive_bus("v1", &dest).unwrap_err().to_string();
+        assert!(!dest.exists(), "a failed copy must remove the archive ({e})");
+        assert!(!Path::new(&format!("{}-journal", dest.display())).exists());
+        assert_eq!(j.bus_counts().unwrap(), before);
+        let marked: i64 = j
+            .conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM inbox WHERE archived != 0)
+                   + (SELECT COUNT(*) FROM outbox WHERE archived != 0)
+                   + (SELECT COUNT(*) FROM txn WHERE archived != 0)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marked, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_retire_marks_nothing_new() {
+        let mut j = Journal::open(&path("twice")).unwrap();
+        j.adopt_bus("v1").unwrap();
+        j.record_inbox(&item(1), T0).unwrap();
+        j.stamp_bus("v2").unwrap();
+        j.archive_bus("v1", &path("twice-a")).unwrap();
+        let changes = j.conn.total_changes();
+        let r = j.archive_bus("v1", &path("twice-b")).unwrap();
+        assert_eq!((r.inbox, r.carried), (1, 1));
+        // the connection changed only the copied archive rows: no live row was rewritten
+        assert_eq!(j.conn.total_changes() - changes, r.inbox + r.outbox + r.txn);
     }
 }
