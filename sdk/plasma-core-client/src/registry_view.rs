@@ -251,6 +251,38 @@ pub fn self_watch_entries(me: &str, entries: &[Vec<u8>]) -> Result<SelfWatch, Vi
     })
 }
 
+/// a139 §S14 step 2, the second half of the `whoami` check: a fresh random nonce signed by
+/// `me`'s signing key verifies against the current signing key of `state`, a chain verified
+/// to the pinned root. A key rotated after `me` was provisioned fails closed.
+///
+/// The nonce is never sent: this proves `me` holds the key the chain names now, not that the
+/// bus accepts a request (skew, audience and the allowlist are left to the first real op).
+pub fn signs_as_current(state: &SubjectState, me: &Identity) -> Result<(), String> {
+    use ed25519_dalek::{Signer as _, VerifyingKey};
+    const DOMAIN: &[u8] = b"plasma-core a139 selfcheck whoami v1\0";
+    let cur = state
+        .current_sig()
+        .ok_or_else(|| format!("{}: no current signing key on the chain", state.id))?;
+    let pk: [u8; 32] = cur
+        .public
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("{}: the current signing key is not an Ed25519 key", state.id))?;
+    let vk = VerifyingKey::from_bytes(&pk).map_err(|e| format!("{}: current signing key: {e}", state.id))?;
+    let mut nonce = [0u8; 32];
+    getrandom::fill(&mut nonce).map_err(|e| format!("rng: {e}"))?;
+    let msg = [DOMAIN, &nonce[..]].concat();
+    let sig = me.sk.sign(&msg);
+    vk.verify_strict(&msg, &sig).map_err(|_| {
+        format!(
+            "{}: my signing key {} is not the chain's current one {} (rotated after I was provisioned?)",
+            state.id,
+            hex::encode(me.kid),
+            hex::encode(cur.kid)
+        )
+    })
+}
+
 impl ClientView {
     /// §9.6 self-watch over the held chain of `me` (refresh it first). Only chains that passed
     /// `verify_subject_chain` are held, which is what lets `self_watch_entries` trust `by`.
@@ -380,8 +412,34 @@ impl ClientView {
         journal: &mut Journal,
         now: i64,
     ) -> Result<&Subject, ViewError> {
+        self.refresh_into(link, me, pins, subject, Some(journal), now)
+    }
+
+    /// [`ClientView::refresh`] with the same checks, held in this view only: nothing is written
+    /// to the journal. For a reader beside the live writer, whose journal is the read-only
+    /// inspector (a139 §S14 step 2, the `whoami` check).
+    pub fn refresh_unpersisted<L: BusLink>(
+        &mut self,
+        link: &mut L,
+        me: &Identity,
+        pins: &Pins,
+        subject: &str,
+        now: i64,
+    ) -> Result<&Subject, ViewError> {
+        self.refresh_into(link, me, pins, subject, None, now)
+    }
+
+    fn refresh_into<L: BusLink>(
+        &mut self,
+        link: &mut L,
+        me: &Identity,
+        pins: &Pins,
+        subject: &str,
+        mut journal: Option<&mut Journal>,
+        now: i64,
+    ) -> Result<&Subject, ViewError> {
         if subject != registry::SUBJECT_ADMINS && self.admins.is_empty() {
-            self.refresh(link, me, pins, registry::SUBJECT_ADMINS, journal, now)?;
+            self.refresh_into(link, me, pins, registry::SUBJECT_ADMINS, journal.as_deref_mut(), now)?;
         }
         let req = bus::sign_request(
             me,
@@ -485,14 +543,16 @@ impl ClientView {
             }
         }
         self.accept(subject, entries.clone(), provisional.clone(), ledger_index, pins)?;
-        let last = hashes.last().copied().unwrap_or([0; 32]);
-        journal.put_registry(
-            subject,
-            &chain_blob(&entries, &provisional),
-            &last,
-            now,
-            if provisional.is_empty() { None } else { Some(now) },
-        )?;
+        if let Some(journal) = journal {
+            let last = hashes.last().copied().unwrap_or([0; 32]);
+            journal.put_registry(
+                subject,
+                &chain_blob(&entries, &provisional),
+                &last,
+                now,
+                if provisional.is_empty() { None } else { Some(now) },
+            )?;
+        }
         Ok(self.subjects.get(subject).expect("just inserted"))
     }
 }

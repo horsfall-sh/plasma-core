@@ -21,7 +21,7 @@ use crate::bus::{self, BusLink, Identity};
 use crate::health::{Health, REGISTRY_FRESH_S, REGISTRY_MAX_AGE_S};
 use crate::journal::{self, Journal, Outbound, TxnRow};
 use crate::keys::{self, Keys};
-use crate::registry_view::{ClientView, Pins, SelfWatch, ViewError};
+use crate::registry_view::{self, ClientView, Pins, SelfWatch, ViewError};
 use ciborium::Value;
 use core::fmt;
 use plasma_core_crypto::frame::{self, Frame, Reader};
@@ -1273,6 +1273,46 @@ impl<L: BusLink> Signer<L> {
         self.paused = verdict == SelfWatch::Paused;
         self.health.last_refresh = Some(now);
         Ok(verdict)
+    }
+
+    /// a139 §S14 step 2, the `whoami` check a self-update's `selfcheck` child runs on `send_on`
+    /// before anything changes. It passes only when:
+    ///
+    /// 1. no halt is kept in the journal, and the own chain, refetched and verified to the
+    ///    pinned root, neither stops this signer (StopSigning) nor suspends it (Paused); and
+    /// 2. a fresh random nonce signed by this signer's key verifies against the current signing
+    ///    key of that chain ([`registry_view::signs_as_current`]).
+    ///
+    /// It writes nothing: the chain is held in memory only
+    /// ([`ClientView::refresh_unpersisted`]), a verdict that would halt is returned instead,
+    /// and the one bus op is the `registry_get` read. So it works over the read-only inspector,
+    /// beside the live writer. What it does not prove (the bus accepting this signer's
+    /// requests: skew, audience, the allowlist) is the first real op's, after the swap.
+    pub fn preflight_whoami(&mut self) -> Result<(), Error> {
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let me = self.me.name.clone();
+        self.view
+            .refresh_unpersisted(&mut self.link, &self.me, &self.pins, &me, now)?;
+        let stop = |code: &'static str, detail: String| Error::Halted { code, detail };
+        match self.view.self_watch(&me)? {
+            SelfWatch::Ok => {}
+            SelfWatch::Paused => {
+                return Err(stop("identity_suspended", "an admin suspend on my own subject".into()));
+            }
+            SelfWatch::StopSigning(op) => {
+                return Err(stop(
+                    "stopped_signing",
+                    format!("an admin {} on my own subject", op.as_str()),
+                ));
+            }
+        }
+        let state = self
+            .view
+            .subject(&me)
+            .and_then(|s| s.state.as_ref())
+            .ok_or_else(|| stop("whoami_failed", format!("{me}: no chain of my own on the bus")))?;
+        registry_view::signs_as_current(state, &self.me).map_err(|d| stop("whoami_failed", d))
     }
 
     /// Pin the deployment auditor keys from the verified `admins` chain (§6.4), and, when audit
