@@ -11,7 +11,7 @@
 //! flags and an unknown flag has to be a usage error rather than a silent default: a sidecar
 //! started with `--bus-url` instead of `--bus` must not come up pointed at nothing.
 
-use crate::config::Config;
+use crate::config::{BusState, BusTable, Config, Migration, label_of, migrate_in_place};
 use std::path::{Path, PathBuf};
 use plasma_core_client::audit::{AuditMode, AuditPolicy};
 use plasma_core_client::bus::HttpLink;
@@ -177,14 +177,36 @@ pub struct Settings {
     pub audit: AuditPolicy,
     /// The file as read, for the settings that are not resolved here (classes, kek, hooks).
     pub config: Config,
+    /// Every bus, from the file (S6). One `dual` bus named after `bus_id` when the file is
+    /// schema 1 or the bus came from the flags or the environment.
+    pub buses: Vec<BusTable>,
+    /// The label of the bus new transactions go on; `bus`, `bus_id`, `bootstrap` and the pins
+    /// above are that bus's.
+    pub send_on: String,
+    /// What resolving did to `config.toml`: a schema-1 file is migrated in place (S6).
+    pub migration: Migration,
 }
 
 impl Settings {
     /// Resolve flags against `config.toml` and the environment (flag > file > env > default).
+    ///
+    /// A complete schema-1 `config.toml` is first migrated to schema 2 in place, after a
+    /// `.bak` (S6): unattended, idempotent, and an error with nothing changed if it fails. In
+    /// schema 2 the bus lives in the file, so a flag that contradicts the `send_on` bus is
+    /// refused rather than preferred.
     pub fn resolve(home: PathBuf, f: &Flags) -> Result<Settings, String> {
-        let config = Config::read(&config_path(&home))
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
+        let path = config_path(&home);
+        let migration = migrate_in_place(&path).map_err(|e| format!("schema-2 migration: {e}"))?;
+        let config = Config::read(&path).map_err(|e| e.to_string())?.unwrap_or_default();
+        if config.schema == Some(2) {
+            let bad = conflicts(f, &config);
+            if !bad.is_empty() {
+                return Err(format!(
+                    "config.toml (schema 2) names the bus; refusing a flag that says otherwise — {}",
+                    bad.join("; ")
+                ));
+            }
+        }
         let id = pick(f.id.clone(), config.id.clone(), "PLASMA_CORE_ID").ok_or("no identity: give --id")?;
         let bus = pick(f.bus.clone(), config.bus.clone(), "PLASMA_CORE_BUS_URL").ok_or("no bus: give --bus")?;
         let bus_id =
@@ -198,6 +220,24 @@ impl Settings {
         };
         let (checkpoint_key, witness_keys) = resolve_pins(f, &config)?;
         let audit = resolve_audit(&config)?;
+        let mut buses = config.buses();
+        let send_on = match config.send_on_bus() {
+            Some(b) if b.bus_id == bus_id && b.url == bus && b.bootstrap == bootstrap => b.label,
+            // Schema 1 or no file, with the bus from the flags or the environment: one bus.
+            _ => {
+                let label = label_of(&bus_id);
+                buses = vec![BusTable {
+                    label: label.clone(),
+                    url: bus.clone(),
+                    bus_id: bus_id.clone(),
+                    bootstrap,
+                    checkpoint_key: f.checkpoint_key.clone().or(config.checkpoint_key.clone()),
+                    witness_keys: f.witness_keys.clone().unwrap_or_else(|| config.witness_keys.clone()),
+                    state: BusState::Dual,
+                }];
+                label
+            }
+        };
         Ok(Settings {
             home,
             id,
@@ -208,6 +248,9 @@ impl Settings {
             witness_keys,
             audit,
             config,
+            buses,
+            send_on,
+            migration,
         })
     }
 
@@ -441,5 +484,30 @@ mod tests {
             ..Config::default()
         };
         assert!(resolve_audit(&bad).unwrap_err().contains("acept"));
+    }
+
+    /// A schema-1 home is migrated once on start; the next start finds it current, and a flag
+    /// that contradicts a schema-2 file is refused rather than silently preferred.
+    #[test]
+    fn resolve_migrates_once_and_refuses_a_flag_against_the_file() {
+        let home = std::env::temp_dir().join(format!("plasma-core-settings-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let pin = "03".repeat(32);
+        std::fs::write(
+            config_path(&home),
+            format!("id = \"a\"\nbus = \"http://b\"\nbus_id = \"bid\"\nbootstrap = \"{pin}\"\n"),
+        )
+        .unwrap();
+        let s = Settings::resolve(home.clone(), &Flags::default()).unwrap();
+        assert!(matches!(s.migration, Migration::Migrated { .. }), "{:?}", s.migration);
+        assert_eq!((s.buses.len(), s.send_on.as_str()), (1, "bid"));
+        assert_eq!(s.buses[0].state, BusState::Dual);
+        let s = Settings::resolve(home.clone(), &Flags::default()).unwrap();
+        assert_eq!(s.migration, Migration::Current);
+        let f = Flags { bus_id: Some("other".into()), ..Flags::default() };
+        let e = Settings::resolve(home.clone(), &f).err().unwrap();
+        assert!(e.contains("schema 2"), "{e}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
