@@ -121,6 +121,40 @@ fn text(o: &Output) -> (String, String) {
     )
 }
 
+/// `output()` with a bound: a successor that serves (or blocks) where it should roll back is
+/// killed after 30 s and fails its own case, not the watchdog.
+fn bounded(mut cmd: Command) -> Output {
+    use std::io::Read as _;
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let pipe = |mut r: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = r.read_to_end(&mut v);
+            v
+        })
+    };
+    let out = pipe(Box::new(child.stdout.take().unwrap()));
+    let err = pipe(Box::new(child.stderr.take().unwrap()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let err = String::from_utf8_lossy(&err.join().unwrap()).into_owned();
+            panic!("the successor did not exit within 30 s (served or blocked):\n{err}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    Output {
+        status,
+        stdout: out.join().unwrap(),
+        stderr: err.join().unwrap(),
+    }
+}
+
 /// The rollback's line from the `run` script: the argv after `run`, and the two variables.
 fn rolled(out: &str) -> Vec<String> {
     let line = out
@@ -135,7 +169,7 @@ fn rolled(out: &str) -> Vec<String> {
 fn nothing_handed_over_rolls_back_with_the_original_argv() {
     let c = case("none");
     let bak_ino = c.ino(&c.bak);
-    let o = c.cmd(&[]).output().unwrap();
+    let o = bounded(c.cmd(&[]));
     let (out, err) = text(&o);
     assert!(o.status.success(), "{out}\n{err}");
     assert!(err.contains("step 7 failed: "), "{err}");
@@ -162,14 +196,11 @@ fn a_refused_writer_lock_rolls_back_and_never_claims() {
     stranger.try_lock().unwrap();
     hand(&listen);
     hand(&stranger);
-    let o = c
-        .cmd(&[
-            (ENV_LISTEN_FD, hv(&listen)),
-            (ENV_LOCK_FD, hv(&stranger)),
-            (ENV_MCP_RESUME, "2025-06-18".into()),
-        ])
-        .output()
-        .unwrap();
+    let o = bounded(c.cmd(&[
+        (ENV_LISTEN_FD, hv(&listen)),
+        (ENV_LOCK_FD, hv(&stranger)),
+        (ENV_MCP_RESUME, "2025-06-18".into()),
+    ]));
     let (out, err) = text(&o);
     assert!(o.status.success(), "{out}\n{err}");
     assert!(err.contains("journal: HandoverLock("), "{err}");
@@ -191,14 +222,11 @@ fn a_stray_handed_fd_fails_closed() {
     let unlocked = fs::File::create(c.dir.join("unlocked")).unwrap();
     hand(&listen);
     hand(&unlocked);
-    let o = c
-        .cmd(&[
-            (ENV_LISTEN_FD, hv(&listen)),
-            (ENV_LOCK_FD, hv(&unlocked)),
-            (ENV_MCP_RESUME, "2025-06-18".into()),
-        ])
-        .output()
-        .unwrap();
+    let o = bounded(c.cmd(&[
+        (ENV_LISTEN_FD, hv(&listen)),
+        (ENV_LOCK_FD, hv(&unlocked)),
+        (ENV_MCP_RESUME, "2025-06-18".into()),
+    ]));
     let (out, err) = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}\n{err}");
     assert!(err.contains("does not hold the lock"), "{err}");
@@ -229,7 +257,7 @@ fn a_stdio_successor_rolls_back() {
         (ENV_MCP_RESUME, "2025-06-18".into()),
     ]);
     cmd.arg("--mcp-stdio").stdin(Stdio::null());
-    let o = cmd.output().unwrap();
+    let o = bounded(cmd);
     let (out, err) = text(&o);
     assert!(o.status.success(), "{out}\n{err}");
     assert!(err.contains("is not carried across an update yet"), "{err}");
@@ -265,23 +293,77 @@ fn a_good_handover_passes_step_7() {
     // Not handed to any later child of this process.
     set_cloexec(listen.as_fd(), true).unwrap();
     set_cloexec(lock.as_fd(), true).unwrap();
+    // Read on a thread so the wait is bounded: a successor that blocks before serving (a
+    // fresh claim waiting on the handed-over lock, say) fails this case, not the watchdog.
+    // The thread spawns nothing, and both fds are CLOEXEC again by now.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for l in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut seen = Vec::new();
     let mut passed = false;
-    for l in BufReader::new(child.stderr.take().unwrap()).lines() {
-        let l = l.unwrap();
-        seen.push(l.clone());
-        if l.contains("step 7 passed") {
-            passed = true;
-        }
-        if l.contains("socket at ") {
+    let mut serving = false;
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        let Ok(l) = rx.recv_timeout(left) else { break };
+        passed |= l.contains("step 7 passed");
+        serving = l.contains("socket at ");
+        seen.push(l);
+        if serving {
             break;
         }
     }
     let _ = child.kill();
     let _ = child.wait();
+    assert!(serving, "not serving within 30 s:\n{}", seen.join("\n"));
     assert!(passed, "{}", seen.join("\n"));
     assert!(!seen.iter().any(|l| l.contains("step 7 failed")), "{}", seen.join("\n"));
     println!("ok: good handover: step 7 passed and the successor serves");
+}
+
+/// A good handover, but the argv carries a flag this binary rejects (one renamed or removed
+/// since the old binary): step 8 rolls back with the original argv, flag included, and the
+/// name is the `.bak` again. Never a usage exit that drops the handover (red-keep MUST-1).
+fn a_rejected_flag_after_a_good_handover_rolls_back() {
+    let c = case("bogus");
+    c.init();
+    let bak_ino = c.ino(&c.bak);
+    let listen = UnixListener::bind(&c.sock).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(c.home.join("journal.sqlite-lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    hand(&listen);
+    hand(&lock);
+    let mut cmd = c.cmd(&[
+        (ENV_LISTEN_FD, hv(&listen)),
+        (ENV_LOCK_FD, hv(&lock)),
+        (ENV_MCP_RESUME, "2025-06-18".into()),
+    ]);
+    cmd.arg("--bogus");
+    let o = bounded(cmd);
+    set_cloexec(listen.as_fd(), true).unwrap();
+    set_cloexec(lock.as_fd(), true).unwrap();
+    let (out, err) = text(&o);
+    assert!(o.status.success(), "{out}\n{err}");
+    assert!(err.contains("step 7 failed: this binary refuses the run argv"), "{err}");
+    assert!(!err.contains("step 7 passed"), "{err}");
+    let f = rolled(&out);
+    assert_eq!(
+        f[0],
+        format!("--home {} --socket {} --bogus", c.home.display(), c.sock.display())
+    );
+    assert_eq!(f[1], "unset", "the rollback is not told to roll back again");
+    assert_eq!(f[2], "unset", "no handover variable reaches the old binary");
+    assert_eq!(c.ino(&c.exe), bak_ino, "the name is the .bak again");
+    println!("ok: rejected flag after a good handover: rolled back with it");
 }
 
 fn main() {
@@ -300,6 +382,7 @@ fn main() {
     a_refused_writer_lock_rolls_back_and_never_claims();
     a_stray_handed_fd_fails_closed();
     a_stdio_successor_rolls_back();
+    a_rejected_flag_after_a_good_handover_rolls_back();
     a_good_handover_passes_step_7();
     println!("ok: all T3-b.4b successor start cases passed");
 }

@@ -213,7 +213,8 @@ fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<(Settings, Signer<Htt
 }
 
 /// Step 8: step 7 failed, so roll back to the `.bak` step 6 named, with the original argv and
-/// no handover variable ([`selfupdate::rollback`]). Every fd still handed over is released
+/// no handover variable ([`selfupdate::rollback`]). The argv is kept whole, flags this binary
+/// rejects included: the old binary gets exactly what it was started with. Every fd still handed over is released
 /// first, or the exec is refused. On success this never returns; if the rollback itself is
 /// refused, the process exits `1` and its supervisor starts whatever is at the name.
 fn step8(why: &str) -> ! {
@@ -497,10 +498,23 @@ fn dispatch(cmd: &str, args: Vec<String>, succ: Option<Successor>) -> Result<(),
             }
         }
         "run" => {
-            let a = split(args, &["socket"], &["mcp-stdio"])?;
-            only(&a, 0, "no arguments beside the flags")?;
-            let t = transports(&a)?;
-            run(&a, t, succ)
+            let parsed = split(args, &["socket"], &["mcp-stdio"]).and_then(|a| {
+                only(&a, 0, "no arguments beside the flags")?;
+                let t = transports(&a)?;
+                Ok((a, t))
+            });
+            match parsed {
+                Ok((a, t)) => run(&a, t, succ),
+                // A successor that refuses the argv it was started with (a flag renamed or
+                // removed since the old binary) is a step 7 failure, not a usage error: the
+                // old binary takes that argv back (red-keep T3-b.4b MUST-1). Dropping `succ`
+                // closes the adopted fds first.
+                Err(Fail::Usage(m) | Fail::Refused(m)) if succ.is_some() => {
+                    drop(succ);
+                    step8(&format!("this binary refuses the run argv: {m}"))
+                }
+                Err(e) => Err(e),
+            }
         }
         "decode" => {
             let a = split(args, &[], &["body"])?;
@@ -525,7 +539,21 @@ fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = if argv.is_empty() { String::new() } else { argv.remove(0) };
     // a139 step 7 starts here, ahead of everything else, while this is the only thread.
-    let succ = if cmd == "run" { successor() } else { None };
+    let succ = if cmd == "run" {
+        successor()
+    } else {
+        use selfupdate::{ENV_LISTEN_FD, ENV_LOCK_FD, ENV_STDIN_CARRY, ENV_UPGRADE_FROM};
+        let set: Vec<&str> = [ENV_UPGRADE_FROM, ENV_LISTEN_FD, ENV_LOCK_FD, ENV_STDIN_CARRY]
+            .into_iter()
+            .filter(|v| std::env::var_os(v).is_some())
+            .collect();
+        if !set.is_empty() {
+            // Only `run` is a successor start; anything else ignores the handover. Say so, so
+            // a supervisor that execs the wrong subcommand does not look like a silent pass.
+            eprintln!("plasma-core-sidecar: warning: {cmd:?} is not `run`; ignoring {}", set.join(", "));
+        }
+        None
+    };
     match cmd.as_str() {
         "version" => println!(
             "plasma-core-sidecar {} (MCP {})",
