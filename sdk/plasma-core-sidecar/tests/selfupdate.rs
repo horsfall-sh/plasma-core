@@ -285,16 +285,38 @@ fn keep_bak_never_touches_another_processes_tmp() {
     let d = Dir::new("tmp");
     let exe = d.path("plasma-core-sidecar");
     write(&exe, b"current");
-    let theirs = d.path(".plasma-core-sidecar.1.0.0.bak.tmp");
-    write(&theirs, b"theirs");
+    let pid = std::process::id();
+    let theirs = [
+        d.path(".plasma-core-sidecar.1.0.0.bak.tmp"),
+        // red-keep T3-b.1 SHOULD: the current format, under another pid.
+        d.path(&format!(".plasma-core-sidecar.{}.0.1.0.0.bak.tmp", pid + 1)),
+    ];
+    for t in &theirs {
+        write(t, b"theirs");
+    }
+    // red-keep T3-b.1 NIT: a leftover of this pid at the picked name is removed, not failed on.
+    // The counter is process-wide, so plant every value this test binary can reach.
+    let ours: Vec<PathBuf> = (0..256)
+        .map(|n| d.path(&format!(".plasma-core-sidecar.{pid}.{n}.1.0.0.bak.tmp")))
+        .collect();
+    for t in &ours {
+        write(t, b"leftover");
+    }
     let o = keep_bak(&exe, "1.0.0", id(&exe)).unwrap();
     assert_eq!(id(&o.bak), id(&exe));
-    assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+    for t in &theirs {
+        assert_eq!(fs::read(t).unwrap(), b"theirs", "{} was touched", t.display());
+    }
+    assert_eq!(
+        ours.iter().filter(|t| !t.exists()).count(),
+        1,
+        "only the picked leftover goes"
+    );
     let tmps = fs::read_dir(&d.0)
         .unwrap()
         .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp"))
         .count();
-    assert_eq!(tmps, 1, "only theirs is left");
+    assert_eq!(tmps, theirs.len() + ours.len() - 1, "nothing else is left");
 }
 
 /// red-keep T3-a MUST-2: the rollback target is the running binary, whatever the name holds.

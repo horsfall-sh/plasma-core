@@ -6,7 +6,8 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::fd::AsRawFd as _;
+use std::os::fd::{AsFd, AsRawFd as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -57,6 +58,10 @@ fn id(path: &Path) -> FileId {
 
 type Env = Vec<(OsString, OsString)>;
 
+/// More temporary names than one test binary ever takes, so a planted leftover is sure to sit
+/// at the one a call picks.
+const LEFTOVERS: u64 = 256;
+
 fn env(pairs: &[(&str, String)]) -> Env {
     pairs
         .iter()
@@ -92,10 +97,15 @@ fn handover(tag: &str) -> Handover {
     }
 }
 
+/// Step 6's value for `fd`: `<fd>:<dev>:<ino>`.
+fn hv(fd: &impl AsFd) -> String {
+    plasma_core_fdpass::handover_value(fd.as_fd()).unwrap()
+}
+
 fn good_env(h: &Handover) -> Vec<(&'static str, String)> {
     vec![
-        (ENV_LISTEN_FD, h.listen.as_raw_fd().to_string()),
-        (ENV_LOCK_FD, h.lock.as_raw_fd().to_string()),
+        (ENV_LISTEN_FD, hv(&h.listen)),
+        (ENV_LOCK_FD, hv(&h.lock)),
         (ENV_MCP_RESUME, "2025-06-18".into()),
         (ENV_UPGRADE_FROM, "/opt/plasma-core/bin/plasma-core-sidecar.1.2.0.bak".into()),
     ]
@@ -105,8 +115,8 @@ fn good_env(h: &Handover) -> Vec<(&'static str, String)> {
 fn step7_accepts_what_step6_hands_over() {
     let h = handover("ok");
     let got = Inherited::check(&env(&good_env(&h))).unwrap();
-    assert_eq!(got.listen, h.listen.as_raw_fd());
-    assert_eq!(got.lock, h.lock.as_raw_fd());
+    assert_eq!(got.listen.fd, h.listen.as_raw_fd());
+    assert_eq!(got.lock.fd, h.lock.as_raw_fd());
     assert_eq!(got.carry, None);
     assert_eq!(got.mcp_resume, "2025-06-18");
     assert_eq!(got.upgrade_from, Path::new("/opt/plasma-core/bin/plasma-core-sidecar.1.2.0.bak"));
@@ -115,11 +125,18 @@ fn step7_accepts_what_step6_hands_over() {
 #[test]
 fn step7_refuses_bad_inherited_state() {
     let h = handover("bad");
-    let (listen, lock, other) = (
-        h.listen.as_raw_fd().to_string(),
-        h.lock.as_raw_fd().to_string(),
-        h.unlocked.as_raw_fd().to_string(),
-    );
+    let (listen, lock, other) = (hv(&h.listen), hv(&h.lock), hv(&h.unlocked));
+    let (fd, dev, ino) = {
+        let m = h
+            .listen
+            .as_fd()
+            .try_clone_to_owned()
+            .map(fs::File::from)
+            .unwrap()
+            .metadata()
+            .unwrap();
+        (h.listen.as_raw_fd(), m.dev(), m.ino())
+    };
     let with = |k: &'static str, v: String| {
         let mut e = good_env(&h);
         e.retain(|(x, _)| *x != k);
@@ -142,20 +159,43 @@ fn step7_refuses_bad_inherited_state() {
             with(ENV_UPGRADE_FROM, "x.bak".into()),
             "not absolute",
         ),
-        ("not a number", with(ENV_LISTEN_FD, "3a".into()), "not an fd number"),
-        ("negative", with(ENV_LISTEN_FD, "-4".into()), "not an fd number"),
-        ("stdio", with(ENV_LISTEN_FD, "1".into()), "names stdio"),
-        ("closed fd", with(ENV_LISTEN_FD, "987654".into()), "987654"),
+        (
+            "not a number",
+            with(ENV_LISTEN_FD, "3a:1:2".into()),
+            "is not <fd>:<dev>:<ino>",
+        ),
+        (
+            "negative",
+            with(ENV_LISTEN_FD, "-4:1:2".into()),
+            "is not <fd>:<dev>:<ino>",
+        ),
+        (
+            "a bare number",
+            with(ENV_LISTEN_FD, fd.to_string()),
+            "is not <fd>:<dev>:<ino>",
+        ),
+        ("stdio", with(ENV_LISTEN_FD, "1:1:2".into()), "names stdio"),
+        ("closed fd", with(ENV_LISTEN_FD, "987654:1:2".into()), "987654"),
+        (
+            "another inode under the number",
+            with(ENV_LISTEN_FD, format!("{fd}:{dev}:{}", ino + 1)),
+            "not the handed-over",
+        ),
+        (
+            "another device under the number",
+            with(ENV_LISTEN_FD, format!("{fd}:{}:{ino}", dev + 1)),
+            "not the handed-over",
+        ),
         ("lock is a socket", with(ENV_LOCK_FD, listen.clone()), "repeat"),
         ("listen is a file", with(ENV_LISTEN_FD, other.clone()), "not a socket"),
         (
             "listen is connected, not listening",
-            with(ENV_LISTEN_FD, h.connected.0.as_raw_fd().to_string()),
+            with(ENV_LISTEN_FD, hv(&h.connected.0)),
             "not a listening AF_UNIX stream socket",
         ),
         (
             "listen is TCP",
-            with(ENV_LISTEN_FD, h.tcp.as_raw_fd().to_string()),
+            with(ENV_LISTEN_FD, hv(&h.tcp)),
             "not a listening AF_UNIX stream socket",
         ),
         (
@@ -248,10 +288,22 @@ fn restore_name_puts_the_bak_back_and_keeps_it() {
     write(&exe, b"new");
     let bak = d.path("plasma-core-sidecar.1.2.0.bak");
     write(&bak, b"old");
+    let foreign = std::process::id() + 1;
     let theirs = [
         d.path(".plasma-core-sidecar.rollback.tmp"),
         d.path(".plasma-core-sidecar.1.0.rollback.tmp"),
+        // red-keep T3-b.1 SHOULD: the current format, under another pid.
+        d.path(&format!(".plasma-core-sidecar.{foreign}.0.rollback.tmp")),
     ];
+    // red-keep T3-b.1 NIT: a leftover of this pid at the name the call picks (a crashed process
+    // whose pid was reused) is removed, not failed on. The counter is process-wide, so plant
+    // every value this test binary can reach.
+    let ours: Vec<PathBuf> = (0..LEFTOVERS)
+        .map(|n| d.path(&format!(".plasma-core-sidecar.{}.{n}.rollback.tmp", std::process::id())))
+        .collect();
+    for t in &ours {
+        write(t, b"leftover");
+    }
     for t in &theirs {
         write(t, b"theirs");
     }
@@ -266,11 +318,20 @@ fn restore_name_puts_the_bak_back_and_keeps_it() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .filter(|n| n.ends_with(".tmp"))
         .collect();
-    left.sort();
+    let gone = ours.iter().filter(|t| !t.exists()).count();
     assert_eq!(
-        left,
-        [".plasma-core-sidecar.1.0.rollback.tmp", ".plasma-core-sidecar.rollback.tmp"]
+        gone, 1,
+        "exactly the leftover at the picked name is used and renamed away"
     );
+    left.retain(|n| !n.starts_with(&format!(".plasma-core-sidecar.{}.", std::process::id())));
+    left.sort();
+    let mut want = vec![
+        ".plasma-core-sidecar.1.0.rollback.tmp".to_string(),
+        format!(".plasma-core-sidecar.{foreign}.0.rollback.tmp"),
+        ".plasma-core-sidecar.rollback.tmp".to_string(),
+    ];
+    want.sort();
+    assert_eq!(left, want);
 
     // A .bak swapped after it was held is refused, and the name is untouched.
     let d = Dir::new("restore-swap");

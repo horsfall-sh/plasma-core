@@ -26,10 +26,17 @@ plasma-core-proto = { path = "../../proto/plasma-core-proto" }
 ciborium.workspace = true
 rustix.workspace = true
 sha2.workspace = true
+plasma-core-fdpass = { path = "../plasma-core-fdpass" } # step 7 adopts the handed-over fds (D87: its one unsafe)
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["fs"] } # memfd_create for the step 7 adopt test only; a feature, not a crate
 plasma-core-client = { path = "../plasma-core-client", features = ["testkit"] } # the shared test rig sets the signer's clock
 plasma-core-core = { path = "../../core/plasma-core-core", features = ["testkit"] } # the bus under the e2e HTTP server
 plasma-core-store = { path = "../../store/plasma-core-store" }
 ed25519-dalek.workspace = true                                                 # the checkpoint and witness keys the pin test signs with
 
+# Adoption refuses a process with more than one thread, so this test is a plain single-threaded
+# main rather than libtest's threads.
+[[test]]
+name = "selfupdate_adopt"
+harness = false

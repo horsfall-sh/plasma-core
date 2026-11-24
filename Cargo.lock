@@ -3454,6 +3454,7 @@ dependencies = [
  "plasma-core-client",
  "plasma-core-core",
  "plasma-core-crypto",
+ "plasma-core-fdpass",
  "plasma-core-proto",
  "plasma-core-store",
 ]

@@ -17,7 +17,10 @@
 //!   still the held inode, so the name matches what will run.
 //! - [`HeldBinary::exec`]: step 6. Re-hash the held fd, then exec those bytes with the
 //!   **original** argv and only the named fds inherited.
+//! - [`handover_env`]: step 6's fd variables, each `<fd>:<dev>:<ino>` (the number and the file
+//!   it is), so step 7 can refuse a number that names another file.
 //! - [`Inherited::check`] and [`within_cap`]: step 7's fd checks and the [`LOCAL_CHECK_CAP`].
+//!   [`Inherited::adopt`] then owns the checked fds, through `plasma-core-fdpass`.
 //!   [`may_migrate`] keeps `config.toml` at schema 1 until the rollback is no longer possible.
 //! - [`rollback`]: step 8. The `.bak` is held, put back at the name and executed with the
 //!   original argv and a scrubbed environment.
@@ -63,14 +66,16 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{FileExt as _, MetadataExt as _};
+use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use plasma_core_fdpass::{Handed, Kind};
 
 /// How many `.bak` binaries step 3 keeps beside the installed one: the one it just made and
 /// one before it.
@@ -813,33 +818,64 @@ fn lookup<'e>(env: &'e [(OsString, OsString)], key: &str) -> Option<&'e OsStr> {
     env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_os_str())
 }
 
-/// What step 6 handed over, as step 7 found it. The fds are still raw numbers: adopting them is
-/// a separate step, because it cannot be done without unsafe code.
+/// Step 6's fd variables: [`ENV_LISTEN_FD`], [`ENV_LOCK_FD`] and, when there is a carry,
+/// [`ENV_STDIN_CARRY`], each `<fd>:<dev>:<ino>` from `fstat`. The caller adds the rest of the
+/// environment and clears `CLOEXEC` on exactly these fds ([`ExecPlan::inherit`]).
+pub fn handover_env(
+    listen: BorrowedFd<'_>,
+    lock: BorrowedFd<'_>,
+    carry: Option<BorrowedFd<'_>>,
+) -> io::Result<Vec<(OsString, OsString)>> {
+    let mut env = Vec::with_capacity(3);
+    for (k, fd) in [
+        (ENV_LISTEN_FD, Some(listen)),
+        (ENV_LOCK_FD, Some(lock)),
+        (ENV_STDIN_CARRY, carry),
+    ] {
+        if let Some(fd) = fd {
+            env.push((OsString::from(k), OsString::from(plasma_core_fdpass::handover_value(fd)?)));
+        }
+    }
+    Ok(env)
+}
+
+/// What step 6 handed over, as step 7 found it. The fds are still numbers, each with the
+/// identity step 6 named; [`Inherited::adopt`] takes ownership of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inherited {
     /// The listening socket.
-    pub listen: RawFd,
+    pub listen: Handed,
     /// The journal lock, with the lock held through this open file.
-    pub lock: RawFd,
+    pub lock: Handed,
     /// The stdin bytes read but not yet handled, if there were any.
-    pub carry: Option<RawFd>,
+    pub carry: Option<Handed>,
     /// The MCP session state the old process negotiated.
     pub mcp_resume: OsString,
     /// The `.bak` to roll back to.
     pub upgrade_from: PathBuf,
 }
 
-fn fd_var(env: &[(OsString, OsString)], key: &str) -> Result<Option<RawFd>, UpdateError> {
+fn fd_var(env: &[(OsString, OsString)], key: &'static str) -> Result<Option<Handed>, UpdateError> {
     let Some(v) = lookup(env, key) else { return Ok(None) };
-    let n = v
-        .to_str()
-        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|s| s.parse::<RawFd>().ok())
-        .ok_or_else(|| UpdateError::Inherited(format!("{key}={:?} is not an fd number", v.to_string_lossy())))?;
-    if n <= 2 {
-        return Err(UpdateError::Inherited(format!("{key}={n} names stdio")));
+    plasma_core_fdpass::parse(key, v).map(Some).map_err(fdpass_err)
+}
+
+fn fdpass_err(e: plasma_core_fdpass::AdoptError) -> UpdateError {
+    UpdateError::Inherited(e.to_string())
+}
+
+/// The fd behind `h.fd` must be the file step 6 named, so a number that was closed and reused
+/// is refused.
+fn same_file(key: &str, h: Handed, meta: &Metadata) -> Result<(), UpdateError> {
+    let got = (meta.dev(), meta.ino());
+    if got != (h.dev, h.ino) {
+        return Err(UpdateError::Inherited(format!(
+            "{key}={} is inode {got:?}, not the handed-over {:?}",
+            h.fd,
+            (h.dev, h.ino)
+        )));
     }
-    Ok(Some(n))
+    Ok(())
 }
 
 fn fd_path(fd: RawFd) -> PathBuf {
@@ -883,6 +919,7 @@ impl Inherited {
     /// Step 7's fd and value checks, all local. `env` is this process's environment. Each fd is
     /// looked at by its `/proc/self/fd` path, which needs no ownership of it:
     ///
+    /// - each fd variable is `<fd>:<dev>:<ino>` ([`handover_env`]), and the fd is that file;
     /// - [`ENV_LISTEN_FD`] is a listening `AF_UNIX` stream socket (its inode's row in
     ///   `/proc/net/unix`);
     /// - [`ENV_LOCK_FD`] is a regular file whose open file description holds a lock;
@@ -905,8 +942,8 @@ impl Inherited {
                 upgrade_from.display()
             )));
         }
-        let mut seen = vec![listen, lock];
-        seen.extend(carry);
+        let mut seen = vec![listen.fd, lock.fd];
+        seen.extend(carry.map(|c| c.fd));
         let mut sorted = seen.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -917,32 +954,36 @@ impl Inherited {
         }
 
         use std::os::unix::fs::FileTypeExt as _;
-        let listen_meta = fd_meta(ENV_LISTEN_FD, listen)?;
+        let l = listen.fd;
+        let listen_meta = fd_meta(ENV_LISTEN_FD, l)?;
+        same_file(ENV_LISTEN_FD, listen, &listen_meta)?;
         if !listen_meta.file_type().is_socket() {
-            return Err(UpdateError::Inherited(format!(
-                "{ENV_LISTEN_FD}={listen} is not a socket"
-            )));
+            return Err(UpdateError::Inherited(format!("{ENV_LISTEN_FD}={l} is not a socket")));
         }
         let listening = unix_stream_listening(listen_meta.ino())
-            .map_err(|e| UpdateError::Inherited(format!("{ENV_LISTEN_FD}={listen}: /proc/net/unix: {e}")))?;
+            .map_err(|e| UpdateError::Inherited(format!("{ENV_LISTEN_FD}={l}: /proc/net/unix: {e}")))?;
         if !listening {
             return Err(UpdateError::Inherited(format!(
-                "{ENV_LISTEN_FD}={listen} is not a listening AF_UNIX stream socket"
+                "{ENV_LISTEN_FD}={l} is not a listening AF_UNIX stream socket"
             )));
         }
-        if !fd_meta(ENV_LOCK_FD, lock)?.file_type().is_file() {
+        let k = lock.fd;
+        let lock_meta = fd_meta(ENV_LOCK_FD, k)?;
+        same_file(ENV_LOCK_FD, lock, &lock_meta)?;
+        if !lock_meta.file_type().is_file() {
             return Err(UpdateError::Inherited(format!(
-                "{ENV_LOCK_FD}={lock} is not a regular file"
+                "{ENV_LOCK_FD}={k} is not a regular file"
             )));
         }
-        let locked = fd_holds_lock(lock).map_err(|e| UpdateError::Inherited(format!("{ENV_LOCK_FD}={lock}: {e}")))?;
+        let locked = fd_holds_lock(k).map_err(|e| UpdateError::Inherited(format!("{ENV_LOCK_FD}={k}: {e}")))?;
         if !locked {
             return Err(UpdateError::Inherited(format!(
-                "{ENV_LOCK_FD}={lock} does not hold the lock"
+                "{ENV_LOCK_FD}={k} does not hold the lock"
             )));
         }
-        if let Some(c) = carry {
-            fd_meta(ENV_STDIN_CARRY, c)?;
+        if let Some(h) = carry {
+            let c = h.fd;
+            same_file(ENV_STDIN_CARRY, h, &fd_meta(ENV_STDIN_CARRY, c)?)?;
             let target =
                 fs::read_link(fd_path(c)).map_err(|e| UpdateError::Inherited(format!("{ENV_STDIN_CARRY}={c}: {e}")))?;
             if !target.as_os_str().as_bytes().starts_with(b"/memfd:") {
@@ -957,6 +998,40 @@ impl Inherited {
             upgrade_from,
         })
     }
+
+    /// Take ownership of the fds [`Inherited::check`] passed, through [`plasma_core_fdpass::adopt`]:
+    /// only while the process has one thread (the top of `main`), each number once, and only if
+    /// it is still the file step 6 named and was handed over (`CLOEXEC` clear). Each fd comes
+    /// back with `CLOEXEC` set, so no later spawn inherits it.
+    ///
+    /// If one of them is refused, the ones already adopted are dropped and so closed. That is
+    /// what step 8 needs anyway: the old binary takes the lock and binds the socket itself.
+    pub fn adopt(&self) -> Result<Adopted, UpdateError> {
+        fn one(var: &'static str, h: Handed, kind: Kind) -> Result<OwnedFd, UpdateError> {
+            let v = OsString::from(format!("{}:{}:{}", h.fd, h.dev, h.ino));
+            plasma_core_fdpass::adopt(var, Some(&v), kind)
+                .map_err(fdpass_err)?
+                .ok_or_else(|| UpdateError::Inherited(format!("{var} was not adopted")))
+        }
+        let listen = UnixListener::from(one(ENV_LISTEN_FD, self.listen, Kind::Socket)?);
+        let lock = File::from(one(ENV_LOCK_FD, self.lock, Kind::LockHolder)?);
+        let carry = match self.carry {
+            Some(h) => Some(File::from(one(ENV_STDIN_CARRY, h, Kind::Memfd)?)),
+            None => None,
+        };
+        Ok(Adopted { listen, lock, carry })
+    }
+}
+
+/// The fds step 6 handed over, owned by this process ([`Inherited::adopt`]).
+#[derive(Debug)]
+pub struct Adopted {
+    /// The listening socket, still bound to the same path.
+    pub listen: UnixListener,
+    /// The journal lock file; the lock is held through it.
+    pub lock: File,
+    /// The stdin carry memfd, if there was one.
+    pub carry: Option<File>,
 }
 
 /// Checks that `bak` is a rollback target for the name `exe`: a regular file in the same
