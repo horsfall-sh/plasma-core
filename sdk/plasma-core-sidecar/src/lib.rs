@@ -21,6 +21,7 @@ pub mod config;
 pub mod mcp;
 pub mod render;
 pub mod rpc;
+pub mod selfupdate;
 pub mod settings;
 pub mod socket;
 pub mod tools;

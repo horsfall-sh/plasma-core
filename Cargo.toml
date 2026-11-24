@@ -62,4 +62,5 @@ serde_json = "1"
 # runtime
 spin-sdk = "6"
 anyhow = "1"
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] } # safe fcntl, geteuid and process-group kill for the S14 exec handover (a139 T3); already in the tree under turso
 thiserror = "2"

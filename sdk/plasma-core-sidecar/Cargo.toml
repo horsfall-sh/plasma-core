@@ -24,6 +24,8 @@ serde_json.workspace = true
 hex.workspace = true
 plasma-core-proto = { path = "../../proto/plasma-core-proto" }
 ciborium.workspace = true
+rustix.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 plasma-core-client = { path = "../plasma-core-client", features = ["testkit"] } # the shared test rig sets the signer's clock
