@@ -252,6 +252,19 @@ fn a_fresh_home_enrols_and_hands_a_body_back_fenced() {
     assert!(clash.err.starts_with("refused:"), "{}", clash.err);
     assert!(clash.err.contains("id:"), "the refusal names the key: {}", clash.err);
 
+    // A key with wide modes (as a group-owned volume leaves it) is refused as bad modes, never as
+    // "run init first": that hint would send an operator to repopulate a home whose keys exist.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let sig = home.join("keys").join("sig.key");
+        std::fs::set_permissions(&sig, std::fs::Permissions::from_mode(0o660)).unwrap();
+        let wide = sidecar(&["enrol", "request", "--home", home_s, "--ts", "1"]);
+        std::fs::set_permissions(&sig, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(wide.code, 1, "{:?}", (wide.code, &wide.out, &wide.err));
+        assert!(wide.err.contains("bad modes"), "{}", wide.err);
+        assert!(!wide.err.contains("run init first"), "{}", wide.err);
+    }
+
     // 3. the subject writes its half: public keys, kids, attestation, PoP. No seeds.
     let ts = now.to_string();
     let out = ok(&["enrol", "request", "--home", home_s, "--ts", &ts]);

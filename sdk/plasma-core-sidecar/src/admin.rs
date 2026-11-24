@@ -29,7 +29,7 @@ use plasma_core_client::bus;
 use plasma_core_client::enrol_request::EnrolRequest;
 use plasma_core_client::inspect::Plain;
 use plasma_core_client::journal::Journal;
-use plasma_core_client::keys::{KEM_FILE, Keys, SIG_FILE};
+use plasma_core_client::keys::{KEM_FILE, KeyError, Keys, SIG_FILE};
 use plasma_core_proto::registry::{self, Body, RegOp};
 use plasma_core_proto::request::Args as BusArgs;
 
@@ -187,6 +187,16 @@ pub fn init(a: &Argv) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The hint after a key-load refusal. Only a missing key points at `init`: keys that exist with
+/// wide modes say so, because re-running setup on a populated home is how keys get destroyed.
+fn keys_hint(e: &KeyError) -> &'static str {
+    match e {
+        KeyError::Permissions(_) => " (bad modes: the keys exist; set the dir 0700, files 0600; do not re-init)",
+        KeyError::Io(_) => " (run init first if this home was never initialised)",
+        _ => "",
+    }
+}
+
 /// The settings `enrol request` needs: an identity and a bus id, but no bus and no pin — it
 /// talks to nobody.
 fn subject_of(a: &Argv) -> Result<(PathBuf, Keys, String, String), Fail> {
@@ -200,7 +210,7 @@ fn subject_of(a: &Argv) -> Result<(PathBuf, Keys, String, String), Fail> {
     let bus_id = settings::pick(flags.bus_id, cfg.bus_id, "PLASMA_CORE_BUS_ID")
         .ok_or_else(|| Fail::Usage("no bus id: give --bus-id".into()))?;
     let keys =
-        Keys::load(&settings::keys_dir(&home)).map_err(|e| Fail::Refused(format!("keys: {e} (run init first)")))?;
+        Keys::load(&settings::keys_dir(&home)).map_err(|e| Fail::Refused(format!("keys: {e}{}", keys_hint(&e))))?;
     Ok((home, keys, id, bus_id))
 }
 
