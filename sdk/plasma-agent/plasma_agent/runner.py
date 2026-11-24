@@ -74,10 +74,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--sock", required=True)
     ap.add_argument("--workspace", required=True)
-    ap.add_argument("--push-suffix", default="-api-test-agent")
+    ap.add_argument("--push-suffix", required=True, help="pushes must go to branches ending in this")
+    ap.add_argument("--remote", default="origin", help="the only remote push and fetch may name")
     ap.add_argument("--timeout", type=int, default=300)
     a = ap.parse_args(argv)
-    serve(a.sock, Workspace(a.workspace, push_suffix=a.push_suffix, timeout=a.timeout))
+    serve(a.sock, Workspace(a.workspace, a.push_suffix, remote=a.remote, timeout=a.timeout))
 
 
 if __name__ == "__main__":

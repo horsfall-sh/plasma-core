@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 
 from .providers import APIStatusFailure, AnthropicProvider
-from .spend import BudgetStop
+from .spend import BudgetStop, log  # noqa: F401  (log is re-exported)
 from .tools import TOOL_SPECS
 
 SYSTEM = """You are a careful engineering assistant working in a git work clone, using the tools provided.
@@ -33,12 +33,6 @@ class TaskResult:
     tokens: dict = field(default_factory=lambda: {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0})
     latency_s: float = 0.0
     warnings: list = field(default_factory=list)
-
-
-def log(event, **kw):
-    sys.stderr.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, **kw},
-                                default=str) + "\n")
-    sys.stderr.flush()
 
 
 class Agent:

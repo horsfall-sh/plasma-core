@@ -22,7 +22,7 @@ class ToolsTest(unittest.TestCase):
         git(self.root, "init", "-q")
         with open(os.path.join(self.root, "f.txt"), "w") as f:
             f.write("hello\n")
-        self.ws = Workspace(self.root)
+        self.ws = Workspace(self.root, "-agent")
 
     def test_confinement(self):
         for args in ({"path": "../x", "offset": 0}, {"path": "/etc/passwd", "offset": 0}):
@@ -37,10 +37,14 @@ class ToolsTest(unittest.TestCase):
 
     def test_run_rules(self):
         bad = [["bash", "-c", "id"], ["git", "-c", "core.pager=x", "log"], ["git", "config", "x"],
-               ["git", "push", "origin", "main"], ["git", "push", "--force", "origin", "HEAD:x-api-test-agent"],
-               ["git", "push", "origin", "HEAD:x"]]
+               ["git", "push", "origin", "main"], ["git", "push", "--force", "origin", "HEAD:x-agent"],
+               ["git", "push", "origin", "HEAD:x"], ["git", "push", "https://h/x", "HEAD:x-agent"],
+               ["git", "fetch", "https://h/x"], ["git", "fetch", "--upload-pack=x"],
+               ["git", "push", "origin", "HEAD:x-agent", "extra"]]
         for argv in bad:
             self.assertTrue(self.ws.call("run", {"argv": argv})[1], argv)
+        self.ws.check_argv(["git", "push", "origin", "HEAD:x-agent"])          # allowed shape
+        self.ws.check_argv(["git", "fetch", "origin"])
         out, err = self.ws.call("run", {"argv": ["git", "status", "--short"]})
         self.assertFalse(err)
         self.assertNotIn("ANTHROPIC", self.ws.call("run", {"argv": ["python3", "-c",
@@ -55,7 +59,7 @@ class ToolsTest(unittest.TestCase):
         srv = make_server(sock, self.ws)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            rw = RemoteWorkspace(sock, "-api-test-agent")
+            rw = RemoteWorkspace(sock, "-agent")
             self.assertEqual(rw.call("list_dir", {"path": "."})[1], False)
             self.assertTrue(rw.call("run", {"argv": ["bash"]})[1])
             self.assertEqual(oct(os.stat(sock).st_mode & 0o777), "0o660")

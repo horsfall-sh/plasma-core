@@ -23,8 +23,9 @@ Anthropic provider needs the `anthropic` SDK (pinned with hashes in
 pip install --require-hashes -r requirements.txt
 python3 examples/api-agent/agent.py \
     --provider anthropic --model claude-sonnet-5-5 --key-file /run/secrets/key \
-    --workspace /tmp/trial-clone --ledger /tmp/agent/spend.jsonl \
-    --allow-from orchestrator --sock "$PLASMA_BUS_SOCK"
+    --workspace /tmp/trial-clone --unsafe-in-process --ledger /tmp/agent/spend.jsonl \
+    --total-stop 20 --target-date 2026-12-31 --push-suffix=-agent \
+    --allow-from lead --sock "$PLASMA_BUS_SOCK"
 ```
 
 Local model (no cost; tokens and latency are still recorded):
@@ -32,12 +33,20 @@ Local model (no cost; tokens and latency are still recorded):
 ```sh
 python3 examples/api-agent/agent.py --provider openai \
     --base-url http://ollama:11434/v1 --model <model> \
-    --tools-sock /run/tools/sock --ledger /data/spend.jsonl --allow-from orchestrator
+    --tools-sock /run/tools/sock --ledger /data/spend.jsonl --total-stop 0 \
+    --target-date 2026-12-31 --push-suffix=-agent --allow-from lead
 ```
 
-`--workspace` runs the tools **in the agent's own process**. Use it for local
-trials only, on a clone with nothing you need to protect. In a pod, use
-`--tools-sock` and a runner container (next section).
+`--workspace` runs the tools **in the agent's own process**, so code the model
+runs **can read the API key**. It therefore needs `--unsafe-in-process`. Use it
+for local trials only, with a throwaway key, on a clone with nothing you need to
+protect. In a pod, use `--tools-sock` and a runner container (next section).
+
+The total stop, the target date and the push suffix have no defaults: each
+deployment states its own. `--report-to` is off unless given.
+
+`OpenAIChatProvider` warns at start if it would send a key over plain `http` to
+a host that is not loopback.
 
 ## Deployment shape and residual risk
 
@@ -62,11 +71,17 @@ The residual risks are:
   the model API.
 - Secrets the loop knows are redacted from tool output and results. A secret
   the loop does not know (for example one inside the clone) is not.
+- Network policy is per pod, so the runner shares the pod's egress. Whatever
+  hosts the pod may reach, code run by the model may reach too. Keep the pod's
+  egress to what the loop needs.
+- `git fetch` and `git push` may name only the one configured remote
+  (`--remote`, default `origin`), with no options; a push must be exactly
+  `<remote> HEAD:<branch><suffix>`.
 
 ## Spend controls
 
 Every model call goes through `SpendLedger.reserve(worst_case)`. The call is
-refused if the total stop (default $190) or today's cap would be crossed.
+refused if the total stop (`--total-stop`) or today's cap would be crossed.
 
 - **Daily cap.** The cap is `max(day_floor, 1.5 × remaining / UTC days left to
   the target date)`. It is fixed at the first touch of each UTC day and logged
@@ -78,7 +93,10 @@ refused if the total stop (default $190) or today's cap would be crossed.
 - **Billing errors.** An API error status is settled at $0. Any other error
   might still have been billed, so it is settled at the worst case.
 - **Crashes.** After a crash, an unsettled reservation keeps counting at its
-  worst case.
+  worst case. A torn last line (a crash mid-write) is cut off at the next start,
+  before anything is appended.
+- **Over-reserve.** A settled cost above its reservation is logged
+  (`settle_over_reserve`).
 
 Every result ends with a spend line. A daily fyi carries yesterday's spend and
 a burn line: spent, remaining, days left, and whether spend is on pace.
@@ -96,7 +114,8 @@ These are for slow agents, such as a local model taking minutes per task.
 | Deadline | Mail the bus marks as past its deadline is refused. The `TIMEOUT <s>` and `DEADLINE <ISO-8601 Z>` directives shorten the timeout. | Reading the item's own deadline needs the core item fields. |
 | Timeout | Measured for each agent: 4 × p90 of past successful tasks, clamped to [`--min-timeout`, `--max-timeout`]. The ETA is the median of the last 20. | No |
 | Result by reference | A result above `--inline-max` characters is stored on the data volume and the reply gives the head, size, sha256 and part count. `FETCH <id> <n>` returns part n. | No |
-| Lease extension | Not done. A redelivery of a running or queued task is recognised by msg_id and ignored, but only in memory. | Yes |
+| Redelivery | Durable: started and answered task ids are kept on the data volume (`tasks/`, mode 0600). A redelivered answered task gets its stored reply again; one that started before a restart and never finished is refused, never re-run. While running, a redelivery is ignored. | No |
+| Lease extension | Not done. The core protocol has a `hold` that renews the lease, but no helper verb exposes it yet. Keep `--max-timeout` below the bus lease × its max deliveries, or a long task can be dead-lettered while it runs. | Yes |
 
 A one-line body that starts with `STATUS`, `CANCEL` or `FETCH` is always
 handled as control mail and never becomes a model task. A malformed one is

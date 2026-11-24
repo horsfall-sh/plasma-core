@@ -26,6 +26,8 @@ class SpendTests(unittest.TestCase):
         self.clock = Clock(at("2026-11-24T10:00:00"))
 
     def L(self, **kw):
+        kw.setdefault("total_stop", 190.0)
+        kw.setdefault("target_date", dt.date(2026, 12, 3))
         return SpendLedger(self.path, clock=self.clock, **kw)
 
     def test_pricing_sonnet(self):
@@ -46,7 +48,7 @@ class SpendTests(unittest.TestCase):
         self.assertAlmostEqual(L.day_cap(), 28.5)
         # floor applies late: 12-03 with $10 left -> max(20, 15) = 20
         self.clock.t = at("2026-12-03T01:00:00")
-        L2 = SpendLedger(self.path, clock=self.clock, total_stop=10.0)
+        L2 = self.L(total_stop=10.0)
         self.assertAlmostEqual(L2.day_cap(), 20.0)
 
     def test_cap_fixed_for_the_day_and_logged(self):
@@ -109,9 +111,20 @@ class SpendTests(unittest.TestCase):
             f.write('{"kind": "res')
         self.assertAlmostEqual(self.L().spent_total(), 1.0)
         with open(self.path, "a") as f:
-            f.write('\n{"kind": "day_cap", "day": "x", "cap": 1}\n')
+            f.write('{"kind": "res\n{"kind": "day_cap", "day": "x", "cap": 1}\n')
         with self.assertRaises(ValueError):
             self.L()
+
+    def test_torn_tail_is_cut_before_the_next_append(self):
+        L = self.L()
+        L.day_cap()
+        with open(self.path, "a") as f:
+            f.write('{"kind": "res')
+        L2 = self.L()
+        L2.reserve(10.0)
+        with open(self.path, "rb") as f:
+            self.assertNotIn(b'"res{', f.read())
+        self.assertAlmostEqual(self.L().spent_total(), 10.0)
 
     def test_burn_line(self):
         L = self.L()

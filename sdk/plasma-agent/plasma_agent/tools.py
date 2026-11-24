@@ -4,10 +4,13 @@ Everything is confined to one directory (the work clone). Paths are resolved and
 stay inside it; `.git/` is read-only to the model. Commands run without a shell, from
 an allowlist, with a scrubbed environment (no API keys), a timeout and capped output.
 
-git is allowed only for a fixed set of subcommands, and `git push` only as
-`git push <remote> HEAD:<branch>` where the branch ends with `push_suffix`
-(for example `-api-test-agent`). The server-side credential must enforce the same
-rule; this check is the agent's half of it, not the only one.
+git is allowed only for a fixed set of subcommands. `git push` is allowed only as
+`git push <remote> HEAD:<branch>`, where <remote> is the configured remote name
+(default `origin`, never a URL or a path) and the branch ends with `push_suffix`
+(for example `-agent`). `git fetch` takes no options and only that remote. The
+server-side credential must enforce the same rule; this check is the agent's half
+of it, not the only one. Commands such as python3 run arbitrary code, so the real
+limit on where the clone can go is the runner's network egress.
 """
 import os
 import re
@@ -48,9 +51,14 @@ class ToolError(Exception):
 
 
 class Workspace:
-    def __init__(self, root, commands=DEFAULT_COMMANDS, push_suffix="-api-test-agent", timeout=300):
+    def __init__(self, root, push_suffix, commands=DEFAULT_COMMANDS, remote="origin", timeout=300):
         self.root = os.path.realpath(root)
+        if not push_suffix or not re.fullmatch(r"-[A-Za-z0-9._-]+", push_suffix):
+            raise ValueError("push_suffix must look like -name")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", remote):
+            raise ValueError("remote must be a remote name, not a URL or a path")
         self.commands, self.push_suffix, self.timeout = set(commands), push_suffix, timeout
+        self.remote = remote
 
     def _path(self, p, write=False):
         full = os.path.realpath(os.path.join(self.root, p))
@@ -70,7 +78,7 @@ class Workspace:
             return fn(**args), False
         except ToolError as e:
             return str(e), True
-        except TypeError as e:
+        except (TypeError, ValueError) as e:   # ValueError covers UnicodeDecodeError and int("x")
             return f"bad arguments: {e}", True
         except OSError as e:
             return f"{type(e).__name__}: {e.strerror or e}", True
@@ -137,14 +145,18 @@ class Workspace:
                 raise ToolError("git global options are not allowed: start with the subcommand")
             if sub not in GIT_OK:
                 raise ToolError(f"git {sub} not allowed; allowed: {', '.join(sorted(GIT_OK))}")
+            rest = argv[2:]
+            if sub == "fetch":
+                if any(a.startswith("-") for a in rest) or len(rest) > 2 \
+                        or (rest and rest[0] != self.remote):
+                    raise ToolError(f"fetch only as: git fetch [{self.remote} [<refspec>]], no options")
             if sub == "push":
-                rest = argv[2:]
                 ref = rest[1] if len(rest) == 2 else ""
                 branch = ref[len("HEAD:"):] if ref.startswith("HEAD:") else ""
                 branch = branch[len("refs/heads/"):] if branch.startswith("refs/heads/") else branch
-                if (rest[:1] and rest[0].startswith("-")) or not branch.endswith(self.push_suffix) \
+                if len(rest) != 2 or rest[0] != self.remote or not branch.endswith(self.push_suffix) \
                         or not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or branch.startswith("refs/"):
-                    raise ToolError(f"push only as: git push <remote> HEAD:<branch>{self.push_suffix}")
+                    raise ToolError(f"push only as: git push {self.remote} HEAD:<branch>{self.push_suffix}")
         return argv
 
     def t_run(self, argv):

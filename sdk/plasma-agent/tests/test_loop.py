@@ -49,8 +49,9 @@ class LoopTest(unittest.TestCase):
         with open(os.path.join(self.ws_root, "a.txt"), "w") as f:
             f.write("SECRETKEY in a file\n")
         clock = lambda: dt.datetime(2026, 11, 24, 1, 0, tzinfo=dt.timezone.utc)  # noqa: E731
-        self.ledger = SpendLedger(os.path.join(self.d, "l.jsonl"), clock=clock)
-        self.ws = Workspace(self.ws_root)
+        self.ledger = SpendLedger(os.path.join(self.d, "l.jsonl"), total_stop=190.0,
+                                  target_date=dt.date(2026, 12, 3), clock=clock)
+        self.ws = Workspace(self.ws_root, "-agent")
 
     def agent(self, script, **kw):
         return Agent(FakeProvider(script, kw.pop("worst", 0.01)), self.ledger, self.ws,

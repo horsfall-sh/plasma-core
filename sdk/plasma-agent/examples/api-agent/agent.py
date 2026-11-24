@@ -2,7 +2,8 @@
 """A plain tool-loop agent that takes its tasks from bus mail and answers in the same thread.
 
   python3 agent.py --provider anthropic --model claude-sonnet-5-5 --key-file /run/secrets/key \
-      --workspace /work/repo --ledger /data/spend.jsonl --allow-from orchestrator
+      --tools-sock /run/tools/sock --ledger /data/spend.jsonl --total-stop 50 \
+      --target-date 2026-12-31 --push-suffix=-agent --allow-from lead
 
 Only `request` or `handoff` mail from an --allow-from sender becomes a task; anything
 else is refused with a short reply. STATUS, CANCEL <id> and FETCH <id> <n> are
@@ -45,19 +46,23 @@ def main(argv=None):
     ap.add_argument("--base-url", help="openai provider: e.g. http://ollama:11434/v1")
     ap.add_argument("--key-file", help="file holding the API key (anthropic: required)")
     ap.add_argument("--effort", default="medium", choices=["low", "medium", "high"])
-    ap.add_argument("--workspace", help="run the tools in-process on this clone (local trials only)")
+    ap.add_argument("--workspace", help="run the tools in-process on this clone (local trials only; "
+                    "needs --unsafe-in-process: the tools can then read the API key)")
+    ap.add_argument("--unsafe-in-process", action="store_true",
+                    help="allow --workspace: tool commands run in this process, where the key is")
     ap.add_argument("--tools-sock", help="run the tools in a separate runner (plasma_agent.runner); required in a pod")
     ap.add_argument("--ledger", required=True)
-    ap.add_argument("--total-stop", type=float, default=190.0)
-    ap.add_argument("--target-date", default="2026-12-03")
+    ap.add_argument("--total-stop", type=float, required=True, help="USD: no new spend once reached")
+    ap.add_argument("--target-date", required=True, help="YYYY-MM-DD: the daily cap spreads the rest to here")
     ap.add_argument("--day-floor", type=float, default=20.0)
     ap.add_argument("--task-usd-cap", type=float, default=3.0)
     ap.add_argument("--task-token-cap", type=int, default=1_000_000)
     ap.add_argument("--max-tokens", type=int, default=8000)
     ap.add_argument("--max-turns", type=int, default=40)
-    ap.add_argument("--push-suffix", default="-api-test-agent")
+    ap.add_argument("--push-suffix", required=True, help="pushes go only to branches ending in this")
     ap.add_argument("--allow-from", action="append", default=[])
-    ap.add_argument("--report-to", default="orchestrator")
+    ap.add_argument("--report-to", help="who gets the daily spend report (none if unset)")
+    ap.add_argument("--remote", default="origin", help="the one git remote fetch/push may use")
     ap.add_argument("--report-at", default="00:05")
     ap.add_argument("--sock", help="bus helper socket (default: $PLASMA_BUS_SOCK)")
     ap.add_argument("--heartbeat-s", type=int, default=120, help="progress fyi interval while a task runs")
@@ -88,8 +93,10 @@ def main(argv=None):
                          day_floor=a.day_floor)
     if bool(a.workspace) == bool(a.tools_sock):
         ap.error("give exactly one of --workspace or --tools-sock")
+    if a.workspace and not a.unsafe_in_process:
+        ap.error("--workspace runs tools beside the key; add --unsafe-in-process to accept that")
     ws = (RemoteWorkspace(a.tools_sock, a.push_suffix) if a.tools_sock
-          else Workspace(a.workspace, push_suffix=a.push_suffix))
+          else Workspace(a.workspace, a.push_suffix, remote=a.remote))
     agent = Agent(provider, ledger, ws, max_tokens=a.max_tokens, task_usd_cap=a.task_usd_cap,
                   task_token_cap=a.task_token_cap, max_turns=a.max_turns, secrets=secrets)
     bus = Bus(a.sock, client_name="plasma-agent")
@@ -98,7 +105,8 @@ def main(argv=None):
     hh, mm = (int(x) for x in a.report_at.split(":"))
     svc = Service(bus, agent, ledger, pace, Results(os.path.join(data, "results")), a.allow_from,
                   model=a.model, provider=a.provider, heartbeat_s=a.heartbeat_s, inline_max=a.inline_max,
-                  report_to=a.report_to, report_at=(hh, mm), report_file=a.ledger + ".last-report")
+                  report_to=a.report_to, report_at=(hh, mm), report_file=a.ledger + ".last-report",
+                  finished_dir=os.path.join(data, "tasks"))
 
     def on_term(*_):
         svc.stopping = True

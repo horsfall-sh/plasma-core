@@ -61,11 +61,21 @@ class ServiceTest(unittest.TestCase):
     def setUp(self):
         d = tempfile.mkdtemp()
         self.bus, self.agent, self.clock = FakeBus(), FakeAgent(), Clock()
-        led = SpendLedger(os.path.join(d, "l.jsonl"), clock=lambda: NOW)
+        self.d = d
+        led = SpendLedger(os.path.join(d, "l.jsonl"), total_stop=190.0, target_date=dt.date(2026, 12, 3),
+                          clock=lambda: NOW)
         self.pace = Pace(os.path.join(d, "pace.json"), default_eta=60, min_timeout=600)
         self.svc = Service(self.bus, self.agent, led, self.pace, Results(os.path.join(d, "res"), part=10),
                            ["orchestrator"], heartbeat_s=60, inline_max=50, clock=self.clock,
-                           utcnow=lambda: NOW, report_file=os.path.join(d, "last"))
+                           utcnow=lambda: NOW, report_file=os.path.join(d, "last"), report_to="orchestrator",
+                           finished_dir=os.path.join(d, "tasks"))
+
+    def fresh(self):
+        """A new Service on the same data dir: what a pod restart looks like."""
+        s = self.svc
+        return Service(self.bus, self.agent, s.ledger, s.pace, s.results, ["orchestrator"], heartbeat_s=60,
+                       inline_max=50, clock=self.clock, utcnow=lambda: NOW,
+                       finished_dir=os.path.join(self.d, "tasks"))
 
     def run_until_idle(self):
         self.agent.gate.set()
@@ -146,6 +156,36 @@ class ServiceTest(unittest.TestCase):
         self.svc.step(wait_ms=0)
         self.assertEqual(self.agent.calls, [])
         self.assertEqual([b.split(":")[0] for _, b in self.bus.replies], ["refused"] * 3)
+
+    def test_redelivery_after_restart_is_never_rerun(self):
+        t = item("ab" * 32, "job one")
+        self.bus.inbox = [t]
+        self.run_until_idle()
+        self.assertEqual(len(self.agent.calls), 1)
+        first = self.bus.replies[-1][1]
+        self.svc = self.fresh()
+        self.bus.inbox = [dict(t, delivery=2)]
+        self.svc.step(wait_ms=0)
+        self.assertEqual(len(self.agent.calls), 1)                      # answered from the stored reply
+        self.assertEqual(self.bus.replies[-1], ("ab" * 32, first))
+        self.assertIn("ab" * 32, self.bus.dones)
+        mode = os.stat(os.path.join(self.d, "tasks", "ab" * 32 + ".reply")).st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+
+    def test_started_but_unfinished_is_refused_after_restart(self):
+        mid = "ef" * 32
+        self.svc.finished.started(mid)                                 # the pod died mid-task
+        self.svc = self.fresh()
+        self.bus.inbox = [dict(item(mid, "job two"), delivery=2)]
+        self.svc.step(wait_ms=0)
+        self.assertEqual(self.agent.calls, [])
+        self.assertIn("started before a restart", self.bus.replies[-1][1])
+        self.assertIn(mid, self.bus.dones)
+
+    def test_no_report_without_report_to(self):
+        self.svc.report_to = None
+        self.svc.step(wait_ms=0)
+        self.assertFalse([s for s in self.bus.sent if s[2].startswith("DAILY SPEND")])
 
     def test_daily_report_once(self):
         self.svc.step(wait_ms=0)

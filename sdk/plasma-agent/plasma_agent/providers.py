@@ -10,8 +10,10 @@ keeps thinking blocks valid and the prompt cache warm). The loop only sees `Turn
                      priced at $0 unless prices are given
 """
 import json
+import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -123,6 +125,16 @@ class AnthropicProvider(Provider):
                     {"request_id": getattr(r, "_request_id", None)})
 
 
+def warn_plain_http_key(base_url, api_key):
+    """A key sent over plain http to another host can be read on the way; say so once, at start."""
+    u = urllib.parse.urlsplit(base_url)
+    if api_key and u.scheme == "http" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+        print(json.dumps({"event": "warning", "what": "api key sent over plain http", "host": u.hostname}),
+              file=sys.stderr, flush=True)
+        return True
+    return False
+
+
 class OpenAIChatProvider(Provider):
     """OpenAI-compatible chat completions with tool calls (Ollama: base_url http://host:11434/v1)."""
 
@@ -131,6 +143,7 @@ class OpenAIChatProvider(Provider):
         self.base_url, self.model, self.api_key = base_url.rstrip("/"), model, api_key
         self.price_in, self.price_out, self.timeout = price_in, price_out, timeout
         self.opener = opener or urllib.request.urlopen
+        warn_plain_http_key(self.base_url, api_key)
 
     def new_conversation(self, system, tools):
         return {"messages": [{"role": "system", "content": system}],

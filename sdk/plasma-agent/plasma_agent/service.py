@@ -21,6 +21,8 @@ Async semantics, as they work on the bus today:
   timeout   measured per agent (Pace): 4 x p90 of past tasks, clamped; ETA = median
 Receipts and progress are separate fyi messages, not further steps in the task's
 transaction, and the pickup lease is not extended here: both need the bus core.
+Dedupe is durable (Finished): a redelivered task id is answered from the stored reply,
+or refused if it started before a restart and never finished; it is never run twice.
 """
 import datetime as dt
 import hashlib
@@ -110,16 +112,67 @@ class Results:
         return f"result {names[0][:-4]} part {n}/{parts}\n\n{chunk}", None
 
 
+class Finished:
+    """Durable record of tasks begun and answered, so a redelivery after a restart is never run twice.
+
+    <msg_id>.started is written before the model is called; <msg_id>.reply holds the reply that
+    was sent. A redelivered id with a reply gets that reply again; one that started but has no
+    reply (the process died mid-task) is refused, because its side effects are unknown.
+    """
+
+    def __init__(self, root):
+        self.root = root
+        if root:
+            os.makedirs(root, mode=0o700, exist_ok=True)
+
+    def _path(self, mid, ext):
+        if not re.fullmatch(r"[0-9a-f]{16,128}", mid or ""):
+            return None
+        return os.path.join(self.root, mid + ext)
+
+    def _write(self, path, text):
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+
+    def started(self, mid):
+        p = self.root and self._path(mid, ".started")
+        if p:
+            self._write(p, "")
+
+    def finished(self, mid, reply):
+        p = self.root and self._path(mid, ".reply")
+        if p:
+            self._write(p, reply)
+
+    def lookup(self, mid):
+        """('reply', text), ('started', None) or (None, None)."""
+        if not self.root or not self._path(mid, ""):
+            return None, None
+        p = self._path(mid, ".reply")
+        if os.path.exists(p):
+            with open(p) as f:
+                return "reply", f.read()
+        if os.path.exists(self._path(mid, ".started")):
+            return "started", None
+        return None, None
+
+
 class Service:
     def __init__(self, bus, agent, ledger, pace, results, allow_from, model="", provider="",
-                 heartbeat_s=120, inline_max=20000, report_to="orchestrator", report_at=(0, 5),
-                 report_file=None, clock=time.monotonic, utcnow=None):
+                 heartbeat_s=120, inline_max=20000, report_to=None, report_at=(0, 5),
+                 report_file=None, clock=time.monotonic, utcnow=None, finished_dir=None):
         self.bus, self.agent, self.ledger, self.pace, self.results = bus, agent, ledger, pace, results
         self.allow_from, self.model, self.provider = set(allow_from), model, provider
         self.heartbeat_s, self.inline_max = heartbeat_s, inline_max
         self.report_to, self.report_at, self.report_file = report_to, report_at, report_file
         self.clock = clock
         self.utcnow = utcnow or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.finished = Finished(finished_dir)
         self.queue = []          # pickup items waiting for the worker (not yet bus_done)
         self.seen = set()        # msg_ids queued or running: a redelivery is not run twice
         self.running = None      # {"item", "thread", "result", "started", "last_beat"}
@@ -146,7 +199,7 @@ class Service:
 
     # -- daily report --------------------------------------------------------------------------
     def maybe_report(self):
-        if not self.report_file:
+        if not self.report_file or not self.report_to:
             return
         now = self.utcnow()
         today = now.date().isoformat()
@@ -196,6 +249,20 @@ class Service:
         if mid in self.seen:
             log("redelivery_ignored", task=mid[:12], delivery=it.get("delivery"))
             return
+        state, stored = self.finished.lookup(mid)
+        if state == "reply":
+            log("redelivery_answered", task=mid[:12], delivery=it.get("delivery"))
+            self._safe("reply", self.bus.reply, mid, stored)
+            self._safe("done", self.bus.done, mid)
+            return
+        if state == "started":
+            log("redelivery_refused", task=mid[:12], delivery=it.get("delivery"))
+            out = ("result: refused\n\nthis task started before a restart and did not finish; its effects are "
+                   "unknown, so it is not run again. Resend it to run it again.")
+            self.finished.finished(mid, out)
+            self._safe("reply", self.bus.reply, mid, out)
+            self._safe("done", self.bus.done, mid)
+            return
         passed = it.get("deadline_passed_s")
         if passed is not None and passed > 0:
             self._safe("reply", self.bus.reply, mid, f"result: refused\n\ndeadline passed {passed}s ago; not run")
@@ -222,6 +289,7 @@ class Service:
         for q in list(self.queue):
             if q["msg_id"].startswith(prefix):
                 self.queue.remove(q)
+                self.finished.finished(q["msg_id"], "result: cancelled\n\ncancelled before it started")
                 self._safe("reply", self.bus.reply, q["msg_id"], "result: cancelled\n\ncancelled before it started")
                 self._safe("done", self.bus.done, q["msg_id"])
                 self.seen.discard(q["msg_id"])
@@ -239,6 +307,7 @@ class Service:
                 box["r"] = self.agent.run_task(it.get("fenced") or "", task_id=mid[:12], timeout_s=timeout)
             except Exception as e:  # never leave a task without an answer
                 box["err"] = type(e).__name__
+        self.finished.started(mid)
         now = self.clock()
         self.running = {"item": it, "box": box, "started": now, "last_beat": now,
                         "thread": threading.Thread(target=work, daemon=True)}
@@ -279,7 +348,9 @@ class Service:
                         f"{ref['parts']} parts; send FETCH {mid[:12]} <n> for part n]")
             out = f"result: {r.status}\n\n{text}\n\n{spend_line(self.ledger, r)}; wall {elapsed:.0f}s.{warn}"
             log("task_end", task=mid[:12], status=r.status, usd=round(r.usd, 4), turns=r.turns)
-        self._safe("reply", self.bus.reply, mid, out[:60000])
+        out = out[:60000]
+        self.finished.finished(mid, out)   # before the reply: a crash after it re-sends, never re-runs
+        self._safe("reply", self.bus.reply, mid, out)
         self._safe("done", self.bus.done, mid)
         self.seen.discard(mid)
 

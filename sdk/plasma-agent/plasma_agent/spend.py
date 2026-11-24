@@ -27,6 +27,8 @@ One process writes a ledger. Records are appended with O_APPEND and fsync.
 import datetime as dt
 import json
 import os
+import sys
+import time
 import uuid
 
 
@@ -37,13 +39,20 @@ class BudgetStop(Exception):
                          f"> limit ${limit:.2f}")
 
 
+def log(event, **kw):
+    """One JSON line on stderr. Never pass a secret."""
+    sys.stderr.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, **kw},
+                                default=str) + "\n")
+    sys.stderr.flush()
+
+
 def _utcnow():
     return dt.datetime.now(dt.timezone.utc)
 
 
 class SpendLedger:
-    def __init__(self, path, total_stop=190.0, target_date=dt.date(2026, 12, 3),
-                 day_floor=20.0, pace_factor=1.5, clock=_utcnow):
+    def __init__(self, path, *, total_stop, target_date, day_floor=20.0, pace_factor=1.5,
+                 clock=_utcnow):
         self.path, self.total_stop, self.target_date = path, float(total_stop), target_date
         self.day_floor, self.pace_factor, self.clock = float(day_floor), float(pace_factor), clock
         self.reserves = {}   # id -> record (open or settled)
@@ -64,6 +73,20 @@ class SpendLedger:
                             raise ValueError(f"{path}:{n}: corrupt spend ledger line") from None
                         continue
                     self._apply(r)
+            self._drop_torn_tail()
+
+    def _drop_torn_tail(self):
+        """Cut a torn last line, so the next append starts on a line of its own.
+
+        Without this, the next record is appended onto the fragment, the joined line fails to
+        parse on the next load, and that record (say a reserve) is lost: an under-count.
+        """
+        with open(self.path, "r+b") as f:
+            data = f.read()
+            if data and not data.endswith(b"\n"):
+                f.truncate(data.rfind(b"\n") + 1)
+                f.flush()
+                os.fsync(f.fileno())
 
     # ---- state
     def _apply(self, r):
@@ -134,6 +157,9 @@ class SpendLedger:
         if rid not in self.reserves or rid in self.settled:
             raise ValueError(f"settle of unknown or settled reserve {rid}")
         r = {"kind": "settle", "id": rid, "usd": round(float(usd), 6), "task": task}
+        if r["usd"] > self.reserves[rid]["usd"]:
+            # The reserve was an estimate; past the stop, the overshoot is this one call's error.
+            log("settle_over_reserve", id=rid, reserved=self.reserves[rid]["usd"], usd=r["usd"])
         if usage is not None:
             r["usage"] = usage
         if model:
