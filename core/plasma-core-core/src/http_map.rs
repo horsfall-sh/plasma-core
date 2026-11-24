@@ -43,6 +43,7 @@ pub const VARS: &[&str] = &[
     "audit_mode",
     "hold_enabled",
     "audit_canary",
+    "slot",
 ];
 
 /// §15 `config_invalid`: the deployment config is invalid or unreadable. Never retryable, so it
@@ -101,6 +102,9 @@ pub struct Deployment {
     /// (a malformed one is `config_invalid` there) and sets `cfg.checkpoint_key` / `witness_keys`.
     pub checkpoint_key: Vec<String>,
     pub witness_keys: Vec<String>,
+    /// A-139 S1/S2: which backend this is, `blue` or `green`; `None` when unset. The swap
+    /// driver refuses to swap a backend whose slot is unset.
+    pub slot: Option<String>,
 }
 
 /// Read every variable in [`VARS`] through `read` and build the bus config. Unset optional
@@ -193,12 +197,19 @@ where
     cfg.audit_canary = list(&optional("audit_canary", read("audit_canary").await)?)
         .into_iter()
         .collect();
+    // A-139 S1: unset is `None`; anything but blue or green refuses rather than guess a slot
+    let slot = match optional("slot", read("slot").await)?.trim() {
+        "" => None,
+        s @ ("blue" | "green") => Some(s.to_string()),
+        other => return Err(config_invalid("slot", format!("{other:?} is not blue or green"))),
+    };
     Ok(Deployment {
         cfg,
         seed,
         bootstrap,
         checkpoint_key,
         witness_keys,
+        slot,
     })
 }
 
@@ -258,6 +269,7 @@ mod tests {
         ("audit_mode", "off"),
         ("hold_enabled", "true"),
         ("audit_canary", "erin, frank"),
+        ("slot", "blue"),
     ];
 
     /// A fake variable reader over `set`: `broken` names fail as a provider error, the rest are
@@ -352,6 +364,25 @@ mod tests {
             (want.tick_period_s, want.ack_timer_s, want.read_timer_s)
         );
         assert!(matches!(c.audit_mode, AuditMode::Off));
+    }
+
+    /// A-139 S1: `slot` is blue, green or unset; anything else refuses (500) rather than guess.
+    #[test]
+    fn slot_is_blue_green_or_unset() {
+        let seen = RefCell::new(vec![]);
+        let d = block_on(load_config(reader(BASE, &[], &seen))).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(d.slot, None, "unset");
+        for (v, want) in [("blue", "blue"), (" green\n", "green")] {
+            let mut set = BASE.to_vec();
+            set.push(("slot", v));
+            let d = block_on(load_config(reader(&set, &[], &seen))).unwrap_or_else(|e| panic!("{e:?}"));
+            assert_eq!(d.slot.as_deref(), Some(want), "{v:?}");
+        }
+        for v in ["red", "Blue", "blue,green"] {
+            let mut set = BASE.to_vec();
+            set.push(("slot", v));
+            refused(block_on(load_config(reader(&set, &[], &seen))), "slot");
+        }
     }
 
     /// F29: an unreadable variable, required or optional, is `config_invalid` (500, no

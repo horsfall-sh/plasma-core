@@ -16,6 +16,7 @@ checkpoint_key = { default = "" }
 witness_keys = { default = "" }
 audit_mode = { default = "off" }
 audit_canary = { default = "" }
+slot = { default = "" }   # A-139 S1: blue or green; unset on a single box
 
 [[trigger.http]]
 route = "/v1/..."
@@ -36,6 +37,7 @@ checkpoint_key = "{{ checkpoint_key }}"
 witness_keys = "{{ witness_keys }}"
 audit_mode = "{{ audit_mode }}"
 audit_canary = "{{ audit_canary }}"
+slot = "{{ slot }}"
 
 [component.bus.build]
 command = "cargo build -p plasma-core-core --target wasm32-wasip2 --release"

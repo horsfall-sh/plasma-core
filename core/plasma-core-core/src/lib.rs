@@ -16,6 +16,7 @@ pub mod bus;
 pub mod call;
 pub mod hooks;
 pub mod http_map;
+pub mod info;
 pub mod ops;
 pub mod refusals;
 pub mod space_call;
@@ -147,6 +148,25 @@ mod component {
                 &Response::error("bad_header", "POST /v1/<op>", None),
             ));
         };
+        // A-139 S2: info is unsigned and read-only. It answers after the config loads and the store
+        // opens (with its schema gate), so 200 means a real request would get a store, and before
+        // the body read, Bus::new, any counter, nonce or bus write. GET answers JSON for the swap
+        // driver; POST answers CBOR like every other op.
+        if op == "info" && (parts.method == http::Method::GET || parts.method == http::Method::POST) {
+            let Deployment { cfg, slot, .. } = load_config(var).await?;
+            let t = now();
+            SpinStores::open(t).await.map_err(|e| unavailable("store", e, 1))?;
+            let info = crate::info::Info::new(&cfg.bus_id, slot.as_deref(), None, t);
+            return Ok(if parts.method == http::Method::GET {
+                http::Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/json")
+                    .body(spin_sdk::http::FullBody::new(bytes::Bytes::from(info.json())))
+                    .expect("static response")
+            } else {
+                cbor_response(StatusCode::OK, &info.response())
+            });
+        }
         if parts.method != http::Method::POST {
             return Ok(cbor_response(
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -196,6 +216,7 @@ mod component {
             bootstrap,
             checkpoint_key,
             witness_keys,
+            ..
         } = load_config(var).await?;
         let keys = |what: &str, list: &[String]| -> Result<Vec<Known>, Response> {
             list.iter()
