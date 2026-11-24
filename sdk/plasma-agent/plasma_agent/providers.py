@@ -1,0 +1,199 @@
+"""Model providers behind one small interface.
+
+A provider owns its conversation format, so each one can keep what its API needs
+verbatim (the Anthropic provider replays response content blocks unchanged, which
+keeps thinking blocks valid and the prompt cache warm). The loop only sees `Turn`.
+
+  AnthropicProvider  the official `anthropic` SDK (Messages API, prompt caching)
+  OpenAIChatProvider any OpenAI-compatible /v1/chat/completions endpoint with tool
+                     calls (Ollama, vLLM, LM Studio); plain HTTP, no extra package;
+                     priced at $0 unless prices are given
+"""
+import json
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+
+from .pricing import price_for, usage_cost
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    input: dict
+
+
+@dataclass
+class Turn:
+    text: str
+    tool_calls: list
+    stop: str                 # end | tool | max_tokens | refusal | pause
+    usage: dict               # input, output, cache_read, cache_write (tokens)
+    cost_usd: float
+    latency_s: float
+    extra: dict = field(default_factory=dict)
+
+
+class APIStatusFailure(Exception):
+    """The API answered with an error status: not billed, the call can be settled at 0."""
+
+
+class Provider:
+    model = "?"
+
+    def new_conversation(self, system, tools):
+        raise NotImplementedError
+
+    def add_user(self, conv, text):
+        raise NotImplementedError
+
+    def add_tool_results(self, conv, results):
+        """results: list of (tool_call_id, text, is_error)."""
+        raise NotImplementedError
+
+    def worst_case_usd(self, conv, max_tokens):
+        raise NotImplementedError
+
+    def call(self, conv, max_tokens):
+        raise NotImplementedError
+
+
+def _approx_tokens(obj):
+    # ~3.5 characters a token for English and code; rounded up to stay conservative.
+    return int(len(json.dumps(obj, default=str)) / 3) + 1
+
+
+class AnthropicProvider(Provider):
+    """Claude via the official SDK. `client` is an anthropic.Anthropic (injected for tests)."""
+
+    def __init__(self, client, model="claude-sonnet-5-5", effort="medium", cache_ttl=None):
+        self.client, self.model, self.effort = client, model, effort
+        self.cache = {"type": "ephemeral"} if cache_ttl is None else {"type": "ephemeral", "ttl": cache_ttl}
+        self.price = price_for(model)          # unknown model -> refused here, before any call
+        self.last_input_tokens = 0
+
+    def new_conversation(self, system, tools):
+        return {"system": [{"type": "text", "text": system, "cache_control": self.cache}],
+                "tools": [{**t, "strict": True} for t in tools], "messages": []}
+
+    def add_user(self, conv, text):
+        conv["messages"].append({"role": "user", "content": text})
+
+    def add_tool_results(self, conv, results):
+        conv["messages"].append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": i, "content": t, "is_error": bool(e)}
+            for i, t, e in results]})
+
+    def worst_case_usd(self, conv, max_tokens):
+        # Input: the larger of the last measured prompt and a size estimate, all of it priced
+        # at the dearest input rate this provider writes (a 5m or 1h cache write).
+        est = max(self.last_input_tokens + _approx_tokens(conv["messages"][-1:]), _approx_tokens(conv))
+        rate_in = max(self.price.input, self.price.cache_write_1h if self.cache.get("ttl") == "1h"
+                      else self.price.cache_write_5m)
+        return (est * rate_in + max_tokens * self.price.output) / 1e6
+
+    def call(self, conv, max_tokens):
+        try:  # imported here so the ledger and the tests need no SDK
+            from anthropic import APIStatusError
+        except ImportError:
+            APIStatusError = ()
+        t0 = time.monotonic()
+        try:
+            r = self.client.messages.create(
+                model=self.model, max_tokens=max_tokens, system=conv["system"],
+                tools=conv["tools"], messages=conv["messages"],
+                thinking={"type": "adaptive"}, output_config={"effort": self.effort},
+                cache_control=self.cache)  # automatic caching of the growing history
+        except APIStatusError as e:
+            raise APIStatusFailure(f"api status {e.status_code}") from None
+        lat = time.monotonic() - t0
+        u = r.usage
+        usage = {"input": u.input_tokens or 0, "output": u.output_tokens or 0,
+                 "cache_read": getattr(u, "cache_read_input_tokens", 0) or 0,
+                 "cache_write": getattr(u, "cache_creation_input_tokens", 0) or 0}
+        self.last_input_tokens = usage["input"] + usage["cache_read"] + usage["cache_write"]
+        conv["messages"].append({"role": "assistant", "content": r.content})
+        stop = {"end_turn": "end", "tool_use": "tool", "max_tokens": "max_tokens",
+                "refusal": "refusal", "pause_turn": "pause", "stop_sequence": "end"}.get(r.stop_reason, "end")
+        calls = [ToolCall(b.id, b.name, dict(b.input)) for b in r.content if b.type == "tool_use"]
+        text = "".join(b.text for b in r.content if b.type == "text")
+        return Turn(text, calls, stop, usage, usage_cost(self.model, u), lat,
+                    {"request_id": getattr(r, "_request_id", None)})
+
+
+def warn_plain_http_key(base_url, api_key):
+    """A key sent over plain http to another host can be read on the way; say so once, at start."""
+    u = urllib.parse.urlsplit(base_url)
+    if api_key and u.scheme == "http" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+        print(json.dumps({"event": "warning", "what": "api key sent over plain http", "host": u.hostname}),
+              file=sys.stderr, flush=True)
+        return True
+    return False
+
+
+class OpenAIChatProvider(Provider):
+    """OpenAI-compatible chat completions with tool calls (Ollama: base_url http://host:11434/v1)."""
+
+    def __init__(self, base_url, model, api_key=None, price_in=0.0, price_out=0.0, timeout=600,
+                 opener=None):
+        self.base_url, self.model, self.api_key = base_url.rstrip("/"), model, api_key
+        self.price_in, self.price_out, self.timeout = price_in, price_out, timeout
+        self.opener = opener or urllib.request.urlopen
+        warn_plain_http_key(self.base_url, api_key)
+
+    def new_conversation(self, system, tools):
+        return {"messages": [{"role": "system", "content": system}],
+                "tools": [{"type": "function", "function": {
+                    "name": t["name"], "description": t["description"],
+                    "parameters": t["input_schema"]}} for t in tools]}
+
+    def add_user(self, conv, text):
+        conv["messages"].append({"role": "user", "content": text})
+
+    def add_tool_results(self, conv, results):
+        for i, t, e in results:
+            conv["messages"].append({"role": "tool", "tool_call_id": i,
+                                     "content": ("ERROR: " + t) if e else t})
+
+    def worst_case_usd(self, conv, max_tokens):
+        return (_approx_tokens(conv) * self.price_in + max_tokens * self.price_out) / 1e6
+
+    def call(self, conv, max_tokens):
+        body = json.dumps({"model": self.model, "messages": conv["messages"], "tools": conv["tools"],
+                           "max_tokens": max_tokens, "stream": False}).encode()
+        req = urllib.request.Request(self.base_url + "/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+        if self.api_key:
+            req.add_header("Authorization", "Bearer " + self.api_key)
+        t0 = time.monotonic()
+        try:
+            with self.opener(req, timeout=self.timeout) as resp:
+                r = json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            raise APIStatusFailure(f"api status {e.code}") from None
+        lat = time.monotonic() - t0
+        ch = (r.get("choices") or [{}])[0]
+        m = ch.get("message") or {}
+        calls = []
+        for tc in m.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            args = fn.get("arguments")
+            try:
+                args = json.loads(args) if isinstance(args, str) else (args or {})
+            except ValueError:
+                args = {"_unparsed": args}
+            calls.append(ToolCall(tc.get("id") or f"call_{len(calls)}", fn.get("name", "?"),
+                                  args if isinstance(args, dict) else {"_unparsed": args}))
+        conv["messages"].append({k: v for k, v in (("role", "assistant"), ("content", m.get("content") or ""),
+                                                   ("tool_calls", m.get("tool_calls"))) if v is not None})
+        u = r.get("usage") or {}
+        usage = {"input": u.get("prompt_tokens", 0) or 0, "output": u.get("completion_tokens", 0) or 0,
+                 "cache_read": 0, "cache_write": 0}
+        fr = ch.get("finish_reason")
+        stop = "tool" if calls else {"length": "max_tokens", "content_filter": "refusal"}.get(fr, "end")
+        cost = (usage["input"] * self.price_in + usage["output"] * self.price_out) / 1e6
+        return Turn(m.get("content") or "", calls, stop, usage, cost, lat)

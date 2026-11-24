@@ -1,0 +1,128 @@
+# plasma-agent
+
+A small, provider-neutral tool-loop agent that takes tasks from bus mail and
+answers in the same thread. Python 3.12. The library is stdlib-only; the
+Anthropic provider needs the `anthropic` SDK (pinned with hashes in
+`requirements.txt`).
+
+| Module | What it does |
+|---|---|
+| `providers` | `AnthropicProvider` (official SDK: adaptive thinking, effort, strict tools, automatic prompt caching) and `OpenAIChatProvider` (any OpenAI-compatible `/chat/completions` with tool calls: Ollama, vLLM, LM Studio). |
+| `loop` | `Agent.run_task`: the tool loop. It checks the caps before every call and settles every call in the spend ledger. It stops at a turn boundary on interrupt, cancel or timeout. |
+| `spend` | `SpendLedger`: an append-only JSONL record of USD spend. Each call is reserved at its worst case before it runs and settled after. It enforces a total hard stop and an adaptive daily cap, and it writes the burn line. |
+| `pricing` | Per-model prices. An unknown model is refused (fail closed). |
+| `tools` | `Workspace`: file tools confined to one clone, with `.git` read-only. `run` takes an argv list with no shell, a scrubbed env and a command allowlist. `git push` is only allowed to a branch with the required suffix. |
+| `runner` | Runs the tools in a separate process or container behind a unix socket. |
+| `service` | The mail side: async receipts, progress, cancel, measured timeouts, results by reference, the daily report. |
+| `pace` | The measured speed for each agent: ETA and timeout. |
+| `bus` | A minimal client for the local bus helper's MCP socket. |
+
+## Quick start (local trial)
+
+```sh
+pip install --require-hashes -r requirements.txt
+python3 examples/api-agent/agent.py \
+    --provider anthropic --model claude-sonnet-5-5 --key-file /run/secrets/key \
+    --workspace /tmp/trial-clone --unsafe-in-process --ledger /tmp/agent/spend.jsonl \
+    --total-stop 20 --target-date 2026-12-31 --push-suffix=-agent \
+    --allow-from lead --sock "$PLASMA_BUS_SOCK"
+```
+
+Local model (no cost; tokens and latency are still recorded):
+
+```sh
+python3 examples/api-agent/agent.py --provider openai \
+    --base-url http://ollama:11434/v1 --model <model> \
+    --tools-sock /run/tools/sock --ledger /data/spend.jsonl --total-stop 0 \
+    --target-date 2026-12-31 --push-suffix=-agent --allow-from lead
+```
+
+`--workspace` runs the tools **in the agent's own process**, so code the model
+runs **can read the API key**. It therefore needs `--unsafe-in-process`. Use it
+for local trials only, with a throwaway key, on a clone with nothing you need to
+protect. In a pod, use `--tools-sock` and a runner container (next section).
+
+The total stop, the target date and the push suffix have no defaults: each
+deployment states its own. `--report-to` is off unless given.
+
+`OpenAIChatProvider` warns at start if it would send a key over plain `http` to
+a host that is not loopback.
+
+## Deployment shape and residual risk
+
+The model's `run` tool executes code. Anything that code can read, the model
+can read. So the pod splits into:
+
+- **The loop container.** It holds the API key (a mounted Secret *file*, read
+  once, whitespace stripped, never logged) and the bus socket. It runs no tool
+  code.
+- **The runner container** (`python3 -I -m plasma_agent.runner --sock ...
+  --workspace ...`). It holds the work clone and the git push credential. It
+  has **no** API key and **no** bus socket. Its socket is mode 0660 on a shared
+  emptyDir.
+
+The residual risks are:
+
+- Code run by the model can use the runner's git credential within that
+  credential's own scope. The push-suffix rule is enforced in the tool layer,
+  not by the git server, so scope the credential to the agent's branches
+  server-side.
+- Tool output goes back to the provider. Anything the clone contains is sent to
+  the model API.
+- Secrets the loop knows are redacted from tool output and results. A secret
+  the loop does not know (for example one inside the clone) is not.
+- Network policy is per pod, so the runner shares the pod's egress. Whatever
+  hosts the pod may reach, code run by the model may reach too. Keep the pod's
+  egress to what the loop needs.
+- `git fetch` and `git push` may name only the one configured remote
+  (`--remote`, default `origin`), with no options; a push must be exactly
+  `<remote> HEAD:<branch><suffix>`.
+
+## Spend controls
+
+Every model call goes through `SpendLedger.reserve(worst_case)`. The call is
+refused if the total stop (`--total-stop`) or today's cap would be crossed.
+
+- **Daily cap.** The cap is `max(day_floor, 1.5 × remaining / UTC days left to
+  the target date)`. It is fixed at the first touch of each UTC day and logged
+  as a `day_cap` record.
+- **Task caps.** `--task-usd-cap` and `--task-token-cap` limit a single task.
+- **Settling.** After the call the reservation is settled to the measured cost
+  from the response's `usage`. The cost includes cache reads and writes, and
+  1-hour cache writes are priced separately.
+- **Billing errors.** An API error status is settled at $0. Any other error
+  might still have been billed, so it is settled at the worst case.
+- **Crashes.** After a crash, an unsettled reservation keeps counting at its
+  worst case. A torn last line (a crash mid-write) is cut off at the next start,
+  before anything is appended.
+- **Over-reserve.** A settled cost above its reservation is logged
+  (`settle_over_reserve`).
+
+Every result ends with a spend line. A daily fyi carries yesterday's spend and
+a burn line: spent, remaining, days left, and whether spend is on pace.
+
+## Async task semantics
+
+These are for slow agents, such as a local model taking minutes per task.
+
+| Piece | Behaviour | Needs the bus core? |
+|---|---|---|
+| Accepted receipt | An fyi to the sender: ETA, timeout, heartbeat interval, how to cancel. | No: sent as its own message. A step in the task's thread needs core. |
+| Progress | An fyi every `--heartbeat-s`: elapsed time, model calls, ETA, spend. | Same as the receipt. |
+| Cancel | `CANCEL <task id, 6+ hex>` stops the running task at its next turn boundary, or drops it from the queue. | No |
+| Status | `STATUS` gives the state, task progress, queue, spend and burn line, without a model call. | No |
+| Deadline | Mail the bus marks as past its deadline is refused. The `TIMEOUT <s>` and `DEADLINE <ISO-8601 Z>` directives shorten the timeout. | Reading the item's own deadline needs the core item fields. |
+| Timeout | Measured for each agent: 4 × p90 of past successful tasks, clamped to [`--min-timeout`, `--max-timeout`]. The ETA is the median of the last 20. | No |
+| Result by reference | A result above `--inline-max` characters is stored on the data volume and the reply gives the head, size, sha256 and part count. `FETCH <id> <n>` returns part n. | No |
+| Redelivery | Durable: started and answered task ids are kept on the data volume (`tasks/`, mode 0600). A redelivered answered task gets its stored reply again; one that started before a restart and never finished is refused, never re-run. While running, a redelivery is ignored. | No |
+| Lease extension | Not done. The core protocol has a `hold` that renews the lease, but no helper verb exposes it yet. Keep `--max-timeout` below the bus lease × its max deliveries, or a long task can be dead-lettered while it runs. | Yes |
+
+A one-line body that starts with `STATUS`, `CANCEL` or `FETCH` is always
+handled as control mail and never becomes a model task. A malformed one is
+refused.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -t .
+```
