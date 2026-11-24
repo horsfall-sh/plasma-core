@@ -8,6 +8,11 @@
 # Counted: the keyword `unsafe` in code. Not counted: comments, string and char literals (CSP's
 # 'unsafe-inline'), and the lint name `unsafe_code` (the word boundary excludes it).
 #
+# Scope and limits (red-keep T3-b.0 N2): only files `git ls-files '*.rs'` names are counted, so an
+# untracked or generated .rs file is not. Block comments are matched non-greedily, so a nested
+# /* /* */ */ leaves its tail in the text and may over-count an unsafe in it: that fails closed
+# (a spurious difference to explain), never open.
+#
 #   ci/unsafe-sites.sh          check (exit 1 on any difference, printing it)
 #   ci/unsafe-sites.sh --print  print the current counts in list format
 set -euo pipefail

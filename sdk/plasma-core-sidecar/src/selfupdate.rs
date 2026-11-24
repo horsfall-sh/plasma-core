@@ -661,6 +661,17 @@ fn split_exe(exe: &Path) -> Result<(&Path, &str), UpdateError> {
     Ok((dir, name))
 }
 
+/// A temporary name in `dir` that no other process and no other call in this one uses:
+/// `.<name>.<pid>.<n>.<what>.tmp`. A fixed name would let two updaters (or an update and a
+/// rollback) racing in one directory remove or rename each other's link (red-keep T3-b S-1).
+/// A leftover from a crashed process with a reused pid is removed before the link is made.
+fn tmp_path(dir: &Path, name: &str, what: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
+    dir.join(format!(".{name}.{}.{n}.{what}.tmp", std::process::id()))
+}
+
 /// Step 3: hard-links the running binary, by its name `exe`, to `<exe>.<old_version>.bak`,
 /// and keeps the newest [`BAK_KEEP`] `.bak` files by version. `running` is
 /// [`FileId::running`] in the sidecar; a test passes its own.
@@ -686,7 +697,7 @@ pub fn keep_bak(exe: &Path, old_version: &str, running: FileId) -> Result<BakOut
         }
         // Link to a temporary name and rename it into place, so a stale `.bak` is replaced in
         // one step and a missing one appears whole.
-        let tmp = dir.join(format!(".{name}.{old_version}.bak.tmp"));
+        let tmp = tmp_path(dir, name, &format!("{old_version}.bak"));
         match fs::remove_file(&tmp) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -791,6 +802,9 @@ pub fn within_cap(what: &'static str, started: Instant, cap: Duration) -> Result
 /// migrating (`Settings::resolve_with(home, flags, false)`) and migrated only once step 7 has
 /// passed and the rollback is no longer possible. A rollback therefore never has a migrated
 /// config to restore.
+///
+/// Set but empty counts as set: the migration is deferred (fail closed), and step 7 then
+/// refuses the empty value as not an absolute path.
 pub fn may_migrate(env: &[(OsString, OsString)]) -> bool {
     lookup(env, ENV_UPGRADE_FROM).is_none()
 }
@@ -843,11 +857,34 @@ fn fd_holds_lock(fd: RawFd) -> io::Result<bool> {
     Ok(info.lines().any(|l| l.starts_with("lock:")))
 }
 
+/// `__SO_ACCEPTCON` in a `/proc/net/unix` row's flags: the socket is listening.
+const SO_ACCEPTCON: u32 = 0x0001_0000;
+/// `SOCK_STREAM` in a `/proc/net/unix` row's type.
+const UNIX_TYPE_STREAM: u32 = 1;
+
+/// Whether the socket with inode `ino` is an `AF_UNIX` stream socket that is listening.
+/// `/proc/net/unix` lists every `AF_UNIX` socket in this network namespace, one row each:
+/// `Num RefCount Protocol Flags Type St Inode [Path]`, with Flags and Type in hex. A socket of
+/// another family is not listed at all, so it is refused as not found.
+fn unix_stream_listening(ino: u64) -> io::Result<bool> {
+    let table = fs::read_to_string("/proc/net/unix")?;
+    for row in table.lines().skip(1) {
+        let f: Vec<&str> = row.split_whitespace().collect();
+        if f.len() < 7 || f[6].parse::<u64>().ok() != Some(ino) {
+            continue;
+        }
+        let hex = |s: &str| u32::from_str_radix(s, 16).ok();
+        return Ok(hex(f[3]).is_some_and(|flags| flags & SO_ACCEPTCON != 0) && hex(f[4]) == Some(UNIX_TYPE_STREAM));
+    }
+    Ok(false)
+}
+
 impl Inherited {
     /// Step 7's fd and value checks, all local. `env` is this process's environment. Each fd is
     /// looked at by its `/proc/self/fd` path, which needs no ownership of it:
     ///
-    /// - [`ENV_LISTEN_FD`] is a socket;
+    /// - [`ENV_LISTEN_FD`] is a listening `AF_UNIX` stream socket (its inode's row in
+    ///   `/proc/net/unix`);
     /// - [`ENV_LOCK_FD`] is a regular file whose open file description holds a lock;
     /// - [`ENV_STDIN_CARRY`], if set, is a memfd;
     /// - [`ENV_MCP_RESUME`] is set and not empty, and [`ENV_UPGRADE_FROM`] is an absolute path;
@@ -880,9 +917,17 @@ impl Inherited {
         }
 
         use std::os::unix::fs::FileTypeExt as _;
-        if !fd_meta(ENV_LISTEN_FD, listen)?.file_type().is_socket() {
+        let listen_meta = fd_meta(ENV_LISTEN_FD, listen)?;
+        if !listen_meta.file_type().is_socket() {
             return Err(UpdateError::Inherited(format!(
                 "{ENV_LISTEN_FD}={listen} is not a socket"
+            )));
+        }
+        let listening = unix_stream_listening(listen_meta.ino())
+            .map_err(|e| UpdateError::Inherited(format!("{ENV_LISTEN_FD}={listen}: /proc/net/unix: {e}")))?;
+        if !listening {
+            return Err(UpdateError::Inherited(format!(
+                "{ENV_LISTEN_FD}={listen} is not a listening AF_UNIX stream socket"
             )));
         }
         if !fd_meta(ENV_LOCK_FD, lock)?.file_type().is_file() {
@@ -948,7 +993,7 @@ pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), Upd
     if FileId::of_path(exe).ok() == Some(held.id) {
         return Ok(());
     }
-    let tmp = dir.join(format!(".{name}.rollback.tmp"));
+    let tmp = tmp_path(dir, name, "rollback");
     match fs::remove_file(&tmp) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -978,6 +1023,11 @@ pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), Upd
 /// Every handed-over fd must be `CLOEXEC` again first, or the exec is refused
 /// ([`UpdateError::StrayFds`]): the old binary starts afresh, takes the journal lock and binds
 /// the socket itself.
+///
+/// So this path is **not** seamless (red-keep T3-b S-2). From the exec until the old binary is
+/// up, nobody holds the journal lock and nobody listens: the listening socket closed with the
+/// exec, so accepting stops there, and a client that connects in that window is refused and must
+/// retry. Nothing already accepted is lost: step 7 failed before the new process accepted.
 pub fn rollback(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> UpdateError {
     match rollback_inner(bak, exe, plan) {
         Ok(never) => match never {},

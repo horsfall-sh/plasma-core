@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -70,6 +70,10 @@ struct Handover {
     listen: UnixListener,
     lock: fs::File,
     unlocked: fs::File,
+    /// A connected `AF_UNIX` stream socket: a socket, but not listening.
+    connected: (UnixStream, UnixStream),
+    /// A listening socket of another family.
+    tcp: std::net::TcpListener,
 }
 
 fn handover(tag: &str) -> Handover {
@@ -83,6 +87,8 @@ fn handover(tag: &str) -> Handover {
         listen,
         lock,
         unlocked,
+        connected: UnixStream::pair().unwrap(),
+        tcp: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
     }
 }
 
@@ -142,6 +148,16 @@ fn step7_refuses_bad_inherited_state() {
         ("closed fd", with(ENV_LISTEN_FD, "987654".into()), "987654"),
         ("lock is a socket", with(ENV_LOCK_FD, listen.clone()), "repeat"),
         ("listen is a file", with(ENV_LISTEN_FD, other.clone()), "not a socket"),
+        (
+            "listen is connected, not listening",
+            with(ENV_LISTEN_FD, h.connected.0.as_raw_fd().to_string()),
+            "not a listening AF_UNIX stream socket",
+        ),
+        (
+            "listen is TCP",
+            with(ENV_LISTEN_FD, h.tcp.as_raw_fd().to_string()),
+            "not a listening AF_UNIX stream socket",
+        ),
         (
             "lock not held",
             with(ENV_LOCK_FD, other.clone()),
@@ -224,6 +240,37 @@ fn restore_name_puts_the_bak_back_and_keeps_it() {
     assert_eq!(fs::read(&exe).unwrap(), b"old");
     // A re-run is a no-op.
     restore_name(&held, &bak, &exe).unwrap();
+
+    // S-1: a temporary name another process may be using is never touched, and none of ours
+    // is left behind.
+    let d = Dir::new("restore-tmp");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"new");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    write(&bak, b"old");
+    let theirs = [
+        d.path(".plasma-core-sidecar.rollback.tmp"),
+        d.path(".plasma-core-sidecar.1.0.rollback.tmp"),
+    ];
+    for t in &theirs {
+        write(t, b"theirs");
+    }
+    let held = HeldBinary::open(&bak).unwrap();
+    restore_name(&held, &bak, &exe).unwrap();
+    assert_eq!(fs::read(&exe).unwrap(), b"old");
+    for t in &theirs {
+        assert_eq!(fs::read(t).unwrap(), b"theirs", "{} was touched", t.display());
+    }
+    let mut left: Vec<String> = fs::read_dir(&d.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [".plasma-core-sidecar.1.0.rollback.tmp", ".plasma-core-sidecar.rollback.tmp"]
+    );
 
     // A .bak swapped after it was held is refused, and the name is untouched.
     let d = Dir::new("restore-swap");

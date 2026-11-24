@@ -278,6 +278,25 @@ fn keep_bak_replaces_a_stale_bak_of_the_same_version() {
     assert_eq!(id(&o.bak), id(&exe));
 }
 
+/// red-keep T3-b S-1: the link is made at a name of this process's own, so another updater's
+/// temporary file in the same directory is never removed or renamed, and none is left behind.
+#[test]
+fn keep_bak_never_touches_another_processes_tmp() {
+    let d = Dir::new("tmp");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"current");
+    let theirs = d.path(".plasma-core-sidecar.1.0.0.bak.tmp");
+    write(&theirs, b"theirs");
+    let o = keep_bak(&exe, "1.0.0", id(&exe)).unwrap();
+    assert_eq!(id(&o.bak), id(&exe));
+    assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+    let tmps = fs::read_dir(&d.0)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+        .count();
+    assert_eq!(tmps, 1, "only theirs is left");
+}
+
 /// red-keep T3-a MUST-2: the rollback target is the running binary, whatever the name holds.
 #[test]
 fn keep_bak_only_ever_links_the_running_binary() {
