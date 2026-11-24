@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import os
 import shutil
 import tempfile
@@ -105,6 +106,34 @@ class SpendTests(unittest.TestCase):
         self.assertAlmostEqual(self.L().spent_total(), 0.01)
         with self.assertRaises(ValueError):
             L.settle(rid, 0.01)
+
+    def test_settle_releases_reserve_in_total_and_day(self):
+        # Order 1616d8d80e60: a settle RELEASES its reserve; the caps count settled spend plus
+        # OPEN reserves only. Summing raw rows (reserve + settle) over-counts; this pins the rule.
+        L = self.L()
+        a = L.reserve(0.75)
+        L.settle(a, 0.10)                      # settled: counts 0.10, not 0.85 and not 0.75
+        b = L.reserve(0.50)                    # open: counts at its worst case
+        for led in (L, self.L()):              # live, and after a restart (reload from the file)
+            self.assertAlmostEqual(led.spent_total(), 0.60)
+            self.assertAlmostEqual(led.spent_day(), 0.60)
+        L.settle(b, 0.02)
+        for led in (L, self.L()):
+            self.assertAlmostEqual(led.spent_total(), 0.12)
+            self.assertAlmostEqual(led.spent_day(), 0.12)
+        with open(self.path) as f:
+            rows = [json.loads(x) for x in f]
+        settles = [r for r in rows if r["kind"] == "settle"]
+        self.assertEqual(len(settles), 2)
+        self.assertTrue(all("day" not in r for r in settles))   # by design: the day is the reserve's
+
+    def test_settle_counts_on_its_reserves_day(self):
+        L = self.L()
+        rid = L.reserve(0.40)
+        self.clock.t = at("2026-11-25T00:00:05")   # the call straddles midnight UTC
+        L.settle(rid, 0.05)
+        self.assertAlmostEqual(L.spent_day("2026-11-24"), 0.05)
+        self.assertAlmostEqual(L.spent_day("2026-11-25"), 0.0)
 
     def test_torn_last_line_tolerated_corrupt_middle_refused(self):
         L = self.L()
