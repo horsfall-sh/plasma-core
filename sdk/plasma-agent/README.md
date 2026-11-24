@@ -114,6 +114,34 @@ refused if the total stop (`--total-stop`) or today's cap would be crossed.
 Every result ends with a spend line. A daily fyi carries yesterday's spend and
 a burn line: spent, remaining, days left, and whether spend is on pace.
 
+### Patch-out mode (no git network)
+
+Run the runner with `--no-remote` and the loop with `--patch-out`. Then the
+runner holds no git credential and needs no git egress at all:
+
+- `git fetch` and `git push` are refused in the tool layer, and the system
+  prompt tells the model to commit on a suffix branch and not to push.
+- At task start the loop asks the runner to record HEAD (the `mark` op). At the
+  end, whatever the status, it asks for `git format-patch --stdout --binary` of
+  the commits since the mark (the `patch` op). Ops go over the same socket but
+  are not model tools: the model cannot call them.
+- The patch rides in the task reply after the line
+  `----- patch (git format-patch mbox) -----`. A summary line right after the
+  status gives the commit count, base..head, the size and a sha256. A result
+  above `--inline-max` is kept by reference like any other: the head is the
+  report, and the patch is in the parts that `FETCH` returns.
+- A patch over 2 MB is refused, not cut. Uncommitted changes are not in the
+  patch, and the result warns about them. If a secret the loop knows is
+  redacted from the patch, the sha256 is of the redacted text and the result
+  warns that it may not apply.
+- If the mark fails, the task is not started (`runner_error`, no model call).
+
+The patch is the model's output: whoever applies it (`git am` onto a suffix
+branch in a scratch clone) reviews it like any other untrusted change.
+
+The clone itself must reach the runner without git network, for example from a
+`git bundle` placed on a volume by the operator before start.
+
 ## Async task semantics
 
 These are for slow agents, such as a local model taking minutes per task.

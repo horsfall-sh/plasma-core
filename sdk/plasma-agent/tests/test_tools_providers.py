@@ -211,3 +211,102 @@ class ProvidersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+IDENT = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+
+class PatchOutTest(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        env = mock.patch.dict(os.environ, IDENT)
+        env.start()
+        self.addCleanup(env.stop)
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        git(self.root, "init", "-q", "-b", "main")
+        with open(os.path.join(self.root, "f.txt"), "w") as f:
+            f.write("hello\n")
+        git(self.root, "add", "f.txt")
+        git(self.root, "commit", "-q", "-m", "base")
+        self.ws = Workspace(self.root, "-agent", remote=None)
+
+    def run_ok(self, *argv):
+        out, err = self.ws.call("run", {"argv": list(argv)})
+        self.assertFalse(err, out)
+        self.assertTrue(out.startswith("exit 0"), out)
+
+    def test_no_git_network(self):
+        self.assertTrue(self.ws.patch_out)
+        for argv in (["git", "push", "origin", "HEAD:x-agent"], ["git", "fetch"], ["git", "fetch", "origin"]):
+            out, err = self.ws.call("run", {"argv": argv})
+            self.assertTrue(err, argv)
+            self.assertIn("no git network", out)
+        self.assertFalse(Workspace(self.root, "-agent").patch_out)
+        with self.assertRaises(ValueError):
+            Workspace(self.root, "-agent", remote="https://h/x")
+
+    def test_ops_are_not_model_tools(self):
+        self.assertTrue(self.ws.call("mark", {})[1])
+        self.assertTrue(self.ws.call("patch", {})[1])
+        self.assertEqual(self.ws.op("t_run"), ("unknown op t_run", True))
+        self.assertEqual(self.ws.op("patch"), ("no mark: the task start was not recorded", True))
+
+    def test_patch_applies_and_reports(self):
+        base, err = self.ws.op("mark")
+        self.assertFalse(err)
+        p = json.loads(self.ws.op("patch")[0])
+        self.assertEqual((p["commits"], p["patch"], p["dirty"]), (0, "", False))
+        self.run_ok("git", "switch", "-q", "-c", "fix-agent")
+        self.ws.call("edit_file", {"path": "f.txt", "old": "hello", "new": "bye"})
+        self.ws.call("write_file", {"path": "new.txt", "content": "n\n"})
+        self.run_ok("git", "add", "-A")
+        self.run_ok("git", "commit", "-q", "-m", "fix")
+        self.ws.call("write_file", {"path": "left.txt", "content": "x\n"})
+        out, err = self.ws.op("patch")
+        self.assertFalse(err, out)
+        p = json.loads(out)
+        self.assertEqual((p["base"], p["commits"], p["dirty"]), (base, 1, True))
+        self.assertEqual(p["size"], len(p["patch"].encode()))
+        # The patch applies on the base in a separate clone and gives the same tree.
+        other = os.path.join(tempfile.mkdtemp(), "o")
+        self.addCleanup(shutil.rmtree, os.path.dirname(other), True)
+        git(self.root, "clone", "-q", "--no-checkout", self.root, other)
+        git(other, "checkout", "-q", "--detach", base)
+        subprocess.run(["git", "-C", other, "am", "-q"], input=p["patch"].encode(), check=True,
+                       capture_output=True)
+        tree = lambda r: subprocess.run(["git", "-C", r, "rev-parse", "HEAD^{tree}"], check=True,  # noqa: E731
+                                        capture_output=True, text=True).stdout
+        self.assertEqual(tree(other), tree(self.root))
+
+    def test_patch_over_cap_is_refused_not_cut(self):
+        from plasma_agent import tools
+        from unittest import mock
+        self.ws.op("mark")
+        self.ws.call("write_file", {"path": "big.txt", "content": "x" * 5000})
+        self.run_ok("git", "add", "big.txt")
+        self.run_ok("git", "commit", "-q", "-m", "big")
+        with mock.patch.object(tools, "PATCH_MAX", 1000):
+            out, err = self.ws.op("patch")
+        self.assertTrue(err)
+        self.assertIn("over the 1000-byte cap", out)
+
+    def test_runner_ops_roundtrip(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        sock = os.path.join(d, "t.sock")
+        srv = make_server(sock, self.ws)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            rw = RemoteWorkspace(sock, "-agent")
+            base, err = rw.op("mark")
+            self.assertFalse(err)
+            self.assertEqual(len(base), 40)
+            self.assertEqual(json.loads(rw.op("patch")[0])["commits"], 0)
+            self.assertTrue(rw.op("bogus")[1])
+            self.assertEqual(rw._ask({"op": 3}), ("bad request", True))
+            self.assertTrue(rw.call("run", {"argv": ["git", "push", "origin", "HEAD:x-agent"]})[1])
+        finally:
+            srv.shutdown()
+            srv.server_close()

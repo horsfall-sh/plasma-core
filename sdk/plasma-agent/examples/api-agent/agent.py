@@ -66,6 +66,9 @@ def main(argv=None):
     ap.add_argument("--allow-from", action="append", default=[])
     ap.add_argument("--report-to", help="who gets the daily spend report (none if unset)")
     ap.add_argument("--remote", default="origin", help="the one git remote fetch/push may use")
+    ap.add_argument("--patch-out", action="store_true",
+                    help="no git network: the task's commits return as a patch in the reply "
+                         "(run the runner with --no-remote)")
     ap.add_argument("--report-at", default="00:05")
     ap.add_argument("--sock", help="bus helper socket (default: $PLASMA_BUS_SOCK)")
     ap.add_argument("--heartbeat-s", type=int, default=120, help="progress fyi interval while a task runs")
@@ -104,9 +107,10 @@ def main(argv=None):
     if a.workspace and not a.unsafe_in_process:
         ap.error("--workspace runs tools beside the key; add --unsafe-in-process to accept that")
     ws = (RemoteWorkspace(a.tools_sock, a.push_suffix) if a.tools_sock
-          else Workspace(a.workspace, a.push_suffix, remote=a.remote))
+          else Workspace(a.workspace, a.push_suffix, remote=None if a.patch_out else a.remote))
     agent = Agent(provider, ledger, ws, max_tokens=a.max_tokens, task_usd_cap=a.task_usd_cap,
-                  task_token_cap=a.task_token_cap, max_turns=a.max_turns, secrets=secrets)
+                  task_token_cap=a.task_token_cap, max_turns=a.max_turns, secrets=secrets,
+                  patch_out=a.patch_out)
     bus = Bus(a.sock, client_name="plasma-agent")
     data = os.path.dirname(os.path.abspath(a.ledger))
     pace = Pace(a.ledger + ".pace.json", a.default_eta, a.min_timeout, a.max_timeout)

@@ -16,7 +16,9 @@ Async semantics, as they work on the bus today:
   accepted  an fyi to the sender (its own transaction) with the ETA and the timeout
   progress  an fyi every `heartbeat_s` while the task runs: calls, elapsed, spend
   result    the reply in the task's own thread; above `inline_max` chars it is kept by
-            reference: a head, the size, a sha256, and how to FETCH the parts
+            reference: a head, the size, a sha256, and how to FETCH the parts. In patch-out
+            mode the commits ride in the result after PATCH_MARK, with a summary line
+            (commits, base..head, size, sha256) right after the status
   deadline  mail the bus already marks as past its deadline is refused, not run
   timeout   measured per agent (Pace): 4 x p90 of past tasks, clamped; ETA = median
 Receipts and progress are separate fyi messages, not further steps in the task's
@@ -35,6 +37,7 @@ from .loop import log
 
 CONTROL = re.compile(r"^(STATUS|CANCEL|FETCH)\b(.*)$", re.I)    # a one-line body starting so is never a task
 CANCEL_ARGS = re.compile(r"^\s*([0-9a-f]{6,64})\s*$", re.I)
+PATCH_MARK = "----- patch (git format-patch mbox) -----"
 FETCH_ARGS = re.compile(r"^\s*([0-9a-f]{6,64})\s+(\d+)\s*$", re.I)
 NOTE = re.compile(r"^\[[a-z][a-z0-9-]*\] ")   # a note line the bus helper adds inside the fence
 FAILED = object()   # what _safe returns when the bus call raised
@@ -353,12 +356,22 @@ class Service:
             if r.status == "done":
                 self.pace.add(elapsed)
             warn = f" warnings: {'; '.join(r.warnings[:5])}." if r.warnings else ""
-            text = r.text
+            text, pline = r.text, ""
+            p = getattr(r, "patch", None)
+            if p and p.get("commits"):
+                pline = (f"patch: {p['commits']} commits {p['base'][:12]}..{p['head'][:12]}, {p['size']} bytes, "
+                         f"sha256 {p['sha256']} (git am applies it)")
+                text = f"{text}\n\n{PATCH_MARK}\n{p['patch']}"
+            elif p:
+                pline = "patch: no commits"
             if len(text) > self.inline_max:
                 ref = self.results.put(mid[:12], text)
-                text = (f"{text[:2000]}\n\n[... result kept by reference: {ref['size']} bytes, sha256 {ref['sha256']}, "
-                        f"{ref['parts']} parts; send FETCH {mid[:12]} <n> for part n]")
-            out = f"result: {r.status}\n\n{text}\n\n{spend_line(self.ledger, r)}; wall {elapsed:.0f}s.{warn}"
+                head = text[:2000] if not pline else r.text[:2000]
+                text = (f"{head}\n\n[... result kept by reference: {ref['size']} bytes, sha256 {ref['sha256']}, "
+                        f"{ref['parts']} parts; send FETCH {mid[:12]} <n> for part n"
+                        f"{'; the patch follows the line ' + PATCH_MARK if pline else ''}]")
+            pline = f"\n\n{pline}" if pline else ""
+            out = f"result: {r.status}{pline}\n\n{text}\n\n{spend_line(self.ledger, r)}; wall {elapsed:.0f}s.{warn}"
             log("task_end", task=mid[:12], status=r.status, usd=round(r.usd, 4), turns=r.turns)
         out = out[:60000]
         self.finished.finished(mid, out)   # before the reply: a crash after it re-sends, never re-runs
