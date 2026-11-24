@@ -77,6 +77,23 @@ class SpendTests(unittest.TestCase):
         return SpendLedger(path, clock=self.clock, total_stop=190.0,
                            target_date=dt.date(2026, 12, 3), pace_factor=factor)
 
+    def test_pace_factor_has_no_library_default(self):
+        """M3 (red-keep): restoring a library default for pace_factor must FAIL the suite.
+
+        pace_factor is keyword-REQUIRED in SpendLedger on purpose (NIT-2). Until this test
+        existed, putting `pace_factor=1.5` back in the signature left the suite GREEN: I had
+        verified the TypeError by hand, which protects nothing once the transcript is gone.
+
+        It matters because the default cannot be corrected after the fact. day_cap() fixes the
+        daily cap at the FIRST TOUCH of a UTC day and returns the stored value for the rest of
+        it, so a caller that inherited 1.5 by accident has already spent that day at 1.5x the
+        even share - lowering the factor later only affects the next UTC day.
+        """
+        with self.assertRaises(TypeError) as cm:
+            SpendLedger(self.path, total_stop=190.0, target_date=dt.date(2026, 12, 3),
+                        clock=self.clock)
+        self.assertIn("pace_factor", str(cm.exception))
+
     def test_pace_factor_sets_the_day_cap(self):
         # 1.3 front-loads: 1.3 * 190 / 10 = 24.70, which exhausts the credit before target_date
         self.assertAlmostEqual(self.P(1.3).day_cap(), 24.70)
