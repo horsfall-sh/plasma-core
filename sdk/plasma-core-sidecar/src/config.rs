@@ -1038,11 +1038,11 @@ mod tests {
     fn schema_2_refuses_what_would_be_ambiguous_or_incomplete() {
         let ok = table("v1", "i", "dual");
         let cases = [
-            (format!("{ok}"), "needs schema = 2"),
-            (format!("send_on = \"v1\"\n"), "send_on needs schema = 2"),
-            (format!("schema = 3\n"), "schema 3"),
+            (ok.clone(), "needs schema = 2"),
+            ("send_on = \"v1\"\n".to_string(), "send_on needs schema = 2"),
+            ("schema = 3\n".to_string(), "schema 3"),
             (format!("schema = 2\nsend_on = \"v1\"\nbus_id = \"i\"\n{ok}"), "keeps bus_id"),
-            (format!("schema = 2\nsend_on = \"v1\"\n"), "at least one"),
+            ("schema = 2\nsend_on = \"v1\"\n".to_string(), "at least one"),
             (format!("schema = 2\n{ok}"), "needs send_on"),
             (format!("schema = 2\nsend_on = \"v9\"\n{ok}"), "names no"),
             (format!("schema = 2\nsend_on = \"v1\"\n{}", table("v1", "i", "draining")), "not dual"),
@@ -1051,7 +1051,7 @@ mod tests {
             (format!("schema = 2\nsend_on = \"v1\"\n{ok}{}", "[bus.v2]\nbus_id = \"j\"\n"), "has no url"),
             (format!("schema = 2\nsend_on = \"v1\"\n{}", table("v1", "i", "gone")), "must be joining"),
             (format!("schema = 2\nsend_on = \"v1\"\n{ok}color = \"x\"\n"), "unknown key bus.v1.color"),
-            (format!("schema = 2\nsend_on = \"v1\"\n[bus.a.b]\n"), "not a bare key"),
+            ("schema = 2\nsend_on = \"v1\"\n[bus.a.b]\n".to_string(), "not a bare key"),
         ];
         for (text, want) in cases {
             let e = Config::parse(&text).unwrap_err().to_string();
