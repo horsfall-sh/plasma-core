@@ -254,6 +254,34 @@ fn guard_mode_as(path: &Path, read_only: bool) -> Result<(), Error> {
     Ok(())
 }
 
+/// Test seams for the inspect wiring in `open_as`, which otherwise only fires across uids, so
+/// rows that call the guards directly never reach it (red-keep d2b1 review, mutants E1/E2/E6).
+/// Per thread, and not compiled outside tests.
+#[cfg(all(test, unix))]
+mod inspect_seam {
+    use std::cell::Cell;
+    use std::path::Path;
+    thread_local! {
+        /// The euid `open_as` passes to `guard_cold_inspect`, in place of the process's own.
+        pub static EUID: Cell<Option<u32>> = const { Cell::new(None) };
+        /// The journal owner `guard_same_owner` compares against, in place of the file's.
+        pub static OWNER: Cell<Option<u32>> = const { Cell::new(None) };
+        /// Runs after `open_as` notes which side files exist and before SQLite opens: what a
+        /// writer closing in between, or SQLite itself, could leave behind.
+        pub static BEFORE_OPEN: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+    }
+}
+
+/// The euid a cold inspect is checked as: the process's own.
+#[cfg(unix)]
+fn inspect_euid() -> u32 {
+    #[cfg(test)]
+    if let Some(u) = inspect_seam::EUID.get() {
+        return u;
+    }
+    rustix::process::geteuid().as_raw()
+}
+
 /// The journal's `-wal` and `-shm` paths, in that order.
 #[cfg(unix)]
 fn side_files(path: &Path) -> [std::path::PathBuf; 2] {
@@ -294,6 +322,8 @@ fn guard_same_owner(path: &Path) -> Result<(), Error> {
     use std::os::unix::fs::MetadataExt;
     let io = |p: &Path, e: std::io::Error| Error::Db(format!("{}: {e}", p.display()));
     let owner = std::fs::symlink_metadata(path).map_err(|e| io(path, e))?.uid();
+    #[cfg(test)]
+    let owner = inspect_seam::OWNER.get().unwrap_or(owner);
     for p in &side_files(path) {
         let p = p.as_path();
         match std::fs::symlink_metadata(p) {
@@ -744,11 +774,15 @@ impl Journal {
         if !memory {
             guard_mode_as(path, read_only)?;
             if read_only {
-                guard_cold_inspect(path, rustix::process::geteuid().as_raw())?;
+                guard_cold_inspect(path, inspect_euid())?;
             }
         }
         #[cfg(unix)]
         let existed = side_files(path).map(|p| std::fs::symlink_metadata(p).is_ok());
+        #[cfg(all(test, unix))]
+        if let Some(f) = inspect_seam::BEFORE_OPEN.get() {
+            f(path);
+        }
         let writer = match how {
             Writer::Inspect | Writer::Create => None,
             Writer::Claim if memory => None,
@@ -758,6 +792,28 @@ impl Journal {
             #[cfg(unix)]
             Writer::Adopt(lock) => Some(adopt_writer(path, lock)?),
         };
+        // Every refusal once SQLite may have created a side file comes back through here, so a
+        // refused inspect never leaves one the writer cannot open (red-keep d2b1 SHOULD-1). The
+        // connection is closed by then.
+        let opened = Self::connect(path, inspect, read_only);
+        #[cfg(unix)]
+        if read_only && opened.is_err() {
+            remove_inspect_leftovers(path, existed);
+        }
+        let conn = opened?;
+        Ok(Journal {
+            conn,
+            fresh: HashSet::new(),
+            _writer: writer,
+            inspect,
+            bus: String::new(),
+        })
+    }
+
+    /// `open_as` from SQLite's open to the last check: the connection, its pragmas (and for a
+    /// writer the schema and migrations), the schema_version gate, and for an inspect the
+    /// post-open owner and mode re-check. On an error the connection is dropped on return.
+    fn connect(path: &Path, inspect: bool, read_only: bool) -> Result<Connection, Error> {
         let conn = if read_only {
             let c =
                 Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -808,21 +864,14 @@ impl Journal {
             Some(_) => {}
         }
         // Load-bearing for the check-then-open race in guard_cold_inspect (see
-        // guard_inspect_leftovers): refuse, and remove what this inspect created, rather than
-        // leave the writer locked out.
+        // remove_inspect_leftovers): refuse, and `open_as` removes what this inspect created,
+        // rather than leave the writer locked out.
         #[cfg(unix)]
-        if read_only && let Err(e) = guard_mode_as(path, true).and_then(|()| guard_same_owner(path)) {
-            drop(conn);
-            remove_inspect_leftovers(path, existed);
-            return Err(e);
+        if read_only {
+            guard_mode_as(path, true)?;
+            guard_same_owner(path)?;
         }
-        Ok(Journal {
-            conn,
-            fresh: HashSet::new(),
-            _writer: writer,
-            inspect,
-            bus: String::new(),
-        })
+        Ok(conn)
     }
 
     /// In-memory journal for tests of the state machine.
@@ -2401,8 +2450,6 @@ mod bus_tests {
         assert_eq!(f.bus(), "v2");
     }
 
-    /// red-keep d2b0 NIT 2: `init`'s creating open takes no lock, so its handle must not sign.
-    /// `create` drops it at once; this pins that the handle could not write if it were kept.
     /// a139 T3-d2b1 (red-keep SHOULD): a cold inspect as another uid would create the index the
     /// writer then cannot open, so it is refused and creates nothing; beside a live writer (an
     /// index already there) another uid may read.
@@ -2463,6 +2510,115 @@ mod bus_tests {
         assert!(shm.exists(), "a created file with the owner and 0600 is kept");
     }
 
+    /// The inspect seams back to off when a row ends, pass or fail.
+    #[cfg(unix)]
+    struct Seams;
+    #[cfg(unix)]
+    impl Drop for Seams {
+        fn drop(&mut self) {
+            inspect_seam::EUID.set(None);
+            inspect_seam::OWNER.set(None);
+            inspect_seam::BEFORE_OPEN.set(None);
+        }
+    }
+
+    /// What a racing writer could leave after the check: a loose `-wal` (0644) and a good `-shm`
+    /// (owner, 0600). The `-wal` is not empty because SQLite resets an empty side file it opens
+    /// to the journal's mode, so an empty loose file never reaches the re-check; one byte is no
+    /// WAL header, so SQLite reads past it.
+    #[cfg(unix)]
+    fn leave_loose_wal_and_good_shm(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let [wal, shm] = side_files(path);
+        for (f, mode, bytes) in [(wal, 0o644, &b"x"[..]), (shm, 0o600, &b""[..])] {
+            std::fs::write(&f, bytes).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    /// red-keep d2b1 mutant E1: `open_inspect` itself refuses a cold inspect as another uid, and
+    /// SQLite never ran, so nothing was created.
+    #[cfg(unix)]
+    #[test]
+    fn open_inspect_refuses_a_cold_journal_as_another_uid() {
+        use std::os::unix::fs::MetadataExt;
+        let _s = Seams;
+        let p = path("e1-cold-uid");
+        drop(Journal::open(&p).unwrap());
+        inspect_seam::EUID.set(Some(std::fs::metadata(&p).unwrap().uid() + 1));
+        assert!(matches!(Journal::open_inspect(&p), Err(Error::Db(_))));
+        assert!(
+            side_files(&p).iter().all(|f| !f.exists()),
+            "a refused cold inspect created a side file"
+        );
+        inspect_seam::EUID.set(None);
+        assert!(Journal::open_inspect(&p).is_ok(), "the owner's cold inspect reads");
+    }
+
+    /// red-keep d2b1 mutant E2: a loose side file that appears between the check and SQLite's
+    /// open is refused after the open, and only that file is removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_loose_side_file_left_after_the_check_is_refused_and_removed() {
+        let _s = Seams;
+        let p = path("e2-race");
+        drop(Journal::open(&p).unwrap());
+        inspect_seam::BEFORE_OPEN.set(Some(leave_loose_wal_and_good_shm));
+        assert!(matches!(Journal::open_inspect(&p), Err(Error::Permissions(_))));
+        let [wal, shm] = side_files(&p);
+        assert!(!wal.exists(), "the loose -wal was left behind");
+        assert!(shm.exists(), "a good file it created is kept");
+    }
+
+    /// red-keep d2b1 mutant E6: a side file another uid owns is refused after the open, and a
+    /// file that was there before is never removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_side_file_of_another_owner_is_refused_after_the_open() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let _s = Seams;
+        let p = path("e6-owner");
+        drop(Journal::open(&p).unwrap());
+        for f in &side_files(&p) {
+            std::fs::write(f, b"").unwrap();
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        inspect_seam::OWNER.set(Some(std::fs::metadata(&p).unwrap().uid() + 1));
+        match Journal::open_inspect(&p) {
+            Err(Error::Db(m)) => assert!(m.contains("not the journal's"), "{m}"),
+            other => panic!("expected the owner refusal, got {:?}", other.map(|_| ())),
+        }
+        assert!(
+            side_files(&p).iter().all(|f| f.exists()),
+            "a file that was there before was removed"
+        );
+    }
+
+    /// red-keep d2b1 SHOULD-1: a refusal before the re-check (here a journal no writer
+    /// initialised) still removes the loose side file the inspect left.
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_without_schema_version_leaves_no_loose_side_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let _s = Seams;
+        let p = path("should1-nover");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE meta (key TEXT PRIMARY KEY, value);")
+            .unwrap();
+        drop(c);
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        inspect_seam::BEFORE_OPEN.set(Some(leave_loose_wal_and_good_shm));
+        match Journal::open_inspect(&p) {
+            Err(Error::Db(m)) => assert!(m.contains("schema_version"), "{m}"),
+            other => panic!("expected the schema_version refusal, got {:?}", other.map(|_| ())),
+        }
+        let [wal, shm] = side_files(&p);
+        assert!(!wal.exists(), "the loose -wal was left behind");
+        assert!(shm.exists(), "a good file it created is kept");
+    }
+
+    /// red-keep d2b0 NIT 2: `init`'s creating open takes no lock, so its handle must not sign.
+    /// `create` drops it at once; this pins that the handle could not write if it were kept.
     #[test]
     fn a_creating_open_cannot_reserve() {
         let p = path("create-reserve");

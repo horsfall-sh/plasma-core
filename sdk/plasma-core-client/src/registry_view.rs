@@ -255,8 +255,10 @@ pub fn self_watch_entries(me: &str, entries: &[Vec<u8>]) -> Result<SelfWatch, Vi
 /// `me`'s signing key verifies against the current signing key of `state`, a chain verified
 /// to the pinned root. A key rotated after `me` was provisioned fails closed.
 ///
-/// The nonce is never sent: this proves `me` holds the key the chain names now, not that the
-/// bus accepts a request (skew, audience and the allowlist are left to the first real op).
+/// Comparing `me`'s public key with the chain's current one would decide the same case; the
+/// signature is kept on purpose, as proof that `me` holds the private half, not only a
+/// matching public key (red-keep d2b1 NIT 3). The nonce is never sent: this proves `me` holds
+/// the key the chain names now, not that the bus accepts a request (skew, audience and the allowlist are left to the first real op).
 pub fn signs_as_current(state: &SubjectState, me: &Identity) -> Result<(), String> {
     use ed25519_dalek::{Signer as _, VerifyingKey};
     const DOMAIN: &[u8] = b"plasma-core a139 selfcheck whoami v1\0";

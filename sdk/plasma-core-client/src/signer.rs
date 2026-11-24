@@ -1283,10 +1283,11 @@ impl<L: BusLink> Signer<L> {
     /// 2. a fresh random nonce signed by this signer's key verifies against the current signing
     ///    key of that chain ([`registry_view::signs_as_current`]).
     ///
-    /// It writes nothing: the chain is held in memory only
+    /// It writes nothing to disk: the chain is held in memory only
     /// ([`ClientView::refresh_unpersisted`]), a verdict that would halt is returned instead,
     /// and the one bus op is the `registry_get` read. So it works over the read-only inspector,
-    /// beside the live writer. What it does not prove (the bus accepting this signer's
+    /// beside the live writer. It does replace this signer's in-memory view of its own subject,
+    /// so only the `selfcheck` child calls it, never a live signer (red-keep d2b1 NIT 4). What it does not prove (the bus accepting this signer's
     /// requests: skew, audience, the allowlist) is the first real op's, after the swap.
     pub fn preflight_whoami(&mut self) -> Result<(), Error> {
         self.refuse_if_halted()?;

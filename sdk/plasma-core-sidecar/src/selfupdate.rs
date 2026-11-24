@@ -841,7 +841,8 @@ pub fn handover_env(
 
 /// [`ENV_MCP_RESUME`]: the MCP session the old process negotiated, as one JSON object,
 /// `{"protocolVersion": "<rev>", "capabilities": {...}}`, or [`NO_SESSION`] when there is none
-/// (no `--mcp-stdio`, or no `initialize` yet; red-keep SHOULD-1). Step 6 always sets it. Step 7
+/// (no `--mcp-stdio`, or no `initialize` yet; red-keep SHOULD-1). Step 6 is to set it every time
+/// (its caller is d2b2's; only the tests call [`McpResume::encode_opt`] so far). Step 7
 /// reads the protocol version from here and never waits on stdin for a second `initialize`: the
 /// client sent its only one to the old process (spec §S14 step 7). The capabilities are carried
 /// for the record; the dispatcher keeps no per-session state ([`crate::mcp::Service`]), so
