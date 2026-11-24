@@ -523,6 +523,59 @@ fn one_writer_per_journal_and_inspectors_beside_it() {
     std::fs::remove_file(&lp).unwrap();
 }
 
+/// A-139 S14 steps 6 and 7: the writer lock goes across an `exec` as an open file, and the new
+/// image adopts that file instead of claiming a fresh one, so the lock is never dropped.
+#[cfg(unix)]
+#[test]
+fn a_handed_over_writer_lock_is_adopted_and_nothing_else_is() {
+    use std::fs::File;
+    let p = path("adopt-lock");
+    let lp = p.with_file_name("adopt-lock.sqlite-lock");
+    let _ = std::fs::remove_file(&lp);
+    let old = Journal::open(&p).unwrap();
+    // step 6 hands over this open file; after the exec the old image is gone, its fd with it
+    let handed = File::from(
+        old.writer_lock()
+            .expect("a writer has a lock")
+            .try_clone_to_owned()
+            .unwrap(),
+    );
+    drop(old);
+    let mut new = Journal::open_adopted(&p, handed).expect("the handed-over lock was refused");
+    match Journal::open(&p) {
+        Err(Error::Locked(n)) => assert_eq!(n, p.display().to_string()),
+        Err(e) => panic!("a fresh writer beside the adopted one: wrong refusal {e}"),
+        Ok(_) => panic!("the lock dropped across the handover"),
+    }
+    new.reserve(&[9; 16], 1, 0).unwrap();
+    assert!(Journal::open_inspect(&p).unwrap().writer_lock().is_none());
+
+    // a fresh open of the lock file while the adopted writer lives is another open file
+    let other = File::options().read(true).write(true).open(&lp).unwrap();
+    assert!(matches!(Journal::open_adopted(&p, other), Err(Error::Locked(_))));
+    drop(new);
+
+    // any file other than the journal's `-lock` is refused before SQLite opens anything, and
+    // the refusal takes no lock: the next writer opens
+    let stranger = p.with_file_name("adopt-lock.stranger");
+    let f = File::create(&stranger).unwrap();
+    match Journal::open_adopted(&p, f) {
+        Err(Error::Db(m)) => assert!(m.contains("another file"), "{m}"),
+        Err(e) => panic!("wrong refusal for a stranger file: {e}"),
+        Ok(_) => panic!("a lock on another file was adopted"),
+    }
+    drop(Journal::open(&p).expect("a refused adopt left the lock taken"));
+
+    // a symlink at the lock path is refused as for a fresh claim, even when it points at the
+    // very file handed over
+    std::fs::rename(&lp, &stranger).unwrap();
+    std::os::unix::fs::symlink(&stranger, &lp).unwrap();
+    let f = File::options().read(true).write(true).open(&stranger).unwrap();
+    assert!(matches!(Journal::open_adopted(&p, f), Err(Error::NotAFile(n)) if n == lp.display().to_string()));
+    std::fs::remove_file(&lp).unwrap();
+    std::fs::remove_file(&stranger).unwrap();
+}
+
 /// Q4-22: SQLite creates `-wal` and `-shm` after `guard_mode` has looked at them, so a directory
 /// others can write is one where a link can be planted in between. It is refused before
 /// anything is created in it, for writers and inspectors alike, and never tightened.

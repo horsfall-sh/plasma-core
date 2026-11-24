@@ -427,6 +427,55 @@ fn claim_writer(path: &Path) -> Result<std::fs::File, Error> {
     }
 }
 
+/// Take over a writer lock handed across an `exec` (A-139 S14 steps 6 and 7). `lock` must be
+/// an open file of this journal's `-lock` file: the path is checked as [`claim_writer`] checks
+/// it, and its device and inode must be the ones `lock` has open, so a lock on any other file
+/// is refused before SQLite opens anything. The lock is then taken on `lock` itself. `flock`
+/// belongs to the open file, so when the handover kept it held this is a no-op, and when
+/// another open file holds it this is [`Error::Locked`], as for a second writer. A refused
+/// `lock` is closed, which drops the lock if it held one: step 8's rollback starts the restored
+/// image without the handover, so it claims afresh.
+#[cfg(unix)]
+fn adopt_writer(path: &Path, lock: std::fs::File) -> Result<std::fs::File, Error> {
+    use std::os::unix::fs::MetadataExt;
+    let lp = lock_path(path);
+    let shown = || lp.display().to_string();
+    let named = match std::fs::symlink_metadata(&lp) {
+        Ok(m) if m.file_type().is_file() => m,
+        Ok(_) => return Err(Error::NotAFile(shown())),
+        Err(e) => return Err(Error::Db(format!("{}: {e}", shown()))),
+    };
+    let held = lock
+        .metadata()
+        .map_err(|e| Error::Db(format!("{}: handed-over lock: {e}", shown())))?;
+    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+        return Err(Error::Db(format!(
+            "{}: the handed-over lock is another file (inode {}:{}, not {}:{})",
+            shown(),
+            held.dev(),
+            held.ino(),
+            named.dev(),
+            named.ino()
+        )));
+    }
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked(path.display().to_string())),
+        Err(std::fs::TryLockError::Error(e)) => Err(Error::Db(format!("{}: lock: {e}", shown()))),
+    }
+}
+
+/// Where [`Journal::open_as`] gets its writer lock.
+enum Writer {
+    /// None: an inspector.
+    Inspect,
+    /// [`claim_writer`]: a fresh open of the `-lock` file.
+    Claim,
+    /// [`adopt_writer`]: the open file a previous process image handed over.
+    #[cfg(unix)]
+    Adopt(std::fs::File),
+}
+
 fn h32(v: Vec<u8>) -> Result<[u8; 32], Error> {
     v.try_into().map_err(|_| Error::Db("hash width".into()))
 }
@@ -507,26 +556,49 @@ impl Journal {
     /// writer while this one lives is refused with [`Error::Locked`] before SQLite opens the
     /// file. See the module doc.
     pub fn open(path: &Path) -> Result<Journal, Error> {
-        Self::open_as(path, false)
+        Self::open_as(path, Writer::Claim)
+    }
+
+    /// [`Journal::open`] on a writer lock this process inherited across an `exec` instead of a
+    /// fresh one (A-139 S14 step 7), so the lock is never dropped between the two images. A
+    /// fresh claim would be refused here: `flock` belongs to the open file, and the handed-over
+    /// one already holds it. `lock` is refused unless it is this journal's `-lock` file; see
+    /// [`Journal::writer_lock`] for the handing side.
+    #[cfg(unix)]
+    pub fn open_adopted(path: &Path, lock: std::fs::File) -> Result<Journal, Error> {
+        Self::open_as(path, Writer::Adopt(lock))
+    }
+
+    /// The writer lock's open file, for step 6 of a self-update to hand over (A-139 S14). `None`
+    /// for an inspector and for an in-memory journal.
+    #[cfg(unix)]
+    pub fn writer_lock(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        use std::os::fd::AsFd;
+        self._writer.as_ref().map(|f| f.as_fd())
     }
 
     /// Open the journal to look at it beside a live writer: no lock, and every write (including
     /// [`Journal::reserve`]) refuses with [`Error::Inspecting`], so nothing opened this way can sign. For `decode`, `verify` and `init`, which
     /// read (or only create the schema) and must not be stopped by a running sidecar.
     pub fn open_inspect(path: &Path) -> Result<Journal, Error> {
-        Self::open_as(path, true)
+        Self::open_as(path, Writer::Inspect)
     }
 
-    fn open_as(path: &Path, inspect: bool) -> Result<Journal, Error> {
+    fn open_as(path: &Path, how: Writer) -> Result<Journal, Error> {
+        let inspect = matches!(how, Writer::Inspect);
         let memory = path == Path::new(":memory:");
         #[cfg(unix)]
         if !memory {
             guard_mode(path)?;
         }
-        let writer = if memory || inspect {
-            None
-        } else {
-            Some(claim_writer(path)?)
+        let writer = match how {
+            Writer::Inspect => None,
+            Writer::Claim if memory => None,
+            Writer::Claim => Some(claim_writer(path)?),
+            #[cfg(unix)]
+            Writer::Adopt(_) if memory => return Err(Error::Db("an in-memory journal has no lock to adopt".into())),
+            #[cfg(unix)]
+            Writer::Adopt(lock) => Some(adopt_writer(path, lock)?),
         };
         let conn = Connection::open(path).map_err(db)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
