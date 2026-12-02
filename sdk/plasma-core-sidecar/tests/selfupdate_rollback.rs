@@ -456,3 +456,37 @@ fn rollback_refuses_before_touching_the_name() {
     assert!(matches!(e, UpdateError::BadRollback(_)), "{e}");
     assert_eq!(fs::read(&exe).unwrap(), b"new", "the name is untouched");
 }
+
+/// red-keep: step 7 refuses a hostile or garbled PLASMA_CORE_UPGRADE_FROM itself, before any exec.
+#[test]
+fn step7_refuses_a_bad_upgrade_from() {
+    let d = Dir::new("early");
+    let exe = d.path("x-sidecar");
+    sh_at(&exe);
+    let good = d.path("x-sidecar.1.2.3.bak");
+    sh_at(&good);
+    let other = Dir::new("early-foreign");
+    let foreign = other.path("x-sidecar.1.2.3.bak");
+    sh_at(&foreign);
+    let at = |v: &str| env(&[(ENV_UPGRADE_FROM, v.to_string())]);
+    assert_eq!(selfupdate::check_upgrade_from(&at(good.to_str().unwrap()), &exe).unwrap(), "1.2.3");
+    let bad = [
+        ("relative", "x-sidecar.1.2.3.bak".to_string()),
+        ("dotdot version", d.path("x-sidecar...bak").to_str().unwrap().to_string()),
+        ("separator in version", d.path("x-sidecar.1/2.bak").to_str().unwrap().to_string()),
+        ("foreign dir", foreign.to_str().unwrap().to_string()),
+        ("wrong name", d.path("y-sidecar.1.2.3.bak").to_str().unwrap().to_string()),
+        ("no .bak suffix", d.path("x-sidecar.1.2.3").to_str().unwrap().to_string()),
+        ("missing file", d.path("x-sidecar.9.9.9.bak").to_str().unwrap().to_string()),
+    ];
+    for (what, v) in bad {
+        match selfupdate::check_upgrade_from(&at(&v), &exe) {
+            Err(UpdateError::BadRollback(_) | UpdateError::BadVersion(_) | UpdateError::Io { .. }) => {}
+            r => panic!("{what}: {r:?}"),
+        }
+    }
+    assert!(matches!(
+        selfupdate::check_upgrade_from(&env(&[]), &exe),
+        Err(UpdateError::Inherited(_))
+    ));
+}

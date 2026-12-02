@@ -28,6 +28,8 @@ pub mod selfupdate;
 pub mod settings;
 pub mod socket;
 pub mod tools;
+pub mod readback;
+pub mod update;
 
 pub use config::Config;
 pub use mcp::{PROTOCOL_VERSION, Service};
