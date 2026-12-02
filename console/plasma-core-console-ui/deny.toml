@@ -1,0 +1,110 @@
+# cargo-deny policy for the console UI's SEPARATE workspace (D55).
+#
+# Why a second file at all: `cargo deny` reads the policy next to the manifest it is pointed at,
+# and this crate declares its own `[workspace]`, so its lockfile is never seen by the root
+# `cargo deny check`. Run it as
+#
+#   cargo deny --manifest-path console/plasma-core-console-ui/Cargo.toml \
+#              --config console/plasma-core-console-ui/deny.toml check
+#
+# `--config` is NOT optional: cargo-deny's config discovery is relative to the manifest, and
+# without it an absent file falls back to cargo-deny's DEFAULTS rather than failing — a gate that
+# reports ok while enforcing nothing. Measured 2026-11-11.
+#
+# This file mirrors the root `deny.toml` clause for clause. Every divergence is below, and each
+# one carries the crate, the path that pulls it, and the evidence. If you relax anything here,
+# relax it here only: the root tree is the server-side product and keeps the stricter list.
+
+[graph]
+all-features = true
+# DIVERGENCE 1 (targets). The root builds x86_64 + wasm32-wasip2. This crate ships
+# wasm32-unknown-unknown (Leptos CSR through trunk — `Trunk.toml`, `console/build-ui.sh`) and its
+# layout tests run native. Evaluating it at the root's triples would resolve a graph for a target
+# this crate never builds for, which is how a cfg-gated dependency escapes the licence check.
+targets = [
+  { triple = "x86_64-unknown-linux-gnu" },
+  { triple = "wasm32-unknown-unknown" },
+]
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/RustSec/advisory-db"]
+yanked = "deny"
+# DIVERGENCE 2 (two advisory exceptions). The root file keeps `ignore = []` and carries its one
+# exception on ci.sh's `cargo audit` line instead, because it observed cargo-deny reporting
+# `unmaintained` for direct dependencies only. That is NOT what this tree does: the root policy run
+# against this lockfile fails with `advisories FAILED` on RUSTSEC-2024-0436, whose nearest parents
+# here (leptos, tachys, reactive_graph, reactive_stores, either_of) are no more direct than the
+# root's own unmaintained crate. Both observations cannot be explained by the same rule, so the
+# root comment is a lead, not a fact — OPEN QUESTION for whoever next upgrades cargo-deny: run
+# `cargo deny check advisories` on BOTH manifests and settle it. If `unmaintained = "workspace"`
+# is supported by the installed version, that one line expresses the intent better than these two
+# ignores and should replace them.
+ignore = [
+  # paste 1.0.15 — unmaintained, not vulnerable. Reached only through the Leptos tree:
+  # leptos 0.8.23, tachys 0.2.19, reactive_graph 0.2.16, reactive_stores 0.4.4, either_of 0.1.9
+  # (all verified in this crate's Cargo.lock, 2026-11-11). `paste-1.0.15/Cargo.toml` declares
+  # `[lib] proc-macro = true`, so it runs in the compiler and contributes no code to the shipped
+  # wasm: nothing a reader downloads carries it. There is no newer release to move to and no
+  # advisory with a patched version; removing it means dropping leptos.
+  "RUSTSEC-2024-0436",
+  # proc-macro-error2 2.0.1 — the SAME exception the root carries, and it transfers verbatim
+  # because the same path exists in this lockfile: hax-lib 0.3.7 -> hax-lib-macros 0.3.7 ->
+  # proc-macro-error2. (hax-lib-macros appears twice here, 0.3.7 and 0.4.2; only 0.3.7 pulls it.)
+  # Build-time proc-macro, never in a message path. Re-check when libcrux moves — in both files.
+  "RUSTSEC-2026-0173",
+]
+
+[licenses]
+version = 2
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "Unlicense",
+  # DIVERGENCE 3 (two licences, UI-only). Both arrive under `leptos = { version = "0.8.23",
+  # features = ["csr"] }` through dependencies that are NOT optional, so neither can be dropped
+  # by turning a feature off — the only way out is dropping leptos.
+  #
+  # CC0-1.0 — base16 0.2.1, via wasm_split_macros 0.2.2 <- wasm_split_helpers 0.2.3 <- leptos.
+  # `leptos-0.8.23/Cargo.toml:341-343` declares `[dependencies.wasm_split_helpers]` version
+  # "0.2.1" with no `optional = true`. CC0-1.0 is a public-domain dedication: more permissive
+  # than MIT, no reciprocity, nothing to comply with.
+  "CC0-1.0",
+  # BSL-1.0 — xxhash-rust 0.8.19, via server_fn 0.8.13 and server_fn_macro 0.8.12 <- leptos.
+  # `leptos-0.8.23/Cargo.toml:289-294` declares `[dependencies.server_fn]` version "0.8.13",
+  # features ["form-redirects", "browser"], no `optional = true`. The Boost licence is permissive
+  # and does not even require notice in binary form.
+  #
+  # Recorded so it is not re-litigated: that a CSR-only console drags in a server-RPC crate at all
+  # is an upstream complaint about leptos, not something this lockfile can fix.
+  "BSL-1.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true   # this crate references plasma-core-console-verify by path; nothing is published
+highlight = "all"
+# Identical to the root list, deliberately: the UI is the one component an outsider's browser runs,
+# so it is the last place to allow non-reviewed crypto.
+deny = [
+  { crate = "openssl", reason = "RustCrypto, dalek and libcrux only (ADR 0002)" },
+  { crate = "openssl-sys", reason = "RustCrypto, dalek and libcrux only (ADR 0002)" },
+  { crate = "ring", reason = "RustCrypto, dalek and libcrux only (ADR 0002)" },
+  { crate = "rust-crypto", reason = "unmaintained" },
+  { crate = "sodiumoxide", reason = "unmaintained" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
