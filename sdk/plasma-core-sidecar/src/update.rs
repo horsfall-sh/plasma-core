@@ -66,6 +66,9 @@ pub struct Host<'a> {
     pub listen: BorrowedFd<'a>,
     pub lock: BorrowedFd<'a>,
     pub mcp: Option<McpResume>,
+    /// The home this process serves. The selfcheck child gets it as `--home`, so it checks the
+    /// same config, journal and bus identity and never the ambient default.
+    pub home: PathBuf,
     /// The original argv and environment, as [`ExecPlan::current`] gives them.
     pub plan: ExecPlan<'static>,
 }
@@ -152,7 +155,13 @@ pub fn prepare(req: &Request, host: &Host<'_>) -> Result<(HeldBinary, std::path:
     let flag = OsString::from(format!("--{MCP_RESUME_FLAG}"));
     let out = held.preflight(
         &argv0,
-        &[OsStr::new("selfcheck"), flag.as_os_str(), OsStr::new(&resume)],
+        &[
+            OsStr::new("selfcheck"),
+            OsStr::new("--home"),
+            host.home.as_os_str(),
+            flag.as_os_str(),
+            OsStr::new(&resume),
+        ],
         SELFCHECK_CAP,
     )?;
     let got = parse_selfcheck_version(&out)
