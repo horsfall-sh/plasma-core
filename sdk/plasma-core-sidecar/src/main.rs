@@ -252,6 +252,12 @@ fn successor() -> Option<Successor> {
         return None;
     }
     let started = Instant::now();
+    let early = std::env::current_exe()
+        .map_err(|e| selfupdate::UpdateError::Inherited(format!("current_exe: {e}")))
+        .and_then(|exe| selfupdate::check_upgrade_from(&env, &exe));
+    if let Err(why) = early {
+        step8(&why.to_string());
+    }
     match Inherited::check(&env).and_then(|inherited| inherited.adopt().map(|adopted| (inherited, adopted))) {
         Ok((inherited, adopted)) => Some(Successor {
             inherited,

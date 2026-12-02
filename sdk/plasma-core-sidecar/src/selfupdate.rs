@@ -1177,6 +1177,16 @@ pub fn rollback_target(bak: &Path, exe: &Path) -> Result<String, UpdateError> {
     Ok(version.to_string())
 }
 
+/// Step 7, early: [`ENV_UPGRADE_FROM`] must already be a rollback target for `exe` (same
+/// directory, `<exe>.<version>.bak`, a safe version, an existing file), so a hostile or garbled
+/// value is refused here, before any fd is adopted, and not only when step 8 needs it. Same
+/// check, same error ([`UpdateError::BadRollback`]) as [`rollback_target`].
+pub fn check_upgrade_from(env: &[(OsString, OsString)], exe: &Path) -> Result<String, UpdateError> {
+    let bak = lookup(env, ENV_UPGRADE_FROM)
+        .ok_or_else(|| UpdateError::Inherited(format!("{ENV_UPGRADE_FROM} is not set")))?;
+    rollback_target(Path::new(bak), exe)
+}
+
 /// Puts the held `.bak` back at the name `exe`, so a later restart runs what the rollback
 /// runs. The `.bak` stays: a link of it is made at a temporary name, checked to be the held
 /// inode, and renamed over `exe`; the directory is synced. A re-run is a no-op.
