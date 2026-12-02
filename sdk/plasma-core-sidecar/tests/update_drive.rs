@@ -145,7 +145,9 @@ fn an_upgrade_runs_steps_one_to_six_and_hands_over() {
     assert!(matches!(r, Refused::Update(UpdateError::Exec(_))), "{r}");
     let seen = seen.expect("exec reached");
     let up = seen.env.iter().find(|(k, _)| k == ENV_UPGRADE_FROM).unwrap();
-    assert_eq!(up.1, "0.0.1");
+    let bak = d.0.join("x-sidecar.0.0.1.bak");
+    assert_eq!(std::path::Path::new(&up.1), bak, "step 7 reads this as the absolute .bak path");
+    assert!(std::path::Path::new(&up.1).is_absolute());
     // The name is the new bytes, the old ones are the .bak, and the gate is open again.
     assert_eq!(fs::read(&exe).unwrap(), fs::read(env!("CARGO_BIN_EXE_plasma-core-sidecar")).unwrap());
     assert_eq!(fs::read(d.0.join("x-sidecar.0.0.1.bak")).unwrap(), old_bytes);
@@ -312,6 +314,11 @@ mod readback {
         assert_eq!(sha, hex::encode(Sha256::digest(&bytes)));
         assert!(v["previous_version"].is_null() && v["bak"].is_null());
         assert!(v["started_unix"].as_u64().unwrap() > 1_700_000_000);
+        use plasma_core_sidecar::readback::parse_previous;
+        assert_eq!(parse_previous("/opt/w/x-sidecar.1.2.3.bak").unwrap().0, "1.2.3");
+        for bad in ["x-sidecar.1.bak", "/opt/w/x-sidecar.bak", "/opt/w/x-sidecar..bak", "/opt/w/x-sidecar.1/../2.bak", "/opt/w/.1.bak", "/opt/w/x-sidecar.1.2", ""] {
+            assert!(parse_previous(bad).is_none(), "{bad}");
+        }
         let m = plasma_core_sidecar::readback::message("UPDATED");
         assert!(m.starts_with("UPDATED\n{") && m.contains(&sha[..16]));
     }

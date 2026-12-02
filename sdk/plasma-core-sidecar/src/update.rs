@@ -138,7 +138,7 @@ pub fn parse_selfcheck_version(out: &str) -> Option<&str> {
 
 /// Steps 1 to 4: nothing in the running process changes, but the `.bak` and the name do.
 /// Split from [`drive`] so each half is testable on its own.
-pub fn prepare(req: &Request, host: &Host<'_>) -> Result<HeldBinary, Refused> {
+pub fn prepare(req: &Request, host: &Host<'_>) -> Result<(HeldBinary, std::path::PathBuf), Refused> {
     // 1. Hold and hash.
     let held = HeldBinary::open_verified(&req.new, &req.sha256)?;
     // 2. Selfcheck from the held bytes. The argv0 must end in `-sidecar`; the running one does.
@@ -170,10 +170,10 @@ pub fn prepare(req: &Request, host: &Host<'_>) -> Result<HeldBinary, Refused> {
             new: req.version.clone(),
         });
     }
-    keep_bak(&host.exe, &host.running_version, host.running)?;
+    let bak = keep_bak(&host.exe, &host.running_version, host.running)?.bak;
     // 4. Install.
     install(&held, &req.new, &host.exe)?;
-    Ok(held)
+    Ok((held, bak))
 }
 
 /// Steps 1 to 6. Returns only when the update did not go ahead (a successful exec does not
@@ -187,7 +187,7 @@ pub fn drive(
     journal_idle: impl FnOnce() -> bool,
     exec: impl FnOnce(&HeldBinary, &ExecPlan<'_>) -> UpdateError,
 ) -> Refused {
-    let held = match prepare(req, host) {
+    let (held, bak) = match prepare(req, host) {
         Ok(h) => h,
         Err(r) => return r,
     };
@@ -213,7 +213,8 @@ pub fn drive(
             OsString::from(ENV_MCP_RESUME),
             OsString::from(McpResume::encode_opt(host.mcp.as_ref())),
         ));
-        env.push((OsString::from(ENV_UPGRADE_FROM), OsString::from(&host.running_version)));
+        // Step 7 reads this as the absolute `.bak` path to roll back to (Inherited::check), not a version.
+        env.push((OsString::from(ENV_UPGRADE_FROM), bak.clone().into_os_string()));
         let mut inherit = vec![host.listen, host.lock];
         if let Some(c) = &carry {
             inherit.push(c.as_fd());

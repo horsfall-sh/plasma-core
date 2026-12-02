@@ -1,7 +1,7 @@
 //! a139 S15: the proof of an update is one readback. [`Readback`] is what `bus_whoami` returns,
 //! what `version` prints and what a pod sends to the lead and sauron after a swap.
 //!
-//! `previous_version` comes from the handover env, which step 7 scrubs: call [`init`] first
+//! `previous_version` and `bak` come from the handover env (the `.bak` path), which step 7 scrubs: call [`init`] first
 //! thing in `main`, before anything reads or clears the environment.
 
 use std::path::PathBuf;
@@ -17,7 +17,27 @@ pub const SOURCE_SHA: &str = env!("PLASMA_CORE_SOURCE_SHA");
 
 struct Boot {
     started_unix: u64,
-    previous_version: Option<String>,
+    /// `(version, path)` of the `.bak` this process replaced.
+    previous: Option<(String, PathBuf)>,
+}
+
+/// Reads `PLASMA_CORE_UPGRADE_FROM`, which step 6 sets to the absolute `.bak` path, as
+/// `<dir>/<name>.<version>.bak`. Anything else (relative, wrong shape, a version that could not
+/// name a `.bak`) is not reported: the env is input.
+pub fn parse_previous(value: &str) -> Option<(String, PathBuf)> {
+    let p = PathBuf::from(value);
+    if !p.is_absolute() {
+        return None;
+    }
+    let file = p.file_name()?.to_str()?;
+    let stem = file.strip_suffix(".bak")?;
+    // The version is the part after the binary's name; the name has no dot-separated version
+    // in it, so split at the first dot that leaves a valid version.
+    let (name, ver) = stem.split_once('.')?;
+    if name.is_empty() || check_version(ver).is_err() {
+        return None;
+    }
+    Some((ver.to_string(), p))
 }
 
 static BOOT: OnceLock<Boot> = OnceLock::new();
@@ -27,8 +47,7 @@ static EXE_SHA: OnceLock<Result<String, String>> = OnceLock::new();
 pub fn init() {
     BOOT.get_or_init(|| Boot {
         started_unix: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        // The env is input: a value that could not name a `.bak` is not reported (a3).
-        previous_version: std::env::var(ENV_UPGRADE_FROM).ok().filter(|v| check_version(v).is_ok()),
+        previous: std::env::var(ENV_UPGRADE_FROM).ok().and_then(|v| parse_previous(&v)),
     });
 }
 
@@ -42,20 +61,6 @@ fn exe_sha256() -> Result<String, String> {
                 .map_err(|e| format!("hash /proc/self/exe: {e}"))
         })
         .clone()
-}
-
-/// The installed binary's path, minus a " (deleted)" suffix, if it can be read.
-fn exe_path() -> Option<PathBuf> {
-    std::fs::read_link("/proc/self/exe").ok()
-}
-
-/// The `.bak` of the version this process replaced, if there was one and it still exists.
-fn bak_path(prev: &str) -> Option<PathBuf> {
-    let exe = exe_path()?;
-    let mut name = exe.file_name()?.to_os_string();
-    name.push(format!(".{prev}.bak"));
-    let p = exe.with_file_name(name);
-    p.exists().then_some(p)
 }
 
 /// The readback as JSON. The bus list (S7) is added by the caller that owns the roster.
@@ -72,8 +77,8 @@ pub fn json() -> Value {
         "exe_sha256": sha,
         "pid": std::process::id(),
         "started_unix": b.started_unix,
-        "previous_version": b.previous_version,
-        "bak": b.previous_version.as_deref().and_then(bak_path).map(|p| p.display().to_string()),
+        "previous_version": b.previous.as_ref().map(|(v, _)| v),
+        "bak": b.previous.as_ref().filter(|(_, p)| p.exists()).map(|(_, p)| p.display().to_string()),
     });
     if let Some(e) = sha_err {
         v["exe_sha256_error"] = json!(e);
