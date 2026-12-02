@@ -297,3 +297,22 @@ mod request_and_client {
         assert_eq!(h.join().unwrap(), 2);
     }
 }
+
+mod readback {
+    #[test]
+    fn the_readback_names_the_running_binary() {
+        let v = plasma_core_sidecar::readback::json();
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(v["pid"], std::process::id());
+        assert_eq!(v["source_sha"], plasma_core_sidecar::readback::SOURCE_SHA);
+        let sha = v["exe_sha256"].as_str().expect("hashed");
+        assert_eq!(sha.len(), 64);
+        let bytes = std::fs::read("/proc/self/exe").unwrap();
+        use sha2::{Digest, Sha256};
+        assert_eq!(sha, hex::encode(Sha256::digest(&bytes)));
+        assert!(v["previous_version"].is_null() && v["bak"].is_null());
+        assert!(v["started_unix"].as_u64().unwrap() > 1_700_000_000);
+        let m = plasma_core_sidecar::readback::message("UPDATED");
+        assert!(m.starts_with("UPDATED\n{") && m.contains(&sha[..16]));
+    }
+}

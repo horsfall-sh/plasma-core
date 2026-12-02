@@ -730,6 +730,7 @@ fn dispatch(cmd: &str, args: Vec<String>, succ: Option<Successor>) -> Result<(),
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = if argv.is_empty() { String::new() } else { argv.remove(0) };
+    plasma_core_sidecar::readback::init();
     // A `t3-faults` build refuses a bad PLASMA_CORE_T3_FAULT before anything runs; a no-op otherwise.
     plasma_core_sidecar::fault::check_env();
     // a139 step 7 starts here, ahead of everything else, while this is the only thread.
@@ -750,8 +751,9 @@ fn main() {
     };
     match cmd.as_str() {
         "version" => println!(
-            "plasma-core-sidecar {} (MCP {})",
+            "plasma-core-sidecar {} source {} (MCP {})",
             env!("CARGO_PKG_VERSION"),
+            plasma_core_sidecar::readback::SOURCE_SHA,
             plasma_core_sidecar::PROTOCOL_VERSION
         ),
         "help" | "--help" | "-h" => println!("{USAGE}"),

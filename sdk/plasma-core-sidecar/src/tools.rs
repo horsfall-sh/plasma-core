@@ -674,6 +674,7 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             "sig_kid": hex::encode(sg.me().kid()),
             "bus": sg.pins().bus_id,
             "version": env!("CARGO_PKG_VERSION"),
+            "readback": crate::readback::json(),
         }))),
         "bus_summary" => {
             let mut s = sg.summary().map_err(signer_err)?;
