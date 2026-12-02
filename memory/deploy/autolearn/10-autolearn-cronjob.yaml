@@ -123,6 +123,11 @@ spec:
                 - { name: MEMORY_URL, value: "http://claude-memory.claude-memory.svc.cluster.local/mcp" }
                 - { name: REPO, value: /work/ops-repo }
                 - { name: DISTILL_MAX_SESSIONS, value: "25" }
+                  # W-6 pass 2 (order c9cf281c2cb4). Must be applied BEFORE the
+                  # drift-fix.sh change lands on GitHub main, because that script is
+                  # read from the clone: env-without-script is a no-op, but
+                  # script-without-env fails the job by design.
+                - { name: GIT_IDENTITY_EMAIL, valueFrom: { configMapKeyRef: { name: git-identity, key: user.email } } }
                 - { name: DISTILL_BACKFILL_DAYS, value: "7" }
                 - { name: EVAL_TOLERANCE, value: "0.02" }
                 # 1 = push autolearn/drift-<date> with the deploy key. Enabled 2026-11-01 on
