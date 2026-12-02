@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::selfupdate::{hash_fd, ENV_UPGRADE_FROM};
+use crate::selfupdate::{check_version, hash_fd, ENV_UPGRADE_FROM};
 
 /// The commit the binary was built from, or "unknown".
 pub const SOURCE_SHA: &str = env!("PLASMA_CORE_SOURCE_SHA");
@@ -27,7 +27,8 @@ static EXE_SHA: OnceLock<Result<String, String>> = OnceLock::new();
 pub fn init() {
     BOOT.get_or_init(|| Boot {
         started_unix: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        previous_version: std::env::var(ENV_UPGRADE_FROM).ok().filter(|v| !v.is_empty()),
+        // The env is input: a value that could not name a `.bak` is not reported (a3).
+        previous_version: std::env::var(ENV_UPGRADE_FROM).ok().filter(|v| check_version(v).is_ok()),
     });
 }
 

@@ -573,7 +573,7 @@ pub fn stray_inheritable_fds(allowed: &[RawFd]) -> io::Result<Vec<RawFd>> {
 }
 
 /// A version is part of a file name, so it is held to a short, safe alphabet.
-fn check_version(v: &str) -> Result<(), UpdateError> {
+pub fn check_version(v: &str) -> Result<(), UpdateError> {
     let ok = !v.is_empty()
         && v.len() <= 64
         && !v.starts_with('.')
