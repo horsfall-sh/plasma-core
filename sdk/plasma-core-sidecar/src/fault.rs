@@ -23,6 +23,7 @@ pub const ENV_T3_FAULT: &str = "PLASMA_CORE_T3_FAULT";
 pub const HOOKS: &[(&str, bool)] = &[
     ("pause-after-hold", true),
     ("fail-step7", false),
+    ("fail-whoami", false),
     ("drain-hold", true),
     ("fail-local-after-accept", false),
     ("whoami-delay", true),

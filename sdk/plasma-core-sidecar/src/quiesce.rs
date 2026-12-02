@@ -342,6 +342,8 @@ pub fn serve_staged<D: Dispatch>(gate: &Gate, d: &mut D, c: &Staged) -> io::Resu
         bytes: c.buf.bytes.clone(),
         discarding: c.buf.discarding,
     };
+    // The stage's write cap does not apply to the full service.
+    c.stream.set_write_timeout(None)?;
     serve_from(gate, Lane::Socket, d, &c.stream, &c.stream, buf)
 }
 
