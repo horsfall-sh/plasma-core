@@ -232,3 +232,98 @@ pub fn drive(
         Err(r) => r,
     }
 }
+
+/// The socket method that asks a running sidecar to update itself.
+pub const METHOD: &str = "sidecar.update";
+
+/// Parse `sidecar.update`'s params: `{"file": PATH, "sha256": HEX64, "version": V, "rollback"?: bool}`.
+///
+/// `file` must sit in the running binary's directory (the install is a rename, so it must be the
+/// same filesystem; and the name it replaces is not the caller's to choose). The sha256 is the
+/// caller's pin: this does not make the socket a trust boundary, which is the socket's own mode
+/// (0600 in a 0700 directory), the same as every other call on it.
+pub fn request_from_params(params: &serde_json::Value, exe: &std::path::Path) -> Result<Request, String> {
+    let s = |k: &str| {
+        params
+            .get(k)
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("{k} is required and must be a string"))
+    };
+    let file = PathBuf::from(s("file")?);
+    let version = s("version")?.to_string();
+    if version.is_empty() || version.len() > 64 {
+        return Err("version must be 1 to 64 characters".into());
+    }
+    let hex = s("sha256")?;
+    let mut sha256 = [0u8; 32];
+    if hex.len() != 64 || hex::decode_to_slice(hex, &mut sha256).is_err() {
+        return Err("sha256 must be 64 hex characters".into());
+    }
+    let dir = exe.parent().ok_or("the running binary has no directory")?;
+    if file.parent() != Some(dir) {
+        return Err(format!("file must be in {}", dir.display()));
+    }
+    if file == exe {
+        return Err("file is the running binary's own name".into());
+    }
+    let rollback = match params.get("rollback") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("rollback must be a boolean")?,
+    };
+    Ok(Request {
+        new: file,
+        sha256,
+        version,
+        rollback,
+    })
+}
+
+/// What the CLI saw.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The connection closed without an answer: the process exec'd, which drops its connections.
+    HandedOver,
+    /// The sidecar answered with this refusal.
+    Refused(String),
+}
+
+/// Send one `sidecar.update` request and read the answer. A deferral ("update deferred: ...") is
+/// retried up to `attempts` times, `wait` apart, because busy is the normal answer for a
+/// sidecar in the middle of a call and the next quiet moment is soon. Any other refusal is final.
+pub fn client(
+    socket: &std::path::Path,
+    params: &serde_json::Value,
+    attempts: u32,
+    wait: Duration,
+) -> Result<Outcome, String> {
+    use std::io::{BufRead, BufReader};
+    let mut last = String::new();
+    for n in 0..attempts.max(1) {
+        if n > 0 {
+            std::thread::sleep(wait);
+        }
+        let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("connect {}: {e}", socket.display()))?;
+        let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": METHOD, "params": params});
+        (&stream)
+            .write_all(format!("{req}\n").as_bytes())
+            .map_err(|e| format!("send: {e}"))?;
+        let mut line = String::new();
+        let got = BufReader::new(&stream).read_line(&mut line);
+        match got {
+            Ok(0) | Err(_) => return Ok(Outcome::HandedOver),
+            Ok(_) => {}
+        }
+        let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("answer is not JSON: {e}"))?;
+        let msg = v
+            .pointer("/error/message")
+            .and_then(|m| m.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("unexpected answer: {}", line.trim()));
+        if msg.starts_with("update deferred") {
+            last = msg;
+            continue;
+        }
+        return Ok(Outcome::Refused(msg));
+    }
+    Ok(Outcome::Refused(last))
+}

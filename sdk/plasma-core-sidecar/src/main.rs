@@ -28,7 +28,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 use plasma_core_client::bus::HttpLink;
@@ -54,6 +54,8 @@ plasma-core-sidecar decode  <message.cbor> [--body]
 plasma-core-sidecar verify  <message.cbor>
 plasma-core-sidecar clear-halt --by NAME   (the operator's clear of a §9.6 halt; sidecar stopped)
 plasma-core-sidecar selfcheck [--mcp-resume JSON]   (a self-update's preflight; changes nothing)
+plasma-core-sidecar self-update --socket PATH --file NEW --sha256 HEX --version V [--rollback]
+                       (asks the running sidecar to switch to NEW, which must sit beside it)
 plasma-core-sidecar version | help
 
 Every subcommand takes --home (default $HOME/.plasma-core). Flags override config.toml, which
@@ -77,6 +79,9 @@ enum Job {
     /// The ticker's maintenance pass. No reply channel: a tick cannot fail its caller, and
     /// there is no RPC method that reaches it (D31).
     Tick,
+    /// The signer thread's answer to step 5.3: no journal transaction is open. A journal that
+    /// cannot say counts as busy.
+    JournalIdle { reply: Sender<bool> },
     /// The last transport that owns this process's lifetime has ended: stop serving.
     ///
     /// This has to be an explicit message rather than the channel closing, because the ticker
@@ -93,6 +98,10 @@ struct Proxy {
     rx: Receiver<Result<serde_json::Value, RpcError>>,
     /// Set when this connection's `initialize` named the doorbell as its client.
     quiet: bool,
+    /// Socket connections only: what `sidecar.update` needs.
+    update: Option<Arc<UpdateCtx>>,
+    /// The stdio connection only: where its negotiated MCP session is kept for a hand-over.
+    session: Option<Arc<Mutex<Option<McpResume>>>>,
 }
 
 impl Proxy {
@@ -103,17 +112,86 @@ impl Proxy {
             tx,
             rx,
             quiet: false,
+            update: None,
+            session: None,
         }
     }
 }
 
+/// What a socket connection thread needs to run a self-update (a139 S14). The listener and the
+/// writer lock are duplicates of the live ones: they share the open file description, so the
+/// `flock` and the bound socket are the same ones the successor adopts.
+struct UpdateCtx {
+    gate: Arc<Gate>,
+    jobs: Sender<Job>,
+    listen: UnixListener,
+    lock: std::os::fd::OwnedFd,
+    mcp: Arc<Mutex<Option<McpResume>>>,
+}
+
+/// `sidecar.update`, on the connection thread (not the signer thread: the signer must stay free
+/// to answer step 5.3). Returns only on a refusal; a successful exec replaces the process.
+fn run_update(ctx: &UpdateCtx, params: &serde_json::Value) -> RpcError {
+    use plasma_core_sidecar::update;
+    let refuse = |code, m: String| RpcError::new(code, m);
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => return refuse(INTERNAL_ERROR, format!("UPDATE REFUSED: current_exe: {e}")),
+    };
+    let req = match update::request_from_params(params, &exe) {
+        Ok(r) => r,
+        Err(m) => return refuse(plasma_core_sidecar::rpc::INVALID_PARAMS, format!("UPDATE REFUSED: {m}")),
+    };
+    // The running inode is what /proc/self/exe is, not whatever the name points at now.
+    let running = match std::fs::metadata("/proc/self/exe") {
+        Ok(m) => {
+            use std::os::unix::fs::MetadataExt;
+            selfupdate::FileId {
+                dev: m.dev(),
+                ino: m.ino(),
+            }
+        }
+        Err(e) => return refuse(INTERNAL_ERROR, format!("UPDATE REFUSED: stat /proc/self/exe: {e}")),
+    };
+    let host = update::Host {
+        exe,
+        running_version: env!("CARGO_PKG_VERSION").to_string(),
+        running,
+        listen: std::os::fd::AsFd::as_fd(&ctx.listen),
+        lock: std::os::fd::AsFd::as_fd(&ctx.lock),
+        mcp: ctx.mcp.lock().ok().and_then(|g| g.clone()),
+        plan: ExecPlan::current(),
+    };
+    let plan = quiesce::Plan {
+        own_socket_calls: 1,
+        ..quiesce::Plan::default()
+    };
+    let idle = || {
+        let (tx, rx) = mpsc::channel();
+        ctx.jobs.send(Job::JournalIdle { reply: tx }).is_ok() && rx.recv().unwrap_or(false)
+    };
+    let why = update::drive(&req, &host, &ctx.gate, &plan, idle, |held, p| held.exec(p));
+    eprintln!("plasma-core-sidecar: {why}");
+    refuse(INTERNAL_ERROR, why.to_string())
+}
+
 impl Dispatch for Proxy {
     fn call(&mut self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+        if method == plasma_core_sidecar::update::METHOD {
+            return match &self.update {
+                Some(ctx) => Err(run_update(ctx, &params)),
+                None => Err(RpcError::new(
+                    plasma_core_sidecar::rpc::METHOD_NOT_FOUND,
+                    "UPDATE REFUSED: this connection cannot update the sidecar",
+                )),
+            };
+        }
         if method == "initialize" {
             // Not trusted for anything that matters: a client lying about being the doorbell
             // only hides its own calls from the `last_tool_call_at` hint.
             self.quiet = plasma_core_sidecar::mcp::is_doorbell(&params);
         }
+        let is_init = method == "initialize";
         let job = Job::Call {
             method: method.to_string(),
             params,
@@ -124,9 +202,19 @@ impl Dispatch for Proxy {
         self.jobs
             .send(job)
             .map_err(|_| RpcError::new(INTERNAL_ERROR, "sidecar is shutting down"))?;
-        self.rx
+        let answer = self
+            .rx
             .recv()
-            .map_err(|_| RpcError::new(INTERNAL_ERROR, "sidecar is shutting down"))?
+            .map_err(|_| RpcError::new(INTERNAL_ERROR, "sidecar is shutting down"))?;
+        if let (true, Some(slot), Ok(v)) = (is_init, &self.session, &answer) {
+            if let Ok(mut g) = slot.lock() {
+                *g = Some(McpResume {
+                    protocol_version: plasma_core_sidecar::mcp::PROTOCOL_VERSION.to_string(),
+                    capabilities: v.get("capabilities").cloned().unwrap_or(serde_json::json!({})),
+                });
+            }
+        }
+        answer
     }
 }
 
@@ -366,6 +454,10 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     // socket (R4 finding 8).
     let bound = t.socket.as_ref().and_then(|p| socket::ident(p).ok());
 
+    // Duplicates of the writer lock and the listener for a self-update to hand over. Without
+    // both there is no update, and `sidecar.update` says so.
+    let lock_dup = signer.journal().writer_lock().and_then(|b| b.try_clone_to_owned().ok());
+    let mcp_session: Arc<Mutex<Option<McpResume>>> = Arc::new(Mutex::new(None));
     let mut service = Service::new(signer);
     let (jobs, rx) = mpsc::channel::<Job>();
 
@@ -375,12 +467,14 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     if t.stdio {
         let jobs = jobs.clone();
         let g = gate.clone();
+        let session = mcp_session.clone();
         std::thread::spawn(move || {
             // Whoever launched us on stdio owns our lifetime, so EOF on stdin is the shutdown
             // signal and it is sent, not inferred (D32). `serve` returns on EOF as well as on
             // error, and both mean the same thing here: there is no MCP client any more.
             let stop = jobs.clone();
             let mut proxy = Proxy::new(jobs);
+            proxy.session = Some(session);
             let out = std::io::stdout();
             // A successor's gate already holds what the old process had buffered, so that is
             // read first and then stdin where the old reader stopped (a139 step 7): the client
@@ -395,6 +489,19 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     if let Some(l) = listener {
         let jobs = jobs.clone();
         let g = gate.clone();
+        let ctx = match (lock_dup, l.try_clone()) {
+            (Some(lock), Ok(listen)) => Some(Arc::new(UpdateCtx {
+                gate: gate.clone(),
+                jobs: jobs.clone(),
+                listen,
+                lock,
+                mcp: mcp_session.clone(),
+            })),
+            _ => {
+                eprintln!("plasma-core-sidecar: warning: no lock or listener duplicate; sidecar.update is off");
+                None
+            }
+        };
         std::thread::spawn(move || {
             // Bounded concurrency (R4 finding 7). A thread per connection with no ceiling is
             // several megabytes of stack per caller for anything able to open the socket, and
@@ -415,8 +522,10 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
                     let jobs = jobs.clone();
                     let live = live.clone();
                     let g = g.clone();
+                    let ctx = ctx.clone();
                     std::thread::spawn(move || {
                         let mut proxy = Proxy::new(jobs);
+                        proxy.update = ctx;
                         if let Err(e) = quiesce::serve_gated(&g, Lane::Socket, &mut proxy, &stream, &stream) {
                             eprintln!("plasma-core-sidecar: socket connection ended: {e}");
                         }
@@ -460,6 +569,10 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
             } => {
                 let answer = service.call_from(&method, params, quiet);
                 let _ = reply.send(answer);
+            }
+            Job::JournalIdle { reply } => {
+                let idle = service.signer.journal().open_txns().map(|v| v.is_empty()).unwrap_or(false);
+                let _ = reply.send(idle);
             }
             Job::Tick => said = report(service.tick(), said),
             Job::Stop => break,
@@ -586,6 +699,24 @@ fn dispatch(cmd: &str, args: Vec<String>, succ: Option<Successor>) -> Result<(),
             let a = split(args, &[plasma_core_sidecar::selfcheck::MCP_RESUME_FLAG], &[])?;
             only(&a, 0, "selfcheck [--mcp-resume JSON]")?;
             plasma_core_sidecar::selfcheck::selfcheck(&a)
+        }
+        "self-update" => {
+            let a = split(args, &["socket", "file", "sha256", "version"], &["rollback"])?;
+            only(&a, 0, "self-update --socket PATH --file NEW --sha256 HEX --version V [--rollback]")?;
+            let need = |k: &str| a.flag(k).ok_or_else(|| Fail::Usage(format!("self-update needs --{k}")));
+            let params = serde_json::json!({
+                "file": need("file")?, "sha256": need("sha256")?, "version": need("version")?,
+                "rollback": a.has("rollback"),
+            });
+            let sock = PathBuf::from(need("socket")?);
+            match plasma_core_sidecar::update::client(&sock, &params, 6, std::time::Duration::from_secs(5)) {
+                Ok(plasma_core_sidecar::update::Outcome::HandedOver) => {
+                    println!("self-update: the sidecar closed the connection: it has exec'd the new binary");
+                    Ok(())
+                }
+                Ok(plasma_core_sidecar::update::Outcome::Refused(m)) => Err(Fail::Refused(m)),
+                Err(m) => Err(Fail::Refused(m)),
+            }
         }
         "clear-halt" => {
             let a = split(args, &["by"], &[])?;

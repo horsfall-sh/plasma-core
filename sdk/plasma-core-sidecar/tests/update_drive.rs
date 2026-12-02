@@ -220,3 +220,80 @@ fn an_open_journal_defers_after_install_and_reopens() {
     assert!(matches!(r, Refused::Deferred(_)), "{r}");
     gate.quiesce(&Plan::default(), || true).expect("serving again");
 }
+
+mod request_and_client {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::Duration;
+    use plasma_core_sidecar::update::{Outcome, client, request_from_params};
+
+    const SHA: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    #[test]
+    fn params_are_parsed_and_the_file_must_sit_beside_the_binary() {
+        let exe = Path::new("/opt/w/x-sidecar");
+        let ok = serde_json::json!({"file": "/opt/w/x-sidecar.new", "sha256": SHA, "version": "1.2.3"});
+        let r = request_from_params(&ok, exe).unwrap();
+        assert_eq!((r.version.as_str(), r.rollback, r.sha256[0], r.sha256[31]), ("1.2.3", false, 0x00, 0xff));
+        let with = |k: &str, v: serde_json::Value| {
+            let mut p = ok.clone();
+            p[k] = v;
+            request_from_params(&p, exe)
+        };
+        assert!(with("file", "/tmp/elsewhere".into()).is_err());
+        assert!(with("file", "/opt/w/x-sidecar".into()).is_err(), "its own name");
+        assert!(with("sha256", "abcd".into()).is_err());
+        assert!(with("sha256", ("zz".repeat(32)).into()).is_err());
+        assert!(with("version", "".into()).is_err());
+        assert!(with("rollback", "yes".into()).is_err());
+        assert!(with("rollback", true.into()).unwrap().rollback);
+    }
+
+    /// A stub socket: answers each connection with the next canned line, or closes on `None`.
+    fn stub(d: &Dir, answers: Vec<Option<&'static str>>) -> (PathBuf, std::thread::JoinHandle<usize>) {
+        let path = d.0.join("stub.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        let h = std::thread::spawn(move || {
+            let mut seen = 0;
+            for a in answers {
+                let (s, _) = l.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&s).read_line(&mut line).unwrap();
+                assert!(line.contains("sidecar.update"), "{line}");
+                seen += 1;
+                if let Some(a) = a {
+                    (&s).write_all(format!("{a}\n").as_bytes()).unwrap();
+                }
+            }
+            seen
+        });
+        (path, h)
+    }
+
+    const BUSY: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"update deferred: busy (a journal transaction is open)"}}"#;
+    const NO: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"UPDATE REFUSED: nope"}}"#;
+
+    #[test]
+    fn a_deferral_is_retried_and_a_closed_connection_means_handed_over() {
+        let d = Dir::new("cli-ok");
+        let (sock, h) = stub(&d, vec![Some(BUSY), Some(BUSY), None]);
+        let out = client(&sock, &serde_json::json!({}), 5, Duration::from_millis(10)).unwrap();
+        assert_eq!(out, Outcome::HandedOver);
+        assert_eq!(h.join().unwrap(), 3);
+    }
+
+    #[test]
+    fn any_other_refusal_is_final_and_deferrals_are_bounded() {
+        let d = Dir::new("cli-no");
+        let (sock, h) = stub(&d, vec![Some(NO)]);
+        let out = client(&sock, &serde_json::json!({}), 5, Duration::from_millis(10)).unwrap();
+        assert_eq!(out, Outcome::Refused("UPDATE REFUSED: nope".into()));
+        assert_eq!(h.join().unwrap(), 1);
+
+        let d = Dir::new("cli-busy");
+        let (sock, h) = stub(&d, vec![Some(BUSY), Some(BUSY)]);
+        let out = client(&sock, &serde_json::json!({}), 2, Duration::from_millis(10)).unwrap();
+        assert!(matches!(out, Outcome::Refused(m) if m.starts_with("update deferred")));
+        assert_eq!(h.join().unwrap(), 2);
+    }
+}
