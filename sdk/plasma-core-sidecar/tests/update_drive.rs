@@ -10,6 +10,8 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+mod common;
+
 use plasma_core_sidecar::quiesce::{Gate, Plan};
 use plasma_core_sidecar::selfupdate::{
     ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ExecPlan, FileId, UpdateError,
@@ -74,6 +76,13 @@ fn fds(d: &Dir) -> Fds {
     }
 }
 
+/// One enrolled home on a test bus for the whole process: the selfcheck child is told
+/// `--home` this, so the test never reads the operator's own home (hermetic).
+fn test_home() -> PathBuf {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| common::enrolled_home("drive")).clone()
+}
+
 fn host<'a>(exe: &Path, running_version: &str, f: &'a Fds) -> Host<'a> {
     Host {
         exe: exe.to_path_buf(),
@@ -82,6 +91,7 @@ fn host<'a>(exe: &Path, running_version: &str, f: &'a Fds) -> Host<'a> {
         listen: f.listen.as_fd(),
         lock: f.lock.as_fd(),
         mcp: None,
+        home: test_home(),
         plan: ExecPlan {
             argv: vec![OsString::from("x-sidecar"), OsString::from("run")],
             env: vec![(OsString::from("KEEP"), OsString::from("1"))],
@@ -322,4 +332,22 @@ mod readback {
         let m = plasma_core_sidecar::readback::message("UPDATED");
         assert!(m.starts_with("UPDATED\n{") && m.contains(&sha[..16]));
     }
+}
+
+#[test]
+fn the_selfcheck_child_checks_the_hosts_home_not_the_ambient_one() {
+    // The same binary passes with the enrolled home (the tests above) and is refused with a
+    // home that holds nothing: only `--home` can make the difference, so the driver passes it.
+    let d = Dir::new("home");
+    let exe = exe_in(&d);
+    let before = fs::read(&exe).unwrap();
+    let (new, sha) = new_bin(&d);
+    let f = fds(&d);
+    let mut h = host(&exe, "0.0.1", &f);
+    h.home = d.0.join("no-such-home");
+    let r = drive(&req(&new, sha, NEW, false), &h, &Gate::new(None), &Plan::default(), || true, |_, _| {
+        panic!("no exec")
+    });
+    assert!(matches!(r, Refused::Update(UpdateError::Selfcheck(_))), "{r}");
+    assert_eq!(fs::read(&exe).unwrap(), before);
 }

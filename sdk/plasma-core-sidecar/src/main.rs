@@ -127,6 +127,8 @@ struct UpdateCtx {
     listen: UnixListener,
     lock: std::os::fd::OwnedFd,
     mcp: Arc<Mutex<Option<McpResume>>>,
+    /// The home this process serves; the selfcheck child must check the same one.
+    home: std::path::PathBuf,
 }
 
 /// `sidecar.update`, on the connection thread (not the signer thread: the signer must stay free
@@ -160,6 +162,7 @@ fn run_update(ctx: &UpdateCtx, params: &serde_json::Value) -> RpcError {
         listen: std::os::fd::AsFd::as_fd(&ctx.listen),
         lock: std::os::fd::AsFd::as_fd(&ctx.lock),
         mcp: ctx.mcp.lock().ok().and_then(|g| g.clone()),
+        home: ctx.home.clone(),
         plan: ExecPlan::current(),
     };
     let plan = quiesce::Plan {
@@ -502,6 +505,7 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
                 listen,
                 lock,
                 mcp: mcp_session.clone(),
+                home: set.home.clone(),
             })),
             _ => {
                 eprintln!("plasma-core-sidecar: warning: no lock or listener duplicate; sidecar.update is off");
