@@ -138,7 +138,11 @@ fn run_update(ctx: &UpdateCtx, params: &serde_json::Value) -> RpcError {
     use plasma_core_sidecar::update;
     let refuse = |code, m: String| RpcError::new(code, m);
     let exe = match std::env::current_exe() {
-        Ok(e) => e,
+        // After a failed exec restored the name, Linux still marks this process's old entry.
+        Ok(e) => match e.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+            Some(s) => PathBuf::from(s),
+            None => e,
+        },
         Err(e) => return refuse(INTERNAL_ERROR, format!("UPDATE REFUSED: current_exe: {e}")),
     };
     let req = match update::request_from_params(params, &exe) {
@@ -409,11 +413,11 @@ fn whoami_stage(p: &Step7) -> Result<Vec<Staged>, String> {
 
 fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     let mut staged = Vec::new();
-    let (set, mut signer, mut handed, carried) = match succ {
+    let (set, mut signer, mut handed, carried, resumed) = match succ {
         None => {
             let set = resolved(a)?;
             let signer = set.open_signer().map_err(Fail::Usage)?;
-            (set, signer, None, Vec::new())
+            (set, signer, None, Vec::new(), None)
         }
         Some(s) => match step7(a, &t, s) {
             Ok(p) => {
@@ -436,7 +440,7 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
                         p.carried.len()
                     ),
                 }
-                (p.set, p.signer, Some(p.listen), p.carried)
+                (p.set, p.signer, Some(p.listen), p.carried, p.resume)
             }
             Err(why) => step8(&why),
         },
@@ -517,7 +521,7 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     // Duplicates of the writer lock and the listener for a self-update to hand over. Without
     // both there is no update, and `sidecar.update` says so.
     let lock_dup = signer.journal().writer_lock().and_then(|b| b.try_clone_to_owned().ok());
-    let mcp_session: Arc<Mutex<Option<McpResume>>> = Arc::new(Mutex::new(None));
+    let mcp_session: Arc<Mutex<Option<McpResume>>> = Arc::new(Mutex::new(resumed));
     let mut service = Service::new(signer);
     let (jobs, rx) = mpsc::channel::<Job>();
 

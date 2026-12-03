@@ -138,6 +138,7 @@ fn an_upgrade_runs_steps_one_to_six_and_hands_over() {
         |held, plan| {
             // The exec sees the verified bytes and the original argv; this stand-in fails it.
             assert_eq!(held.sha256(), sha);
+            assert_eq!(fs::read(&exe).unwrap(), fs::read(env!("CARGO_BIN_EXE_plasma-core-sidecar")).unwrap());
             let keys: Vec<_> = plan.env.iter().map(|(k, _)| k.to_str().unwrap().to_string()).collect();
             for k in [ENV_LISTEN_FD, ENV_LOCK_FD, ENV_STDIN_CARRY, ENV_MCP_RESUME, ENV_UPGRADE_FROM, "KEEP"] {
                 assert!(keys.iter().any(|x| x == k), "{k} missing from {keys:?}");
@@ -158,8 +159,8 @@ fn an_upgrade_runs_steps_one_to_six_and_hands_over() {
     let bak = d.0.join("x-sidecar.0.0.1.bak");
     assert_eq!(std::path::Path::new(&up.1), bak, "step 7 reads this as the absolute .bak path");
     assert!(std::path::Path::new(&up.1).is_absolute());
-    // The name is the new bytes, the old ones are the .bak, and the gate is open again.
-    assert_eq!(fs::read(&exe).unwrap(), fs::read(env!("CARGO_BIN_EXE_plasma-core-sidecar")).unwrap());
+    // The exec failed: the name is the old bytes again, so is the .bak, and the gate is open.
+    assert_eq!(fs::read(&exe).unwrap(), old_bytes);
     assert_eq!(fs::read(d.0.join("x-sidecar.0.0.1.bak")).unwrap(), old_bytes);
     assert!(!new.exists(), "the .new was renamed over the name");
     gate.quiesce(&Plan::default(), || true).expect("the gate was resumed, so it can quiesce again");
@@ -186,6 +187,24 @@ fn a_downgrade_is_refused_unless_it_is_a_rollback() {
         UpdateError::Exec(std::io::Error::other("stand-in"))
     });
     assert!(matches!(r, Refused::Update(UpdateError::Exec(_))), "{r}");
+}
+
+#[test]
+fn installing_from_a_bak_keeps_that_bak() {
+    let d = Dir::new("frombak");
+    let exe = exe_in(&d);
+    let (new, sha) = new_bin(&d);
+    let from = d.0.join("x-sidecar.0.0.0.bak");
+    fs::rename(&new, &from).unwrap();
+    let f = fds(&d);
+    let h = host(&exe, "999.0.0", &f);
+    let r = drive(&req(&from, sha, NEW, true), &h, &Gate::new(None), &Plan::default(), || true, |_, _| {
+        assert!(from.exists(), "the .bak survives the install");
+        UpdateError::Exec(std::io::Error::other("stand-in"))
+    });
+    assert!(matches!(r, Refused::Update(UpdateError::Exec(_))), "{r}");
+    assert!(from.exists());
+    assert_eq!(fs::read(&exe).unwrap(), fs::read("/bin/sh").unwrap(), "the name is restored");
 }
 
 #[test]
@@ -219,7 +238,7 @@ fn a_wrong_sha_never_reaches_selfcheck() {
 }
 
 #[test]
-fn an_open_journal_defers_after_install_and_reopens() {
+fn an_open_journal_defers_without_installing_and_reopens() {
     let d = Dir::new("jr");
     let exe = exe_in(&d);
     let (new, sha) = new_bin(&d);
@@ -230,6 +249,8 @@ fn an_open_journal_defers_after_install_and_reopens() {
         panic!("no exec while a journal transaction is open")
     });
     assert!(matches!(r, Refused::Deferred(_)), "{r}");
+    assert_eq!(fs::read(&exe).unwrap(), fs::read("/bin/sh").unwrap(), "nothing installed");
+    assert!(new.exists(), "a retry finds the .new");
     gate.quiesce(&Plan::default(), || true).expect("serving again");
 }
 

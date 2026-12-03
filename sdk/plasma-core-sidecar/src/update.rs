@@ -11,16 +11,17 @@
 //!    the version the request named;
 //! 3. refuse a downgrade (or a re-install of the running version) unless the request says it is
 //!    a rollback; then hard-link the `.bak` and keep the last two;
-//! 4. install atomically over the name;
-//! 5. quiesce (5.1 MCP quiet, 5.2 drain, 5.3 journal idle);
+//! 4. quiesce (5.1 MCP quiet, 5.2 drain, 5.3 journal idle);
+//! 5. only once quiet, install atomically over the name, so a deferred update leaves the name
+//!    as it was (syrio PC-1; this swaps the spec's steps 4 and 5);
 //! 6. seal the stdin carry in a memfd, build the handover and exec the verified bytes with the
 //!    **original** argv.
 //!
 //! [`drive`] never returns success: a successful exec replaces the process. It returns the
 //! reason the update did not go ahead, and when it does the process is serving as before (the
-//! gate is resumed). A step 3 or 4 that already ran is not undone: the `.bak` is a hard link
-//! and the install leaves a verified file under the name, so a retry re-runs from step 1 and
-//! [`crate::selfupdate::keep_bak`] treats an existing `.bak` of the running inode as done.
+//! gate is resumed). The `.bak` from step 3 stays; it is a hard link and
+//! [`crate::selfupdate::keep_bak`] treats an existing one of the running inode as done. A
+//! failure after the install puts the running binary back under the name.
 //!
 //! The exec is a parameter so a test can stop at step 6 without replacing the test process;
 //! the sidecar passes [`HeldBinary::exec`].
@@ -36,7 +37,7 @@ use rustix::fs::{MemfdFlags, SealFlags};
 use crate::quiesce::{Deferred, Gate, Plan};
 use crate::selfcheck::{MCP_RESUME_FLAG, OK_PREFIX};
 use crate::selfupdate::{
-    self, compare_versions, handover_env, install, keep_bak, ExecPlan, FileId, HeldBinary, McpResume, UpdateError,
+    self, compare_versions, handover_env, install, keep_bak, restore_name, ExecPlan, FileId, HeldBinary, McpResume, UpdateError,
     CARRY_MAX, ENV_MCP_RESUME, ENV_UPGRADE_FROM,
 };
 
@@ -139,7 +140,7 @@ pub fn parse_selfcheck_version(out: &str) -> Option<&str> {
         .find_map(|w| w.strip_prefix("version="))
 }
 
-/// Steps 1 to 4: nothing in the running process changes, but the `.bak` and the name do.
+/// Steps 1 to 3: nothing in the running process or under its name changes; the `.bak` does.
 /// Split from [`drive`] so each half is testable on its own.
 pub fn prepare(req: &Request, host: &Host<'_>) -> Result<(HeldBinary, std::path::PathBuf), Refused> {
     // 1. Hold and hash.
@@ -180,8 +181,6 @@ pub fn prepare(req: &Request, host: &Host<'_>) -> Result<(HeldBinary, std::path:
         });
     }
     let bak = keep_bak(&host.exe, &host.running_version, host.running)?.bak;
-    // 4. Install.
-    install(&held, &req.new, &host.exe)?;
     Ok((held, bak))
 }
 
@@ -200,13 +199,22 @@ pub fn drive(
         Ok(h) => h,
         Err(r) => return r,
     };
-    // 5. Quiet.
+    // 4. Quiet.
     let quiet = match gate.quiesce(plan, journal_idle) {
         Ok(q) => q,
         Err(d) => return Refused::Deferred(d),
     };
-    // 6. Carry, handover, exec. Anything that fails from here reopens the gate.
+    // 5 and 6. Install, carry, handover, exec. Anything that fails from here restores the name
+    // and reopens the gate.
     let go = || -> Result<UpdateError, Refused> {
+        install(&held, &req.new, &host.exe)?;
+        // A rollback installed from a `.bak` keeps that `.bak`. The rename comes first so the
+        // successor's `current_exe` is the name, not the `.bak`.
+        if req.new.extension().is_some_and(|e| e == "bak") {
+            if let Err(e) = std::fs::hard_link(&host.exe, &req.new) {
+                eprintln!("plasma-core-sidecar: could not keep {}: {e}", req.new.display());
+            }
+        }
         let carry = if quiet.carry.is_empty() {
             None
         } else {
@@ -236,6 +244,10 @@ pub fn drive(
         Ok(exec(&held, &plan))
     };
     let out = go();
+    // `go` only comes back when this process carries on, so the name must be what is running.
+    if let Err(e) = restore_name(&host.exe, &bak) {
+        eprintln!("plasma-core-sidecar: could not restore {}: {e}", host.exe.display());
+    }
     gate.resume();
     match out {
         Ok(e) => Refused::Update(e),
