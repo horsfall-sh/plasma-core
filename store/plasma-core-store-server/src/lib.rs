@@ -38,7 +38,7 @@ use protocol::{
     Batch, BatchResult, Col, Cond, CursorEntry, CursorHead, CursorReq, Error, PipelineReq, PipelineResp, Stmt,
     StreamReq, StreamResp, StreamResult, Value,
 };
-use sql::{Allowlist, FenceClass, Grant};
+use sql::{Allowlist, FenceClass, Grant, ReadOnlyClass};
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -323,6 +323,8 @@ impl Server {
             identity: identity.clone(),
             slot: slot.map(str::to_string),
             fenced: Default::default(),
+            read_only: Default::default(),
+            advanced: Default::default(),
             last_used: Instant::now(),
         })
     }
@@ -555,7 +557,10 @@ impl Server {
         match stream.conn.is_autocommit() {
             Ok(true) => Ok(None), // nothing held: the connection goes with the answer
             Ok(false) => {
-                stream.last_used = Instant::now();
+                // after an advance the holder is no longer the writer: nothing extends its hold
+                if !stream.advanced.get() {
+                    stream.last_used = Instant::now();
+                }
                 self.streams
                     .lock()
                     .expect("stream table")
@@ -686,6 +691,9 @@ impl Server {
     fn run_fenced(&self, stream: &Stream, stmt: &Stmt, want_rows: bool) -> Result<exec::Executed, Error> {
         let run = || {
             let done = exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows)?;
+            if done.affected == 1 && self.allow.is_advance(&stmt.sql) {
+                stream.advanced.set(true);
+            }
             // the server's clock, in the same transaction, starts the flip-back window
             if done.affected == 1 && self.allow.is_advance(&stmt.sql) {
                 let at = [Value::Integer(now_secs())];
@@ -712,19 +720,37 @@ impl Server {
                 "fenced: an earlier statement on this stream was refused",
             ));
         }
+        let in_tx = !stream.conn.is_autocommit().map_err(|e| exec::engine_error(&e))?;
+        if !in_tx {
+            stream.read_only.set(false);
+            stream.advanced.set(false);
+        }
+        if stream.advanced.get() && !starts_with_word(&stmt.sql, "COMMIT") {
+            stream.fenced.set(true);
+            control(&stream.conn, "ROLLBACK")?;
+            return Err(Error::new("fenced", "fenced: only COMMIT may follow an advance"));
+        }
+        if stream.read_only.get() {
+            return self.run_read_only(stream, stmt, want_rows);
+        }
+        if !in_tx && starts_with_word(&stmt.sql, "BEGIN") {
+            let done = run()?;
+            self.release_if_not_writer(stream)?;
+            return Ok(done);
+        }
         let class = self.allow.fence_class(&stmt.sql);
         if class == FenceClass::Free {
             return run();
         }
-        let own_tx = stream.conn.is_autocommit().map_err(|e| exec::engine_error(&e))?;
+        let own_tx = !in_tx;
         if own_tx {
             control(&stream.conn, "BEGIN IMMEDIATE")?;
         }
         // armed and the row are both read under the write lock, so arming cannot slip in between
         let allowed = (|| -> Result<bool, Error> {
             if !(self.require_fence || fence_armed(&stream.conn)?) {
-                // an unarmed store has no row, so an advance here changes nothing
-                return Ok(true);
+                // an unarmed store has no row to advance (and may have no fence table)
+                return Ok(!self.allow.is_advance(&stmt.sql));
             }
             if let FenceClass::Index(name) = &class
                 && index_exists(&stream.conn, name)?
@@ -757,6 +783,52 @@ impl Server {
         out
     }
 
+    /// A-167: only the active writer keeps the write lock a `BEGIN IMMEDIATE` took. The row is
+    /// read under that lock; any other slot's transaction is restarted as a deferred one, so it
+    /// holds no write lock however long it lives.
+    fn release_if_not_writer(&self, stream: &Stream) -> Result<(), Error> {
+        let writer = (|| -> Result<bool, Error> {
+            if !(self.require_fence || fence_armed(&stream.conn)?) {
+                return Ok(true);
+            }
+            Ok(stream.slot.is_some() && active_slot(&stream.conn)? == stream.slot)
+        })();
+        // unreadable fence state is not the writer
+        if !matches!(writer, Ok(true)) {
+            control(&stream.conn, "ROLLBACK")?;
+            control(&stream.conn, "BEGIN")?;
+            stream.read_only.set(true);
+        }
+        Ok(())
+    }
+
+    /// One statement of a non-writer's transaction. Reads and `COMMIT` run; the open path's
+    /// no-op statements are answered without running, because running one takes the write lock;
+    /// everything else is refused.
+    fn run_read_only(&self, stream: &Stream, stmt: &Stmt, want_rows: bool) -> Result<exec::Executed, Error> {
+        let noop = match self.allow.read_only_class(&stmt.sql) {
+            ReadOnlyClass::Run => return exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows),
+            ReadOnlyClass::Table(name) => table_exists(&stream.conn, &name)?,
+            ReadOnlyClass::Index(name) => index_exists(&stream.conn, &name)?,
+            ReadOnlyClass::Stamp(key) => {
+                let args = [Value::Text(key.into())];
+                first(&stream.conn, "SELECT 1 FROM meta WHERE key = ?1", &args)?.is_some()
+            }
+            ReadOnlyClass::Refuse => false,
+        };
+        if noop {
+            return Ok(exec::Executed {
+                cols: Vec::new(),
+                rows: Vec::new(),
+                affected: 0,
+                last_rowid: None,
+            });
+        }
+        stream.fenced.set(true);
+        control(&stream.conn, "ROLLBACK")?;
+        Err(Error::new("fenced", "fenced: this slot is not the active writer"))
+    }
+
     fn one_error(&self, error: Error) -> http::Response {
         http::Response::json(
             200,
@@ -778,6 +850,12 @@ impl Server {
 }
 
 // ---- small shared helpers ------------------------------------------------------------------
+
+fn starts_with_word(sql: &str, word: &str) -> bool {
+    sql.trim_start()
+        .get(..word.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(word))
+}
 
 fn control(conn: &turso::Connection, sql: &str) -> Result<(), Error> {
     exec::run(conn, sql, &[], false).map(|_| ())

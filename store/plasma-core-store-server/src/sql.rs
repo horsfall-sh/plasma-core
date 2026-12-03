@@ -140,6 +140,20 @@ pub enum FenceClass {
     Index(String),
 }
 
+/// A-167 store fence: what a statement is inside a non-writer's deferred transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOnlyClass {
+    /// A read, or `COMMIT`.
+    Run,
+    /// `CREATE TABLE IF NOT EXISTS`: a no-op if the table exists.
+    Table(String),
+    /// `CREATE INDEX IF NOT EXISTS`: a no-op if the index exists.
+    Index(String),
+    /// An open stamp: a no-op if the `meta` key exists.
+    Stamp(&'static str),
+    Refuse,
+}
+
 /// One allowed statement: its parsed form, how many `?n` parameters it binds, and the grants it
 /// needs. The grants are derived from `stmt` at startup, so they cannot drift from it.
 struct Template {
@@ -215,6 +229,24 @@ impl Allowlist {
     /// A-167: is this the fence advance statement?
     pub fn is_advance(&self, sql: &str) -> bool {
         parse_one(sql).is_ok_and(|s| parse_one(plasma_core_store::sql::FENCE_ADVANCE).is_ok_and(|a| a == s))
+    }
+
+    /// A-167: how a non-writer's open transaction treats an accepted statement.
+    pub fn read_only_class(&self, sql: &str) -> ReadOnlyClass {
+        let Ok(stmt) = parse_one(sql) else {
+            return ReadOnlyClass::Refuse;
+        };
+        for (stamp, key) in OPEN_STAMPS.iter().zip(["nonce_epoch", "schema_v"]) {
+            if parse_one(stamp).is_ok_and(|t| t == stmt) {
+                return ReadOnlyClass::Stamp(key);
+            }
+        }
+        match &stmt {
+            Stmt::Select(..) | Stmt::Commit { .. } => ReadOnlyClass::Run,
+            Stmt::CreateTable { tbl_name, .. } => ReadOnlyClass::Table(tbl_name.name.as_str().to_string()),
+            Stmt::CreateIndex { idx_name, .. } => ReadOnlyClass::Index(idx_name.name.as_str().to_string()),
+            _ => ReadOnlyClass::Refuse,
+        }
     }
 
     /// A-167: what the fence asks of a statement the allowlist has already accepted.

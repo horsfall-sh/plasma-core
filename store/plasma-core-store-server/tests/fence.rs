@@ -298,3 +298,37 @@ fn an_advance_on_an_unarmed_store_says_fenced() {
     let answer = advance(&w, &token(&w, Some("blue")), "green", 1);
     assert_eq!(answer.code(), Some("fenced"), "{:?}", answer.error());
 }
+
+/// (c) continued reads and the open path's no-ops never give a fenced slot the write lock.
+#[test]
+fn a_fenced_slot_that_keeps_reading_holds_no_write_lock() {
+    let (w, blue, green) = armed("fence_lock_reader");
+    let begun = run(&w, &green, None, "BEGIN IMMEDIATE", &[]);
+    let mut baton = begun.baton.expect("baton");
+    let stamp = "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_v', 53)";
+    let mut statements = plasma_core_store::sql::SCHEMA.to_vec();
+    statements.extend([stamp, READ, READ]);
+    for (n, sql) in statements.into_iter().enumerate() {
+        let held = run(&w, &green, Some(&baton), sql, &[]);
+        assert_eq!(held.error(), None, "{sql}");
+        baton = held.baton.expect("still open");
+        assert_eq!(write(&w, &blue, 10 + n as i64).error(), None, "{sql}");
+    }
+    assert_eq!(run(&w, &green, Some(&baton), "COMMIT", &[]).error(), None);
+}
+
+/// (c) the slot that advanced may only commit: it cannot keep the lock by reading.
+#[test]
+fn only_commit_follows_an_advance_in_a_transaction() {
+    let (w, blue, green) = armed("fence_lock_advanced");
+    let begun = run(&w, &blue, None, "BEGIN IMMEDIATE", &[]);
+    let args = [Arg::Owned("green".into()), Arg::Int(1)];
+    let moved = run(&w, &blue, begun.baton.as_deref(), FENCE_ADVANCE, &args);
+    assert_eq!(moved.error(), None);
+    let read = run(&w, &blue, moved.baton.as_deref(), READ, &[]);
+    assert_eq!(read.code(), Some("fenced"));
+    // rolled back: the row did not move, and the lock is free
+    assert_eq!(write(&w, &green, 3).code(), Some("fenced"));
+    assert_eq!(write(&w, &blue, 4).error(), None);
+}
+
