@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,25 +12,35 @@ import (
 )
 
 func TestSameSpecs(t *testing.T) {
-	app := func(slot, image, memory string) string {
-		return `{"spec":{"image":"` + image + `","replicas":1,"podLabels":{"plasma-core.io/slot":"` + slot +
-			`"},"variables":[{"name":"slot","value":"` + slot + `"}],"resources":{"memory":"` + memory + `"}}}`
+	app := func(name, slot, image, memory string, replicas int) string {
+		return fmt.Sprintf(`{"kind":"SpinApp","metadata":{"name":%q,"namespace":"shadow"},"spec":{"image":%q,"replicas":%d,`+
+			`"podLabels":{"plasma-core.io/slot":%q},"variables":[{"name":"slot","value":%q}],"resources":{"memory":%q}}}`,
+			name, image, replicas, slot, slot, memory)
 	}
-	for _, c := range []struct {
-		green string
-		ok    bool
-	}{{app("green", "b", "1"), true}, {app("green", "b", "2"), false}, {"{}", false}} {
-		calls := 0
-		d := &Driver{Exec: func(context.Context, string, ...string) Read {
-			calls++
-			if calls == 1 {
-				return Read{Out: app("blue", "a", "1")}
+	rf, _, err := ParseRunFile([]byte(goodRun))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		manifest string
+		ok       bool
+	}{
+		"same":       {app("bus-green", "green", "b", "1", 1), true},
+		"other spec": {app("bus-green", "green", "b", "2", 1), false},
+		"live slot":  {app("bus-green", "blue", "b", "1", 1), false},
+		"other name": {app("bus-blue", "green", "b", "1", 1), false},
+		"replicas":   {app("bus-green", "green", "b", "1", 2), false},
+		"empty":      {"{}", false},
+	} {
+		d := &Driver{Run: rf, Exec: func(_ context.Context, _ string, args ...string) Read {
+			if strings.Contains(strings.Join(args, " "), "--dry-run=server") {
+				return Read{Out: c.manifest}
 			}
-			return Read{Out: c.green}
+			return Read{Out: app("bus-blue", "blue", "a", "1", 1)}
 		}}
-		image, err := d.SameSpecs(context.Background(), "blue")
+		image, err := d.SameSpecs(context.Background(), "blue", "m")
 		if (err == nil) != c.ok || c.ok && image != "b" {
-			t.Fatalf("%s: image %q err %v", c.green, image, err)
+			t.Errorf("%s: image %q err %v", name, image, err)
 		}
 	}
 }
@@ -69,13 +80,13 @@ func TestNoTrafficChangeBeforeQuiesce(t *testing.T) {
 	var mutations []string
 	inner := d.Exec
 	d.Exec = func(ctx context.Context, name string, args ...string) Read {
-		if line := strings.Join(args, " "); strings.Contains(line, " patch ") {
+		if line := strings.Join(args, " "); strings.Contains(line, " patch ") || strings.Contains(line, " create ") || strings.Contains(line, " delete ") {
 			mutations = append(mutations, line)
 		}
 		return inner(ctx, name, args...)
 	}
 	d.Quiesce = func(context.Context, string) (Hold, error) {
-		if len(mutations) != 1 || !strings.Contains(mutations[0], "spinapp") {
+		if len(mutations) != 1 || !strings.Contains(mutations[0], "create -f") {
 			t.Fatalf("before the quiesce: %q", mutations)
 		}
 		return Hold{}, errors.New("refused")
@@ -83,8 +94,8 @@ func TestNoTrafficChangeBeforeQuiesce(t *testing.T) {
 	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
 		t.Fatal("swapped without a quiesce")
 	}
-	// The only later change stops the idle slot again.
-	if len(mutations) != 2 || !strings.Contains(mutations[1], `"replicas":0`) {
+	// The only later change deletes the idle slot again.
+	if len(mutations) != 2 || !strings.Contains(mutations[1], "delete spinapp bus-green") {
 		t.Fatalf("after a failed quiesce: %q", mutations)
 	}
 }

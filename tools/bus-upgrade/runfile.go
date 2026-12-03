@@ -13,19 +13,22 @@ import (
 // RunFile is the whole intent of one swap (A-151 §1). It is JSON, which is also
 // valid YAML, so that the driver needs only the standard library.
 type RunFile struct {
-	RunID     string   `json:"run_id"`
-	Namespace string   `json:"namespace"`
-	Service   string   `json:"service"`
-	Port      int      `json:"port"`
-	AppLabel  string   `json:"app_label"` // value of app.kubernetes.io/name
-	Blue      string   `json:"blue"`      // SpinApp name
-	Green     string   `json:"green"`     // SpinApp name
-	Version   string   `json:"version"`   // crate_version the new backend must report
-	Build     string   `json:"build"`     // build id the new backend must report
-	Image     string   `json:"image"`     // new backend, by digest
-	Replicas  int      `json:"replicas"`  // replicas of the serving slot
-	WaitS     int      `json:"wait_s"`    // deadline of every wait
-	Reviewers []string `json:"reviewers"`
+	RunID     string `json:"run_id"`
+	Namespace string `json:"namespace"`
+	Service   string `json:"service"`
+	Port      int    `json:"port"`
+	AppLabel  string `json:"app_label"` // value of app.kubernetes.io/name
+	Blue      string `json:"blue"`      // SpinApp name
+	Green     string `json:"green"`     // SpinApp name
+	Version   string `json:"version"`   // crate_version the new backend must report
+	Build     string `json:"build"`     // build id the new backend must report
+	Image     string `json:"image"`     // new backend, by digest
+	Replicas  int    `json:"replicas"`  // replicas of the serving slot
+	// The SpinApp apply creates: a path (relative to the run file) and its sha256.
+	Manifest    string   `json:"manifest"`
+	ManifestSHA string   `json:"manifest_sha256"`
+	WaitS       int      `json:"wait_s"` // deadline of every wait
+	Reviewers   []string `json:"reviewers"`
 	// The gate inputs. apply refuses when they are missing (gates.go).
 	Declares   *Declares  `json:"declares"`
 	Prediction Prediction `json:"prediction"`
@@ -42,8 +45,9 @@ type Prediction struct {
 }
 
 var (
-	kubeName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	runID    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,40}$`)
+	sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	kubeName  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	runID     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,40}$`)
 )
 
 // ParseRunFile refuses unknown keys, trailing data and any missing field. It
@@ -79,6 +83,9 @@ func ParseRunFile(data []byte) (RunFile, string, error) {
 	}
 	if r.Version == "" || r.Build == "" || len(r.Reviewers) == 0 {
 		return RunFile{}, "", fmt.Errorf("run file: version, build and reviewers are required")
+	}
+	if r.Manifest == "" || !sha256Hex.MatchString(r.ManifestSHA) {
+		return RunFile{}, "", fmt.Errorf("run file: manifest and manifest_sha256 are required")
 	}
 	if !imageDigest.MatchString(r.Image) {
 		return RunFile{}, "", fmt.Errorf("run file: image is not pinned by digest")

@@ -11,7 +11,7 @@ import (
 
 var goodRun = fmt.Sprintf(`{"run_id":"run-1","namespace":"shadow","service":"bus","port":80,
 "app_label":"bus","blue":"bus-blue","green":"bus-green","version":"2","build":"b2",
-"image":"r/bus@sha256:%s","replicas":1,"wait_s":3,"reviewers":["x"]}`, strings.Repeat("a", 64))
+"image":"r/bus@sha256:%[1]s","replicas":1,"manifest":"m.yaml","manifest_sha256":"%[1]s","wait_s":3,"reviewers":["x"]}`, strings.Repeat("a", 64))
 
 func TestRunFile(t *testing.T) {
 	if _, sum, err := ParseRunFile([]byte(goodRun)); err != nil || len(sum) != 64 {
@@ -23,6 +23,7 @@ func TestRunFile(t *testing.T) {
 		"two writers": strings.Replace(goodRun, `"replicas":1`, `"replicas":2`, 1),
 		"collision":   strings.Replace(goodRun, `"bus-blue"`, `"bus"`, 1),
 		"tag image":   strings.Replace(goodRun, "@sha256:", ":", 1),
+		"no manifest": strings.Replace(goodRun, `"m.yaml"`, `""`, 1),
 		"empty":       "",
 	} {
 		if _, _, err := ParseRunFile([]byte(bad)); err == nil {
@@ -66,8 +67,19 @@ func (f *fake) exec(_ context.Context, _ string, args ...string) Read {
 			return Read{Out: "pod/p-" + slotOf() + "\n"}
 		}
 		return Read{}
-	case strings.Contains(line, "patch spinapp"):
-		f.up[slotOf()] = strings.Contains(line, `"replicas":1`)
+	case strings.Contains(line, "get spinapp"):
+		if f.up[slotOf()] {
+			return Read{Out: "u-" + slotOf() + "/"}
+		}
+		return Read{}
+	case strings.Contains(line, "delete spinapp"):
+		f.up[slotOf()] = false
+		return Read{}
+	case strings.Contains(line, "create -f"):
+		if f.up[slotOf()] {
+			return Read{Err: errors.New("AlreadyExists")}
+		}
+		f.up[slotOf()] = true
 		return Read{}
 	case strings.Contains(line, "patch service"):
 		f.selector = slotOf()
@@ -82,7 +94,7 @@ func driver(t *testing.T, f *fake) (*Driver, *int) {
 		t.Fatal(err)
 	}
 	now, released := time.Unix(0, 0), 0
-	return &Driver{Run: rf, Exec: f.exec,
+	return &Driver{Run: rf, Exec: f.exec, TargetFile: "target-green", RestoreFile: "restore-blue",
 		Now:   func() time.Time { return now },
 		Sleep: func(d time.Duration) { now = now.Add(d) },
 		Quiesce: func(context.Context, string) (Hold, error) {
@@ -140,7 +152,7 @@ func TestSwapNeedsQuiesce(t *testing.T) {
 	}
 }
 
-// failPatch makes every patch containing want fail without taking effect.
+// failPatch makes every call containing want fail without taking effect.
 func failPatch(d *Driver, want string) {
 	inner := d.Exec
 	d.Exec = func(ctx context.Context, name string, args ...string) Read {
@@ -154,7 +166,7 @@ func failPatch(d *Driver, want string) {
 func TestSwapOldSlotNotStoppedFlipsBack(t *testing.T) {
 	f := newFake("2")
 	d, released := driver(t, f)
-	failPatch(d, "patch spinapp "+d.Run.App("blue")+` --type=merge -p {"spec":{"replicas":0}}`)
+	failPatch(d, "delete spinapp "+d.Run.App("blue"))
 	_, err := d.Swap(context.Background(), "blue", d.Compatible)
 	if err == nil || !strings.Contains(err.Error(), "FLIPPED BACK") {
 		t.Fatalf("err=%v", err)
@@ -169,7 +181,7 @@ func TestSwapNewSlotNotStoppedStaysQuiesced(t *testing.T) {
 	f := newFake("2")
 	f.serviceBroke = true
 	d, released := driver(t, f)
-	failPatch(d, "patch spinapp "+d.Run.App("green")+` --type=merge -p {"spec":{"replicas":0}}`)
+	failPatch(d, "delete spinapp "+d.Run.App("green"))
 	said := ""
 	d.Say = func(s string) { said += s }
 	quiesce := d.Quiesce
@@ -199,7 +211,7 @@ func TestSwapGrantEndsBeforeWaitDeadline(t *testing.T) {
 	f.serviceBroke = true
 	d, released := driver(t, f)
 	d.Run.WaitS = 600
-	failPatch(d, "patch spinapp "+d.Run.App("green")+` --type=merge -p {"spec":{"replicas":0}}`)
+	failPatch(d, "delete spinapp "+d.Run.App("green"))
 	said, lapsed := "", false
 	d.Say = func(s string) { said += s }
 	quiesce, sleep := d.Quiesce, d.Sleep
@@ -232,8 +244,8 @@ func TestSwapStuckThenGoneFinishesFlipBack(t *testing.T) {
 	f.serviceBroke = true
 	d, released := driver(t, f)
 	d.Say = func(string) {}
-	stop := "patch spinapp " + d.Run.App("green") + ` --type=merge -p {"spec":{"replicas":0}}`
-	start := "patch spinapp " + d.Run.App("blue") + ` --type=merge -p {"spec":{"replicas":1}}`
+	stop := "delete spinapp " + d.Run.App("green")
+	start := "create -f restore-blue"
 	inner, failures, startedEarly := d.Exec, 10, false
 	d.Exec = func(ctx context.Context, name string, args ...string) Read {
 		line := strings.Join(args, " ")
@@ -286,5 +298,51 @@ func TestRollbackChecksTheTarget(t *testing.T) {
 		if err := d.Return(weak, weak, "blue"); err == nil {
 			t.Errorf("both %s: accepted", name)
 		}
+	}
+}
+
+// The old slot is already deleted when the flip back starts: it is created again.
+func TestSwapFlipBackRecreatesDeletedSlot(t *testing.T) {
+	f := newFake("2")
+	d, released := driver(t, f)
+	quiesce := d.Quiesce
+	d.Quiesce = func(ctx context.Context, slot string) (Hold, error) {
+		h, err := quiesce(ctx, slot)
+		release := h.Release
+		first := true
+		h.Release = func() error {
+			if first {
+				first = false
+				return errors.New("gap")
+			}
+			return release()
+		}
+		return h, err
+	}
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "FLIPPED BACK") {
+		t.Fatalf("err=%v", err)
+	}
+	calls := strings.Join(f.calls, "\n")
+	gone, again := strings.Index(calls, "delete spinapp bus-green"), strings.Index(calls, "create -f restore-blue")
+	if again < 0 || gone < 0 || gone > again {
+		t.Fatalf("blue not re-created after green was deleted: %q", f.calls)
+	}
+	if f.selector != "blue" || !f.up["blue"] || f.up["green"] || *released != 1 {
+		t.Fatalf("after flip back: %+v released=%d", f, *released)
+	}
+}
+
+// An idle slot this run did not create is neither used nor deleted.
+func TestSwapRefusesPresentIdleSlot(t *testing.T) {
+	f := newFake("2")
+	f.up["green"] = true
+	d, _ := driver(t, f)
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
+		t.Fatal("want error")
+	}
+	calls := strings.Join(f.calls, "\n")
+	if strings.Contains(calls, "delete spinapp") || strings.Contains(calls, "create -f") {
+		t.Fatalf("changed: %q", f.calls)
 	}
 }

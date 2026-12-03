@@ -17,6 +17,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -76,8 +77,8 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	if phase == "plan" {
-		fmt.Printf("run %s sha256=%s\nlive slot %s; apply would: scale %s to %d, check it, quiesce %s, point %s at %s, scale %s to 0\n",
-			rf.RunID, sum, live, rf.App(other(live)), rf.Replicas, live, rf.Service, other(live), rf.App(live))
+		fmt.Printf("run %s sha256=%s\nlive slot %s; apply would: create %s from %s, check it, quiesce %s, point %s at %s, delete %s\n",
+			rf.RunID, sum, live, rf.App(other(live)), rf.Manifest, live, rf.Service, other(live), rf.App(live))
 		return nil
 	}
 	records := positional[1]
@@ -110,6 +111,8 @@ func run(ctx context.Context, args []string) error {
 		return SaveState(records, st)
 	}
 	check := d.Upgrade
+	d.RestoreFile = slotFile(records, rf.RunID, live)
+	d.TargetFile = slotFile(records, rf.RunID, other(live))
 	if phase == "apply" {
 		if found && st.Phase == "applied" && st.To == live {
 			fmt.Println("no-op: already applied")
@@ -130,6 +133,10 @@ func run(ctx context.Context, args []string) error {
 		}
 		// The old backend is the target, so the run file's new version does not apply.
 		check = d.Return
+		// The old slot is deleted: the apply of this run recorded what it ran.
+		if _, err := os.Stat(d.TargetFile); err != nil {
+			return fmt.Errorf("nothing to create the old slot from: %w", err)
+		}
 	}
 	// Refuse before the state file records a start that cannot happen.
 	if d.Quiesce == nil {
@@ -143,8 +150,14 @@ func run(ctx context.Context, args []string) error {
 		for _, r := range results {
 			st.Checks = append(st.Checks, r.String())
 		}
-		if st.Image, err = d.SameSpecs(ctx, live); err != nil {
+		if err := rf.PinManifest(filepath.Dir(positional[0]), d.TargetFile); err != nil {
 			return err
+		}
+		if st.Image, err = d.SameSpecs(ctx, live, d.TargetFile); err != nil {
+			return err
+		}
+		if st.Image != rf.Image {
+			return fmt.Errorf("refused: the manifest runs %q, the run file names %q", st.Image, rf.Image)
 		}
 		// The shadow rehearsal is what produces the record, so it cannot need one.
 		if *rehearsal {
@@ -156,6 +169,9 @@ func run(ctx context.Context, args []string) error {
 		}
 	} else if st.Tool != toolRevision() {
 		st.Tool = "" // two builds: this record proves nothing for C3
+	}
+	if err := d.Capture(ctx, live, d.RestoreFile); err != nil {
+		return err
 	}
 	old, err := d.Record(ctx, live)
 	if err != nil {

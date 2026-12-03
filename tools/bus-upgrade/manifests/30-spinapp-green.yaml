@@ -1,5 +1,7 @@
 # A-139 S1: the green backend. Generated once from the cluster-poc SpinApp; the slot
-# name, label, replicas and variable are the only intended differences.
+# name, label and variable are the only intended differences. A stopped slot is an
+# absent SpinApp: install only the live slot; bus-upgrade creates the other one from
+# a rendered copy that the run file pins by sha256.
 apiVersion: core.spinkube.dev/v1alpha1
 kind: SpinApp
 metadata:
@@ -15,7 +17,7 @@ spec:
     app.kubernetes.io/part-of: plasma-core
   image: __BUS_IMAGE__
   executor: containerd-shim-spin
-  replicas: 0
+  replicas: 1
   enableAutoscaling: false
   checks: {}
   resources:

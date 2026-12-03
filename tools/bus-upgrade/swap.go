@@ -26,10 +26,13 @@ type BackendInfo struct {
 
 // Driver runs the S4 swap. Exec and Sleep are fields so tests need no cluster.
 type Driver struct {
-	Run   RunFile
-	Exec  func(ctx context.Context, name string, args ...string) Read
-	Sleep func(time.Duration)
-	Now   func() time.Time
+	Run RunFile
+	// TargetFile creates the slot that takes traffic. RestoreFile creates the
+	// old slot again once it has been deleted.
+	TargetFile, RestoreFile string
+	Exec                    func(ctx context.Context, name string, args ...string) Read
+	Sleep                   func(time.Duration)
+	Now                     func() time.Time
 	// Quiesce holds the live slot. A nil Quiesce stops
 	// the swap: the single-writer rule (A-139 S5) is not optional.
 	Quiesce func(ctx context.Context, slot string) (Hold, error)
@@ -151,15 +154,6 @@ func (d *Driver) waitWhile(what string, alive, probe func() error) error {
 	}
 }
 
-func (d *Driver) scale(ctx context.Context, slot string, n int) error {
-	rd := d.kubectl(ctx, "patch", "spinapp", d.Run.App(slot), "--type=merge",
-		"-p", fmt.Sprintf(`{"spec":{"replicas":%d}}`, n))
-	if rd.Err != nil {
-		return fmt.Errorf("scale %s to %d: %w", slot, n, rd.Err)
-	}
-	return nil
-}
-
 func (d *Driver) flip(ctx context.Context, slot string) error {
 	rd := d.kubectl(ctx, "patch", "service", d.Run.Service, "--type=merge",
 		"-p", fmt.Sprintf(`{"spec":{"selector":{%q:%q}}}`, slotLabel, slot))
@@ -188,15 +182,22 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	if d.Quiesce == nil {
 		return 0, errors.New("no quiesce client: refusing to swap (A-139 S5)")
 	}
+	if d.TargetFile == "" || d.RestoreFile == "" {
+		return 0, errors.New("no manifest to start or restore a slot: refusing to swap")
+	}
 	live, err := d.PodInfo(ctx, from)
 	if err != nil {
 		return 0, err
 	}
-	// Until the quiesce holds, a failure stops the idle slot again.
-	stopIdle := func(cause error) (time.Duration, error) {
-		return 0, errors.Join(cause, d.scale(context.WithoutCancel(ctx), to, 0))
+	// Whatever is already there was not made by this run: leave it alone.
+	if err := d.stopped(ctx, to); err != nil {
+		return 0, fmt.Errorf("the idle slot must be absent before a swap: %w", err)
 	}
-	if err := d.scale(ctx, to, d.Run.Replicas); err != nil {
+	// Until the quiesce holds, a failure deletes the idle slot again.
+	stopIdle := func(cause error) (time.Duration, error) {
+		return 0, errors.Join(cause, d.stop(context.WithoutCancel(ctx), to))
+	}
+	if err := d.start(ctx, to, d.TargetFile); err != nil {
 		return stopIdle(err)
 	}
 	if err := d.wait(to+" ready", func() error { _, err := d.PodInfo(ctx, to); return err }); err != nil {
@@ -233,10 +234,10 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 		return flipBack(err)
 	}
 	// The old slot stops before its quiesce is released, so it never writes again.
-	if err := d.scale(ctx, from, 0); err != nil {
+	if err := d.stop(ctx, from); err != nil {
 		return flipBack(err)
 	}
-	if err := d.waitWhile(from+" gone", hold.Check, func() error { return d.noPods(ctx, from) }); err != nil {
+	if err := d.waitWhile(from+" gone", hold.Check, func() error { return d.stopped(ctx, from) }); err != nil {
 		return flipBack(err)
 	}
 	if err := hold.Check(); err != nil {
@@ -258,15 +259,9 @@ func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause err
 	to := other(from)
 	// The patch may report an error and still take effect, so go on and verify.
 	flipErr := d.flip(ctx, from)
-	stopErr := d.scale(ctx, to, 0)
-	// A failed patch can still have landed: the pod list decides.
-	gone := func() error {
-		// A failed patch with no pods listed proves nothing by itself.
-		if stopErr != nil {
-			return d.stopped(ctx, to)
-		}
-		return d.noPods(ctx, to)
-	}
+	stopErr := d.stop(ctx, to)
+	// A failed delete can still have landed: the object and pod reads decide.
+	gone := func() error { return d.stopped(ctx, to) }
 	// An old slot with no pods cannot write, so then the quiesce does not matter.
 	alive := func() error {
 		if err := hold.Held(); err != nil && d.stopped(ctx, from) != nil {
@@ -278,7 +273,7 @@ func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause err
 		stuck := errors.Join(cause, flipErr, stopErr, err)
 		// With no old pods there is nothing a lapsed quiesce could let write.
 		if d.stopped(ctx, from) == nil {
-			return errors.Join(stuck, d.manual(from, "The old slot is at 0 replicas with no pods."))
+			return errors.Join(stuck, d.manual(from, "The old slot is deleted and has no pods."))
 		}
 		lapsed := func(err error) error {
 			return errors.Join(stuck, d.manual(from, fmt.Sprintf("QUIESCE LOST, %s CAN WRITE AGAIN (the server caps a session at 120 s and the quiesced time at 180 s): %v.", from, err)))
@@ -291,26 +286,24 @@ func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause err
 			if err := hold.Held(); err != nil {
 				return lapsed(err)
 			}
-			// An operator or a later patch may be what stops it.
-			stopErr = d.scale(ctx, to, 0)
+			// An operator or a later delete may be what stops it.
+			stopErr = d.stop(ctx, to)
 			d.Sleep(time.Second)
 		}
 	}
-	startErr := d.scale(ctx, from, d.Run.Replicas)
-	if err := d.wait("service back on "+from, func() error { return d.servedBy(ctx, from) }); err != nil {
+	// The old slot may be deleted, half deleted or untouched.
+	var startErr error
+	back := func() error {
+		if startErr = d.ensure(ctx, from, d.RestoreFile); startErr != nil {
+			return startErr
+		}
+		return d.servedBy(ctx, from)
+	}
+	if err := d.wait("service back on "+from, back); err != nil {
 		// The new slot is gone, so releasing the old one is safe.
 		return errors.Join(cause, flipErr, startErr, err, hold.Release(), d.manual(from, "The new slot is gone and the old one was asked to unquiesce. It may already be released; a grant left over expires by itself."))
 	}
 	return errors.Join(fmt.Errorf("FLIPPED BACK to %s: %w", from, cause), hold.Release())
-}
-
-// stopped reads a slot as asked to run nothing and running nothing.
-func (d *Driver) stopped(ctx context.Context, slot string) error {
-	rd := d.kubectl(ctx, "get", "spinapp", d.Run.App(slot), "-o", "jsonpath={.spec.replicas}")
-	if rd.Err != nil || strings.TrimSpace(rd.Out) != "0" {
-		return fmt.Errorf("%s replicas not read as 0: %q %v", slot, rd.Out, rd.Err)
-	}
-	return d.noPods(ctx, slot)
 }
 
 // manual is the way back when flipBack could not finish. The order matters.
@@ -319,11 +312,11 @@ func (d *Driver) manual(from, state string) error {
 	return fmt.Errorf(`FLIP BACK FAILED. RING orchestrator URGENT NOW (this tool does not send it).
 %[3]s
 Run in this order:
-  1. kubectl -n %[4]s patch spinapp %[5]s --type=merge -p '{"spec":{"replicas":0}}'
+  1. kubectl -n %[4]s delete spinapp %[5]s --ignore-not-found --cascade=foreground --wait=true
   2. kubectl -n %[4]s get pods -l app.kubernetes.io/name=%[6]s,%[7]s=%[2]s   (wait until none)
   3. kubectl -n %[4]s patch service %[8]s --type=merge -p '{"spec":{"selector":{"%[7]s":"%[1]s"}}}'
-  4. kubectl -n %[4]s patch spinapp %[9]s --type=merge -p '{"spec":{"replicas":%[10]d}}'`,
-		from, to, state, n, d.Run.App(to), d.Run.AppLabel, slotLabel, d.Run.Service, d.Run.App(from), d.Run.Replicas)
+  4. kubectl -n %[4]s get spinapp %[9]s   (only if NotFound: kubectl -n %[4]s create -f %[10]s)`,
+		from, to, state, n, d.Run.App(to), d.Run.AppLabel, slotLabel, d.Run.Service, d.Run.App(from), d.RestoreFile)
 }
 
 func (d *Driver) noPods(ctx context.Context, slot string) error {

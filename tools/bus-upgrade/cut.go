@@ -30,18 +30,24 @@ func toolRevision() string {
 	return set["vcs.revision"]
 }
 
-// spec reads one SpinApp spec and returns its image and the spec with the three
-// permitted differences removed: slot, image and replicas.
-func (d *Driver) spec(ctx context.Context, slot string) (string, map[string]any, error) {
-	rd := d.kubectl(ctx, "get", "spinapp", d.Run.App(slot), "-o", "json")
-	var app struct {
-		Spec map[string]any `json:"spec"`
-	}
+type spinApp struct {
+	Kind     string `json:"kind"`
+	Metadata struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+	} `json:"metadata"`
+	Spec map[string]any `json:"spec"`
+}
+
+// spec returns a SpinApp, its image and its spec with the permitted differences
+// removed: slot, image and replicas.
+func spec(what string, rd Read) (spinApp, string, error) {
+	var app spinApp
 	if rd.Err != nil {
-		return "", nil, fmt.Errorf("UNREADABLE spinapp %s: %w", slot, rd.Err)
+		return app, "", fmt.Errorf("UNREADABLE %s: %w", what, rd.Err)
 	}
 	if err := json.Unmarshal([]byte(rd.Out), &app); err != nil || len(app.Spec) == 0 {
-		return "", nil, fmt.Errorf("UNREADABLE spinapp %s: no spec (%v)", slot, err)
+		return app, "", fmt.Errorf("UNREADABLE %s: no spec (%v)", what, err)
 	}
 	image, _ := app.Spec["image"].(string)
 	delete(app.Spec, "image")
@@ -58,21 +64,46 @@ func (d *Driver) spec(ctx context.Context, slot string) (string, map[string]any,
 		}
 		app.Spec["variables"] = kept
 	}
-	return image, app.Spec, nil
+	return app, image, nil
 }
 
-// SameSpecs is C1. It returns the target's image.
-func (d *Driver) SameSpecs(ctx context.Context, from string) (string, error) {
-	_, live, err := d.spec(ctx, from)
+// slotOf reads the slot label and slot variable of a SpinApp spec.
+func slotOf(s map[string]any) (label, variable string) {
+	labels, _ := s["podLabels"].(map[string]any)
+	label, _ = labels[slotLabel].(string)
+	vars, _ := s["variables"].([]any)
+	for _, v := range vars {
+		if m, ok := v.(map[string]any); ok && m["name"] == "slot" {
+			variable, _ = m["value"].(string)
+		}
+	}
+	return label, variable
+}
+
+// SameSpecs is C1: the manifest to be created for the other slot, as the server
+// would store it, against the live SpinApp. It returns the manifest's image.
+func (d *Driver) SameSpecs(ctx context.Context, from, manifest string) (string, error) {
+	to := other(from)
+	live, _, err := spec("spinapp "+from, d.kubectl(ctx, "get", "spinapp", d.Run.App(from), "-o", "json"))
 	if err != nil {
 		return "", err
 	}
-	image, idle, err := d.spec(ctx, other(from))
+	rd := d.kubectl(ctx, "create", "--dry-run=server", "-o", "json", "-f", manifest)
+	// Read the slot before spec removes it.
+	var raw spinApp
+	_ = json.Unmarshal([]byte(rd.Out), &raw)
+	label, variable := slotOf(raw.Spec)
+	replicas := raw.Spec["replicas"]
+	next, image, err := spec("manifest of "+to, rd)
 	if err != nil {
 		return "", err
 	}
-	if !reflect.DeepEqual(live, idle) {
-		return "", errors.New("refused: the live and idle SpinApp specs differ beyond slot, image and replicas")
+	if next.Kind != "SpinApp" || next.Metadata.Name != d.Run.App(to) || next.Metadata.Namespace != d.Run.Namespace ||
+		label != to || variable != to || replicas != float64(d.Run.Replicas) {
+		return "", fmt.Errorf("refused: the manifest is not slot %s (%s in %s) at %d replicas", to, d.Run.App(to), d.Run.Namespace, d.Run.Replicas)
+	}
+	if !reflect.DeepEqual(live.Spec, next.Spec) {
+		return "", errors.New("refused: the live SpinApp spec and the manifest differ beyond slot, image and replicas")
 	}
 	return image, nil
 }
