@@ -1,0 +1,64 @@
+# A-139 S1: the green backend. Generated once from the cluster-poc SpinApp; the slot
+# name, label, replicas and variable are the only intended differences.
+apiVersion: core.spinkube.dev/v1alpha1
+kind: SpinApp
+metadata:
+  name: plasma-core-bus-green
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/name: plasma-core-bus
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  podLabels:
+    plasma-core.io/slot: green
+    app.kubernetes.io/name: plasma-core-bus
+    app.kubernetes.io/part-of: plasma-core
+  image: __BUS_IMAGE__
+  executor: containerd-shim-spin
+  replicas: 0
+  enableAutoscaling: false
+  checks: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+      ephemeral-storage: 64Mi
+    limits:
+      memory: 512Mi
+      ephemeral-storage: 256Mi
+  runtimeConfig:
+    sqliteDatabases:
+      - name: default
+        type: libsql
+        options:
+          - name: url
+            value: http://plasma-core-store.__NAMESPACE__.svc.cluster.local:8080
+          - name: token
+            valueFrom:
+              secretKeyRef:
+                name: plasma-core-store-token-bus
+                key: token
+  variables:
+    - name: slot
+      value: green
+    - name: bus_id
+      valueFrom:
+        configMapKeyRef: { name: plasma-core-bus-bootstrap, key: bus_id }
+    - name: bootstrap_pin
+      valueFrom:
+        configMapKeyRef: { name: plasma-core-bus-bootstrap, key: bootstrap_pin }
+    - name: bootstrap_entries
+      valueFrom:
+        configMapKeyRef: { name: plasma-core-bus-bootstrap, key: bootstrap_entries }
+    - name: auditors
+      valueFrom:
+        configMapKeyRef: { name: plasma-core-bus-bootstrap, key: auditors }
+    - name: checkpoint_key
+      valueFrom:
+        configMapKeyRef: { name: plasma-core-bus-bootstrap, key: checkpoint_key }
+    - name: witness_keys
+      valueFrom:
+        configMapKeyRef: { name: plasma-core-bus-bootstrap, key: witness_keys }
+    - name: ledger_key
+      valueFrom:
+        secretKeyRef: { name: plasma-core-ledger-key, key: key }

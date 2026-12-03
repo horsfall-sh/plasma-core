@@ -1,0 +1,19 @@
+# A-139 S1: the stable name every sidecar dials. The repo owns it; the selector's
+# slot is what the driver flips. Applying this file again moves traffic back to the
+# slot written here, so after the first install apply it only with the live slot.
+apiVersion: v1
+kind: Service
+metadata:
+  name: plasma-core-bus
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/name: plasma-core-bus
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  selector:
+    app.kubernetes.io/name: plasma-core-bus
+    plasma-core.io/slot: blue
+  ports:
+    - port: 80
+      targetPort: http-app
+      protocol: TCP

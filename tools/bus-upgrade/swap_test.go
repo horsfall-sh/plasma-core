@@ -1,0 +1,290 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+var goodRun = fmt.Sprintf(`{"run_id":"run-1","namespace":"shadow","service":"bus","port":80,
+"app_label":"bus","blue":"bus-blue","green":"bus-green","version":"2","build":"b2",
+"image":"r/bus@sha256:%s","replicas":1,"wait_s":3,"reviewers":["x"]}`, strings.Repeat("a", 64))
+
+func TestRunFile(t *testing.T) {
+	if _, sum, err := ParseRunFile([]byte(goodRun)); err != nil || len(sum) != 64 {
+		t.Fatalf("good run file: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"unknown key": strings.Replace(goodRun, `"port"`, `"extra":1,"port"`, 1),
+		"trailing":    goodRun + "{}",
+		"two writers": strings.Replace(goodRun, `"replicas":1`, `"replicas":2`, 1),
+		"collision":   strings.Replace(goodRun, `"bus-blue"`, `"bus"`, 1),
+		"tag image":   strings.Replace(goodRun, "@sha256:", ":", 1),
+		"empty":       "",
+	} {
+		if _, _, err := ParseRunFile([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// fake answers kubectl from two slots and a selector.
+type fake struct {
+	selector     string
+	up           map[string]bool
+	version      map[string]string
+	serviceBroke bool
+	calls        []string
+}
+
+func (f *fake) exec(_ context.Context, _ string, args ...string) Read {
+	line := strings.Join(args, " ")
+	f.calls = append(f.calls, line)
+	slotOf := func() string {
+		if strings.Contains(line, "green") {
+			return "green"
+		}
+		return "blue"
+	}
+	info := func(s string) Read {
+		return Read{Out: fmt.Sprintf(`{"crate_version":%q,"wire_major":1,"bus_id":"id","slot":%q,"store_schema":3,"build":"b%s"}`,
+			f.version[s], s, f.version[s])}
+	}
+	switch {
+	case strings.Contains(line, "/services/"):
+		if f.serviceBroke && f.selector == "green" {
+			return Read{Err: errors.New("503")}
+		}
+		return info(f.selector)
+	case strings.Contains(line, "/pods/"):
+		return info(slotOf())
+	case strings.Contains(line, "get pods"):
+		if f.up[slotOf()] {
+			return Read{Out: "pod/p-" + slotOf() + "\n"}
+		}
+		return Read{}
+	case strings.Contains(line, "patch spinapp"):
+		f.up[slotOf()] = strings.Contains(line, `"replicas":1`)
+		return Read{}
+	case strings.Contains(line, "patch service"):
+		f.selector = slotOf()
+		return Read{}
+	}
+	return Read{Err: errors.New("unexpected: " + line)}
+}
+
+func driver(t *testing.T, f *fake) (*Driver, *int) {
+	rf, _, err := ParseRunFile([]byte(goodRun))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, released := time.Unix(0, 0), 0
+	return &Driver{Run: rf, Exec: f.exec,
+		Now:   func() time.Time { return now },
+		Sleep: func(d time.Duration) { now = now.Add(d) },
+		Quiesce: func(context.Context, string) (Hold, error) {
+			return Hold{Check: func() error { return nil },
+				Held:    func() error { return nil },
+				Release: func() error { released++; return nil }}, nil
+		}}, &released
+}
+
+func newFake(version string) *fake {
+	return &fake{selector: "blue", up: map[string]bool{"blue": true},
+		version: map[string]string{"blue": "1", "green": version}}
+}
+
+func TestSwap(t *testing.T) {
+	f := newFake("2")
+	d, released := driver(t, f)
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err != nil {
+		t.Fatal(err)
+	}
+	if f.selector != "green" || f.up["blue"] || !f.up["green"] || *released != 1 {
+		t.Fatalf("after swap: %+v released=%d", f, *released)
+	}
+}
+
+func TestSwapWrongVersionDoesNotFlip(t *testing.T) {
+	f := newFake("9")
+	d, _ := driver(t, f)
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
+		t.Fatal("want error")
+	}
+	if f.selector != "blue" {
+		t.Fatal("traffic moved")
+	}
+}
+
+func TestSwapFlipsBackWhenServiceDoesNotAnswer(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, released := driver(t, f)
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
+		t.Fatal("want error")
+	}
+	if f.selector != "blue" || !f.up["blue"] || f.up["green"] || *released != 1 {
+		t.Fatalf("after failed swap: %+v released=%d", f, *released)
+	}
+}
+
+func TestSwapNeedsQuiesce(t *testing.T) {
+	f := newFake("2")
+	d, _ := driver(t, f)
+	d.Quiesce = nil
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil || len(f.calls) != 0 {
+		t.Fatalf("want a refusal before any call, got %v after %d", err, len(f.calls))
+	}
+}
+
+// failPatch makes every patch containing want fail without taking effect.
+func failPatch(d *Driver, want string) {
+	inner := d.Exec
+	d.Exec = func(ctx context.Context, name string, args ...string) Read {
+		if strings.Contains(strings.Join(args, " "), want) {
+			return Read{Err: errors.New("403")}
+		}
+		return inner(ctx, name, args...)
+	}
+}
+
+func TestSwapOldSlotNotStoppedFlipsBack(t *testing.T) {
+	f := newFake("2")
+	d, released := driver(t, f)
+	failPatch(d, "patch spinapp "+d.Run.App("blue")+` --type=merge -p {"spec":{"replicas":0}}`)
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "FLIPPED BACK") {
+		t.Fatalf("err=%v", err)
+	}
+	if f.selector != "blue" || !f.up["blue"] || f.up["green"] || *released != 1 {
+		t.Fatalf("after flip back: %+v released=%d", f, *released)
+	}
+}
+
+// The grant is lost while the new slot will not stop: the tool says so and exits.
+func TestSwapNewSlotNotStoppedStaysQuiesced(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, released := driver(t, f)
+	failPatch(d, "patch spinapp "+d.Run.App("green")+` --type=merge -p {"spec":{"replicas":0}}`)
+	said := ""
+	d.Say = func(s string) { said += s }
+	quiesce := d.Quiesce
+	d.Quiesce = func(ctx context.Context, slot string) (Hold, error) {
+		h, err := quiesce(ctx, slot)
+		polls := 0
+		h.Held = func() error {
+			if polls++; polls > 8 {
+				return errors.New("refused")
+			}
+			return nil
+		}
+		return h, err
+	}
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "QUIESCE LOST") || *released != 0 {
+		t.Fatalf("released=%d err=%v", *released, err)
+	}
+	if !strings.Contains(said, "STILL RUNNING") {
+		t.Fatalf("said %q", said)
+	}
+}
+
+// The grant ends inside the first wait for the new slot: no waiting out wait_s.
+func TestSwapGrantEndsBeforeWaitDeadline(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, released := driver(t, f)
+	d.Run.WaitS = 600
+	failPatch(d, "patch spinapp "+d.Run.App("green")+` --type=merge -p {"spec":{"replicas":0}}`)
+	said, lapsed := "", false
+	d.Say = func(s string) { said += s }
+	quiesce, sleep := d.Quiesce, d.Sleep
+	var slept time.Duration
+	d.Sleep = func(n time.Duration) { slept += n; sleep(n) }
+	d.Quiesce = func(ctx context.Context, slot string) (Hold, error) {
+		h, err := quiesce(ctx, slot)
+		h.Held = func() error {
+			// Ends once the service wait (600 s) is over and 5 s more have passed.
+			if slept > 605*time.Second {
+				lapsed = true
+				return errors.New("session ended")
+			}
+			return nil
+		}
+		return h, err
+	}
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "QUIESCE LOST") || !lapsed || *released != 0 {
+		t.Fatalf("released=%d err=%v", *released, err)
+	}
+	if said != "" || slept > 620*time.Second {
+		t.Fatalf("slept %v, said %q", slept, said)
+	}
+}
+
+// The new slot stops late: the tool waits, then finishes the flip back.
+func TestSwapStuckThenGoneFinishesFlipBack(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, released := driver(t, f)
+	d.Say = func(string) {}
+	stop := "patch spinapp " + d.Run.App("green") + ` --type=merge -p {"spec":{"replicas":0}}`
+	start := "patch spinapp " + d.Run.App("blue") + ` --type=merge -p {"spec":{"replicas":1}}`
+	inner, failures, startedEarly := d.Exec, 10, false
+	d.Exec = func(ctx context.Context, name string, args ...string) Read {
+		line := strings.Join(args, " ")
+		if strings.Contains(line, stop) && failures > 0 {
+			failures--
+			return Read{Err: errors.New("403")}
+		}
+		if strings.Contains(line, start) && f.up["green"] {
+			startedEarly = true
+		}
+		return inner(ctx, name, args...)
+	}
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "FLIPPED BACK") {
+		t.Fatalf("err=%v", err)
+	}
+	if startedEarly || f.up["green"] || !f.up["blue"] || *released != 1 {
+		t.Fatalf("early=%v %+v released=%d", startedEarly, f, *released)
+	}
+}
+
+func TestRollbackChecksTheTarget(t *testing.T) {
+	d, _ := driver(t, newFake("2"))
+	wire, schema, slot, other, two, one, seq := 1, 3, "blue", 4, 2, 1, 1
+	live := BackendInfo{BusID: "id", WireMajor: &wire, StoreSchema: &schema, Slot: &slot,
+		Trust: Trust{LedgerKey: "l", CheckpointKey: "c", WitnessKeys: []string{"w"},
+			Admins: []string{"a", "b", "c", "d"}, AdminThreshold: &two, AdminsSeq: &seq, AdminsHead: "h"}}
+	if err := d.Return(live, live, "blue"); err != nil {
+		t.Fatalf("same backend: %v", err)
+	}
+	for name, change := range map[string]func(*BackendInfo){
+		"bus_id":       func(b *BackendInfo) { b.BusID = "elsewhere" },
+		"wire_major":   func(b *BackendInfo) { b.WireMajor = &other },
+		"store_schema": func(b *BackendInfo) { b.StoreSchema = &other },
+		"trust":        func(b *BackendInfo) { b.AdminThreshold = &other },
+	} {
+		back := live
+		change(&back)
+		if err := d.Return(live, back, "blue"); err == nil {
+			t.Errorf("%s differs: accepted", name)
+		}
+	}
+	// Equal on both sides is not enough: absent or weak values are refused.
+	for name, trust := range map[string]Trust{
+		"empty":       {},
+		"threshold 1": func() Trust { w := live.Trust; w.AdminThreshold = &one; return w }(),
+	} {
+		weak := live
+		weak.Trust = trust
+		if err := d.Return(weak, weak, "blue"); err == nil {
+			t.Errorf("both %s: accepted", name)
+		}
+	}
+}

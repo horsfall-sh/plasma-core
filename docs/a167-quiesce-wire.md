@@ -75,8 +75,17 @@ witness values are the public keys this process loaded from its config.
 
 The driver is a one-shot Job; it renews the 30 s grant while it runs. On any failure after
 `quiesce` it flips back: route to the old slot, stop the new one, and **only once the new slot is
-confirmed stopped** `unquiesce` the old one. The driver does not alert: it exits non-zero, and
-whoever applied the Job watches it and rings urgent.
+confirmed stopped** `unquiesce` the old one. If the new slot cannot be stopped, the old slot stays
+quiesced only while the grant can still be renewed, and the driver prints the manual steps. The driver aims to finish the switch, or start the flip back, within 90 s of the first quiesce;
+a probe takes up to 10 s, so a flip back can start at about 100 s.
+A grant cannot be held for ever: the server caps a
+session at 120 s (budget 180 s, 4 sessions per 10 min per key). If the grant ends while the new slot
+still has pods, the driver prints the manual steps, saying the old slot can write, and exits non-zero. The driver does not alert: it exits non-zero,
+and whoever applied the Job watches it and rings urgent.
+
+**Rollback needs the trust fields.** `rollback` refuses a target that lacks any trust value, has an
+admin threshold under 2, or differs from the live backend. A backend built without those fields
+cannot be rolled back to with this tool.
 
 ## OPEN risk: two writable slots (blocks production switching)
 
