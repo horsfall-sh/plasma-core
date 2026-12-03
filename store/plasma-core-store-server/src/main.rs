@@ -98,6 +98,14 @@ fn run() -> Result<(), String> {
         Err(_) => limits::MAX_STREAMS,
     };
 
+    // A-167 store fence: `1` refuses every write unless the fence row names the caller's slot.
+    let require_fence = match std::env::var("PLASMA_CORE_STORE_REQUIRE_FENCE") {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(v) if v == "0" => false,
+        Ok(v) if v == "1" => true,
+        _ => return Err("PLASMA_CORE_STORE_REQUIRE_FENCE must be 0 or 1".into()),
+    };
+
     // Before the database, so a signal during a slow open is remembered rather than fatal.
     install_handlers()?;
 
@@ -114,6 +122,7 @@ fn run() -> Result<(), String> {
             identities: Identities::File(PathBuf::from(&identities)),
             database_name: database_name.clone(),
             max_streams,
+            require_fence,
         })
         .map_err(|e| e.to_string())?,
     );

@@ -76,16 +76,22 @@ pub fn world(name: &str) -> World {
 
 /// The same, with a chosen bound on the stream table.
 pub fn world_with(name: &str, max_streams: usize) -> World {
-    spawn(name, max_streams, false)
+    spawn(name, max_streams, false, false)
 }
 
 /// The same, with the two identities written to a file the server reads — the only shape in which
 /// a reload means anything, because `Identities::Fixed` has no file to re-read.
 pub fn world_on_disk(name: &str) -> World {
-    spawn(name, 8, true)
+    spawn(name, 8, true, false)
 }
 
-fn spawn(name: &str, max_streams: usize, on_disk: bool) -> World {
+/// A server configured with `require_fence`.
+#[allow(dead_code)]
+pub fn world_requiring_fence(name: &str) -> World {
+    spawn(name, 8, false, true)
+}
+
+fn spawn(name: &str, max_streams: usize, on_disk: bool, require_fence: bool) -> World {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("test dir");
@@ -122,6 +128,7 @@ fn spawn(name: &str, max_streams: usize, on_disk: bool) -> World {
             },
             database_name: DATABASE.to_string(),
             max_streams,
+            require_fence,
         })
         .expect("the server opens"),
     );

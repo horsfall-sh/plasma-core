@@ -63,6 +63,9 @@ pub enum Grant {
     Tx,
     /// `schema` — the `CREATE TABLE IF NOT EXISTS …` statements of `SCHEMA`.
     Schema,
+    /// `flipback` — the A-167 driver token: `FENCE_ADVANCE` back to the previous slot, nothing
+    /// else. Derived from no statement, so `bus_role` never holds it.
+    Flipback,
 }
 
 impl std::fmt::Display for Grant {
@@ -72,6 +75,7 @@ impl std::fmt::Display for Grant {
             Grant::Write(t) => write!(f, "{t}:write"),
             Grant::Tx => f.write_str("tx"),
             Grant::Schema => f.write_str("schema"),
+            Grant::Flipback => f.write_str("flipback"),
         }
     }
 }
@@ -90,6 +94,7 @@ impl Grant {
         match s {
             "tx" => return Some(Grant::Tx),
             "schema" => return Some(Grant::Schema),
+            "flipback" => return Some(Grant::Flipback),
             _ => {}
         }
         let (table, verb) = s.rsplit_once(':')?;
@@ -119,6 +124,22 @@ const FORBIDDEN: [&str; 7] = [
     "vacuum",
 ];
 
+const OPEN_STAMPS: [&str; 2] = [
+    "INSERT OR IGNORE INTO meta(key, value) VALUES ('nonce_epoch', ?1)",
+    "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_v', 53)",
+];
+
+/// A-167 store fence: how a statement is treated when the caller's slot is not the active one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FenceClass {
+    /// Reads, transaction control, `CREATE TABLE IF NOT EXISTS`, the open stamps.
+    Free,
+    /// Needs the active slot.
+    Write,
+    /// `CREATE INDEX IF NOT EXISTS`: free only if that index already exists (then a no-op).
+    Index(String),
+}
+
 /// One allowed statement: its parsed form, how many `?n` parameters it binds, and the grants it
 /// needs. The grants are derived from `stmt` at startup, so they cannot drift from it.
 struct Template {
@@ -145,6 +166,7 @@ impl Allowlist {
             .iter()
             .copied()
             .chain(plasma_core_store::sql::SCHEMA.iter().copied())
+            .chain([plasma_core_store::sql::FENCE_ADVANCE])
         {
             let stmt = parse_one(sql)?;
             shape_ok(&stmt).map_err(|e| Refused(format!("template {sql:?} would be refused: {e}")))?;
@@ -188,6 +210,31 @@ impl Allowlist {
             return Err(refuse("argument count does not match the statement's parameters"));
         }
         Ok(&matched.grants)
+    }
+
+    /// A-167: is this the fence advance statement?
+    pub fn is_advance(&self, sql: &str) -> bool {
+        parse_one(sql).is_ok_and(|s| parse_one(plasma_core_store::sql::FENCE_ADVANCE).is_ok_and(|a| a == s))
+    }
+
+    /// A-167: what the fence asks of a statement the allowlist has already accepted.
+    pub fn fence_class(&self, sql: &str) -> FenceClass {
+        let Ok(stmt) = parse_one(sql) else {
+            return FenceClass::Write;
+        };
+        // the two stamps `SpinStores::open` sends; both are no-ops on a stamped store
+        if OPEN_STAMPS.iter().any(|s| parse_one(s).is_ok_and(|t| t == stmt)) {
+            return FenceClass::Free;
+        }
+        if let Stmt::CreateIndex { idx_name, .. } = &stmt {
+            return FenceClass::Index(idx_name.name.as_str().to_string());
+        }
+        let writes = self
+            .templates
+            .iter()
+            .find(|t| t.stmt == stmt)
+            .is_none_or(|t| t.grants.iter().any(|g| matches!(g, Grant::Write(_))));
+        if writes { FenceClass::Write } else { FenceClass::Free }
     }
 
     /// Every template's SQL beside the grants derived for it, for the test that asserts the table
@@ -553,5 +600,42 @@ mod tests {
         assert_eq!(param_count("COMMIT"), 0);
         assert_eq!(param_count("SELECT ?"), usize::MAX);
         assert_eq!(param_count("SELECT :name"), usize::MAX);
+    }
+}
+
+#[cfg(test)]
+mod fence_tests {
+    use super::*;
+
+    /// A schema bump changes the stamp's literal; this fails until `OPEN_STAMPS` follows.
+    #[test]
+    fn open_stamps_are_wire_templates() {
+        for stamp in OPEN_STAMPS {
+            assert!(plasma_core_store::sql::templates::WIRE.contains(&stamp), "{stamp}");
+        }
+    }
+
+    /// A-167 condition (b): no served statement can write the fence row or its marker.
+    #[test]
+    fn no_template_writes_fence_state() {
+        let wire = plasma_core_store::sql::templates::WIRE.iter();
+        for sql in wire.chain(plasma_core_store::sql::SCHEMA.iter()) {
+            let lower = sql.to_ascii_lowercase();
+            if lower.starts_with("select") {
+                continue;
+            }
+            assert!(!lower.contains("fence"), "{sql}");
+            // a meta write names its key as a literal or a literal prefix, never a bare parameter
+            if lower.contains("into meta") || lower.contains("from meta") || lower.contains("update meta") {
+                let keys = [
+                    "'quiesce_row_' ||",
+                    "'quiesce_journal_' ||",
+                    "'checkpoint'",
+                    "'nonce_epoch'",
+                    "'schema_v'",
+                ];
+                assert!(keys.iter().any(|k| sql.contains(k)), "{sql}");
+            }
+        }
     }
 }

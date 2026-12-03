@@ -154,7 +154,7 @@ fn expand(caps: &str) -> Vec<Grant> {
         match Grant::parse(entry) {
             Some(grant) => grants.push(grant),
             None => fail(&format!(
-                "{entry:?} is not a grant: use <table>:read, <table>:write, tx, schema, or the role `bus`"
+                "{entry:?} is not a grant: use <table>:read, <table>:write, tx, schema, flipback, or the role `bus`"
             )),
         }
     }

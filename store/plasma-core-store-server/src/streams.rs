@@ -25,6 +25,10 @@ use std::time::Instant;
 pub struct Stream {
     pub conn: turso::Connection,
     pub identity: Identity,
+    /// The opener's `slot` claim: a baton is owned by (identity, slot).
+    pub slot: Option<String>,
+    /// Set by a fence refusal: nothing more runs on this stream.
+    pub fenced: std::cell::Cell<bool>,
     pub last_used: Instant,
 }
 
@@ -95,9 +99,9 @@ impl Streams {
     ///
     /// The identity must match the one the stream was opened for. The baton is removed either way:
     /// a presented baton is spent, so a replay of it finds nothing.
-    pub fn take(&mut self, baton: &str, identity: &Identity) -> Result<Stream, BatonError> {
+    pub fn take(&mut self, baton: &str, identity: &Identity, slot: Option<&str>) -> Result<Stream, BatonError> {
         let stream = self.live.remove(baton).ok_or(BatonError::Unknown)?;
-        if &stream.identity != identity {
+        if &stream.identity != identity || stream.slot.as_deref() != slot {
             // Rolled back here and not put back, because a baton that has reached another
             // identity is not one to keep serving — and the holder must not be left with a write
             // lock held by a stream nobody can name any more. (S15: this is the rollback the

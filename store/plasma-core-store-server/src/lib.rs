@@ -36,9 +36,9 @@ pub mod streams;
 use auth::{Authenticated, Identity, Keys};
 use protocol::{
     Batch, BatchResult, Col, Cond, CursorEntry, CursorHead, CursorReq, Error, PipelineReq, PipelineResp, Stmt,
-    StreamReq, StreamResp, StreamResult,
+    StreamReq, StreamResp, StreamResult, Value,
 };
-use sql::{Allowlist, Grant};
+use sql::{Allowlist, FenceClass, Grant};
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -104,9 +104,12 @@ pub struct Config {
     pub identities: Identities,
     pub database_name: String,
     pub max_streams: usize,
+    /// A-167: arm the fence regardless of the database, so a lost marker cannot disarm it.
+    pub require_fence: bool,
 }
 
 pub struct Server {
+    require_fence: bool,
     db: turso::Database,
     allow: Allowlist,
     /// Swapped wholesale by `SIGHUP`, so revoking an identity costs a signal rather than a
@@ -170,7 +173,60 @@ impl Server {
             identities_path,
             streams: Mutex::new(Streams::new(cfg.max_streams)),
             database_name: cfg.database_name,
+            require_fence: cfg.require_fence,
         })
+    }
+
+    /// Operator path (never on the wire): make `slot` the active writer and set the marker.
+    /// `epoch` must be higher than any this database has used.
+    pub fn fence_arm(&self, slot: &str, epoch: i64) -> Result<(), Error> {
+        if slot != "blue" && slot != "green" {
+            return Err(Error::new("fenced", "slot must be blue or green"));
+        }
+        let conn = self.db.connect().map_err(|e| exec::engine_error(&e))?;
+        control(
+            &conn,
+            "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+        )?;
+        control(&conn, "BEGIN IMMEDIATE")?;
+        let done = (|| {
+            let used = first(
+                &conn,
+                "SELECT MAX(epoch) FROM (SELECT epoch FROM fence UNION ALL SELECT value FROM meta WHERE key = 'fence_epoch')",
+                &[],
+            )?;
+            if matches!(used, Some(Value::Integer(used)) if used >= epoch) {
+                return Err(Error::new("fenced", "epoch already used"));
+            }
+            let args = [Value::Text(slot.into()), Value::Integer(epoch)];
+            exec::run(
+                &conn,
+                "INSERT OR REPLACE INTO fence(id, slot, epoch) VALUES (1, ?1, ?2)",
+                &args,
+                false,
+            )?;
+            control(
+                &conn,
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('fence_armed', 1)",
+            )
+        })();
+        control(&conn, if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        done
+    }
+
+    /// Operator path: remove the marker and the row, keeping the highest epoch used.
+    pub fn fence_disarm(&self) -> Result<(), Error> {
+        let conn = self.db.connect().map_err(|e| exec::engine_error(&e))?;
+        control(&conn, "BEGIN IMMEDIATE")?;
+        let done = [
+            "INSERT OR REPLACE INTO meta(key, value) SELECT 'fence_epoch', epoch FROM fence WHERE id = 1",
+            "DELETE FROM fence",
+            "DELETE FROM meta WHERE key = 'fence_armed'",
+        ]
+        .iter()
+        .try_for_each(|sql| control(&conn, sql));
+        control(&conn, if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        done
     }
 
     /// The audience every token presented to this server must carry.
@@ -254,7 +310,7 @@ impl Server {
     }
 
     /// A new connection for a new stream, with the pragmas and the busy timeout set.
-    fn new_stream(&self, identity: &Identity) -> Result<Stream, Error> {
+    fn new_stream(&self, identity: &Identity, slot: Option<&str>) -> Result<Stream, Error> {
         if self.streams.lock().expect("stream table").is_full() {
             return Err(Error::new("PLASMA_CORE_REFUSED", BatonError::TooMany.message()));
         }
@@ -265,6 +321,8 @@ impl Server {
         Ok(Stream {
             conn,
             identity: identity.clone(),
+            slot: slot.map(str::to_string),
+            fenced: Default::default(),
             last_used: Instant::now(),
         })
     }
@@ -300,7 +358,7 @@ impl Server {
             return http::Response::text(403, &format!("not permitted: {grant}"));
         }
 
-        let stream = match self.resume(req.baton.as_deref(), &who.identity) {
+        let stream = match self.resume(req.baton.as_deref(), who) {
             Ok(s) => s,
             Err(e) => return self.one_error(e),
         };
@@ -315,7 +373,7 @@ impl Server {
                 continue;
             }
             match request {
-                StreamReq::Batch { batch } => match self.run_batch(&stream, batch) {
+                StreamReq::Batch { batch } => match self.run_batch(&stream, batch, who) {
                     Ok(result) => results.push(StreamResult::Ok {
                         response: StreamResp::Batch { result },
                     }),
@@ -352,7 +410,7 @@ impl Server {
         )
     }
 
-    fn run_batch(&self, stream: &Stream, batch: &Batch) -> Result<BatchResult, Error> {
+    fn run_batch(&self, stream: &Stream, batch: &Batch, who: &Authenticated) -> Result<BatchResult, Error> {
         if batch.replication_index.is_some() {
             return Err(Error::new("PLASMA_CORE_REFUSED", "replication is not served"));
         }
@@ -374,7 +432,7 @@ impl Server {
                 step_errors.push(None);
                 continue;
             }
-            match self.run_stmt(stream, &step.stmt) {
+            match self.run_stmt(stream, &step.stmt, who) {
                 Ok(done) => {
                     step_results.push(Some(done.into_stmt_result()));
                     step_errors.push(None);
@@ -401,7 +459,7 @@ impl Server {
         if let Some(grant) = self.permission_gap(req.batch.steps.iter().map(|s| &s.stmt), who) {
             return http::Response::text(403, &format!("not permitted: {grant}"));
         }
-        let stream = match self.resume(req.baton.as_deref(), &who.identity) {
+        let stream = match self.resume(req.baton.as_deref(), who) {
             Ok(s) => s,
             Err(e) => return self.cursor_body(None, vec![CursorEntry::Error { error: e.message }]),
         };
@@ -421,7 +479,7 @@ impl Server {
                     error: "a condition on a single step".into(),
                 }]
             } else {
-                match self.run_stmt(&stream, &step.stmt) {
+                match self.run_stmt(&stream, &step.stmt, who) {
                     Ok(done) => {
                         let mut out = vec![CursorEntry::StepBegin {
                             step: 0,
@@ -514,15 +572,16 @@ impl Server {
     }
 
     /// Resume the stream a baton names, or open a new one when there is no baton.
-    fn resume(&self, baton: Option<&str>, who: &Identity) -> Result<Stream, Error> {
+    fn resume(&self, baton: Option<&str>, who: &Authenticated) -> Result<Stream, Error> {
+        let slot = who.slot.as_deref();
         match baton {
             Some(baton) => {
                 let mut table = self.streams.lock().expect("stream table");
                 table
-                    .take(baton, who)
+                    .take(baton, &who.identity, slot)
                     .map_err(|e: BatonError| Error::new("PLASMA_CORE_NO_STREAM", e.message()))
             }
-            None => self.new_stream(who),
+            None => self.new_stream(&who.identity, slot),
         }
     }
 
@@ -548,11 +607,23 @@ impl Server {
     /// borrowing the moment this returns, and a token by definition does not hold the grant it is
     /// missing — so there is nothing longer-lived to point at.
     fn permission_gap<'a>(&self, stmts: impl Iterator<Item = &'a Stmt>, who: &Authenticated) -> Option<Grant> {
+        // A flipback token is that grant alone, with no slot, and reaches one statement.
+        let flipback = who.grants.contains(&Grant::Flipback);
+        let pure = who.grants.len() == 1 && who.slot.is_none();
         for stmt in stmts {
             let Ok(needed) = self.allow.check(&stmt.sql, stmt.args.len()) else {
                 continue;
             };
-            if let Some(missing) = who.missing(needed) {
+            let missing = if flipback {
+                let permitted = pure && self.allow.is_advance(&stmt.sql);
+                if !permitted {
+                    eprintln!("store flipback REFUSED identity={:?}: not permitted", who.identity);
+                }
+                (!permitted).then(|| needed.first()).flatten()
+            } else {
+                who.missing(needed)
+            };
+            if let Some(missing) = missing {
                 // Found by identity, named by grant: the request log says who, the body says only
                 // what was wanted, and neither says what else the token holds (S16).
                 return Some(missing.clone());
@@ -562,7 +633,7 @@ impl Server {
     }
 
     /// One statement: refuse what we do not serve, then run what we do.
-    fn run_stmt(&self, stream: &Stream, stmt: &Stmt) -> Result<exec::Executed, Error> {
+    fn run_stmt(&self, stream: &Stream, stmt: &Stmt, who: &Authenticated) -> Result<exec::Executed, Error> {
         if stmt.sql_id.is_some() {
             return Err(Error::new("PLASMA_CORE_REFUSED", "stored SQL is not served"));
         }
@@ -580,7 +651,110 @@ impl Server {
             return Err(Error::new("PLASMA_CORE_REFUSED", refused.0));
         }
         let want_rows = stmt.want_rows.unwrap_or(true);
-        exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows)
+        let advance = self.allow.is_advance(&stmt.sql);
+        if advance
+            && !who.grants.contains(&Grant::Flipback)
+            && !matches!(stmt.args.first(), Some(Value::Text(s)) if s == "blue" || s == "green")
+        {
+            return Err(Error::new("fenced", "slot must be blue or green"));
+        }
+        if who.grants.contains(&Grant::Flipback) {
+            // the gate let only the advance through; checked again where it runs
+            if !advance {
+                return Err(Error::new("flipback", "flipback: statement not permitted"));
+            }
+            let from = active_slot(&stream.conn).ok().flatten();
+            let out = flipback(&stream.conn, stmt, want_rows, now_secs());
+            match &out {
+                Ok(_) => eprintln!(
+                    "store flipback USED identity={:?} from={from:?} args={:?}",
+                    who.identity, stmt.args
+                ),
+                Err(e) => eprintln!(
+                    "store flipback REFUSED identity={:?} from={from:?} args={:?}: {}",
+                    who.identity, stmt.args, e.message
+                ),
+            }
+            return out;
+        }
+        self.run_fenced(stream, stmt, want_rows)
+    }
+
+    /// A-167 store fence. Unarmed (no `meta.fence_armed` and no `fence` row) runs as before.
+    /// Armed, a write needs the stream's slot to be the row's slot, decided under the write lock:
+    /// an open transaction holds it (`BEGIN IMMEDIATE`), an autocommit write is wrapped in one.
+    fn run_fenced(&self, stream: &Stream, stmt: &Stmt, want_rows: bool) -> Result<exec::Executed, Error> {
+        let run = || {
+            let done = exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows)?;
+            // the server's clock, in the same transaction, starts the flip-back window
+            if done.affected == 1 && self.allow.is_advance(&stmt.sql) {
+                let at = [Value::Integer(now_secs())];
+                let stamp = "UPDATE fence SET advanced_at = ?1 WHERE id = 1";
+                if let Err(e) = exec::run(&stream.conn, stamp, &at, false) {
+                    stream.fenced.set(true);
+                    return Err(e);
+                }
+            }
+            Ok(done)
+        };
+        // a rollback is always allowed
+        if stmt
+            .sql
+            .trim_start()
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("ROLLBACK"))
+        {
+            return run();
+        }
+        if stream.fenced.get() {
+            return Err(Error::new(
+                "fenced",
+                "fenced: an earlier statement on this stream was refused",
+            ));
+        }
+        let class = self.allow.fence_class(&stmt.sql);
+        if class == FenceClass::Free {
+            return run();
+        }
+        let own_tx = stream.conn.is_autocommit().map_err(|e| exec::engine_error(&e))?;
+        if own_tx {
+            control(&stream.conn, "BEGIN IMMEDIATE")?;
+        }
+        // armed and the row are both read under the write lock, so arming cannot slip in between
+        let allowed = (|| -> Result<bool, Error> {
+            if !(self.require_fence || fence_armed(&stream.conn)?) {
+                // an unarmed store has no row, so an advance here changes nothing
+                return Ok(true);
+            }
+            if let FenceClass::Index(name) = &class
+                && index_exists(&stream.conn, name)?
+            {
+                return Ok(true);
+            }
+            Ok(stream.slot.is_some() && active_slot(&stream.conn)? == stream.slot)
+        })();
+        let out = match allowed {
+            Ok(true) => run(),
+            Ok(false) => {
+                stream.fenced.set(true);
+                Err(Error::new("fenced", "fenced: this slot is not the active writer"))
+            }
+            // unreadable fence state refuses
+            Err(e) => {
+                stream.fenced.set(true);
+                Err(e)
+            }
+        };
+        if stream.fenced.get() {
+            // nothing of a refused transaction is committed
+            control(&stream.conn, "ROLLBACK")?;
+        } else if own_tx {
+            let end = control(&stream.conn, if out.is_ok() { "COMMIT" } else { "ROLLBACK" });
+            if out.is_ok() {
+                end?;
+            }
+        }
+        out
     }
 
     fn one_error(&self, error: Error) -> http::Response {
@@ -604,6 +778,105 @@ impl Server {
 }
 
 // ---- small shared helpers ------------------------------------------------------------------
+
+fn control(conn: &turso::Connection, sql: &str) -> Result<(), Error> {
+    exec::run(conn, sql, &[], false).map(|_| ())
+}
+
+fn first(conn: &turso::Connection, sql: &str, args: &[Value]) -> Result<Option<Value>, Error> {
+    let done = exec::run(conn, sql, args, true)?;
+    Ok(done.rows.into_iter().next().and_then(|r| r.into_iter().next()))
+}
+
+/// Longest time after an advance in which the driver token may undo it.
+const FLIPBACK_WINDOW_SECS: i64 = 900;
+
+/// Why the driver token may not move the row to `target`; `Ok` when it may.
+fn flipback_rule(target: &Value, prev: &Value, advanced_at: &Value, now: i64) -> Result<(), &'static str> {
+    let (Value::Text(target), Value::Text(prev)) = (target, prev) else {
+        return Err("no advance to undo");
+    };
+    if target != prev {
+        return Err("not the previous slot");
+    }
+    match advanced_at {
+        Value::Integer(at) if (0..=FLIPBACK_WINDOW_SECS).contains(&(now - at)) => Ok(()),
+        _ => Err("outside the window after the last advance"),
+    }
+}
+
+/// The driver token's advance, in its own transaction. Success clears `prev`, so it cannot be
+/// used to flip again.
+fn flipback(conn: &turso::Connection, stmt: &Stmt, want_rows: bool, now: i64) -> Result<exec::Executed, Error> {
+    let refuse = |why: &str| Error::new("flipback", format!("flipback: {why}"));
+    if !conn.is_autocommit().map_err(|e| exec::engine_error(&e))? {
+        return Err(refuse("not inside a transaction"));
+    }
+    control(conn, "BEGIN IMMEDIATE")?;
+    let done = (|| {
+        if !table_exists(conn, "fence")? {
+            return Err(refuse("the fence is not armed"));
+        }
+        let sql = "SELECT prev, advanced_at FROM fence WHERE id = 1";
+        let row = exec::run(conn, sql, &[], true)?.rows.into_iter().next();
+        let (Some(row), Some(target)) = (row, stmt.args.first()) else {
+            return Err(refuse("the fence is not armed"));
+        };
+        let [prev, advanced_at] = row.as_slice() else {
+            return Err(refuse("unreadable fence row"));
+        };
+        flipback_rule(target, prev, advanced_at, now).map_err(refuse)?;
+        let done = exec::run(conn, &stmt.sql, &stmt.args, want_rows)?;
+        if done.affected != 1 {
+            return Err(refuse("epoch is not the expected one"));
+        }
+        control(conn, "UPDATE fence SET prev = NULL, advanced_at = NULL WHERE id = 1")?;
+        Ok(done)
+    })();
+    match done {
+        Ok(done) => {
+            control(conn, "COMMIT")?;
+            Ok(done)
+        }
+        Err(e) => {
+            control(conn, "ROLLBACK")?;
+            Err(e)
+        }
+    }
+}
+
+fn schema_has(conn: &turso::Connection, kind: &str, name: &str) -> Result<bool, Error> {
+    let sql = "SELECT 1 FROM sqlite_schema WHERE type = ?1 AND name = ?2";
+    let args = [Value::Text(kind.into()), Value::Text(name.into())];
+    Ok(first(conn, sql, &args)?.is_some())
+}
+
+fn table_exists(conn: &turso::Connection, name: &str) -> Result<bool, Error> {
+    schema_has(conn, "table", name)
+}
+
+fn index_exists(conn: &turso::Connection, name: &str) -> Result<bool, Error> {
+    schema_has(conn, "index", name)
+}
+
+/// The row's slot; `None` when there is no readable row.
+fn active_slot(conn: &turso::Connection) -> Result<Option<String>, Error> {
+    if !table_exists(conn, "fence")? {
+        return Ok(None);
+    }
+    Ok(match first(conn, "SELECT slot FROM fence WHERE id = 1", &[])? {
+        Some(Value::Text(value)) => Some(value),
+        _ => None,
+    })
+}
+
+/// Armed when the marker or the row is there: a marker with no row refuses every write.
+fn fence_armed(conn: &turso::Connection) -> Result<bool, Error> {
+    if table_exists(conn, "meta")? && first(conn, "SELECT 1 FROM meta WHERE key = 'fence_armed'", &[])?.is_some() {
+        return Ok(true);
+    }
+    Ok(active_slot(conn)?.is_some())
+}
 
 /// Seconds since the Unix epoch. A clock that is before the epoch is a broken clock, and token
 /// checks would be meaningless, so it is treated as 0 and every token then looks expired.
@@ -667,3 +940,38 @@ pub fn b64url_decode(text: &str) -> Result<Vec<u8>, auth::AuthError> {
 
 /// Make `Value` reachable for tests that build requests.
 pub use protocol::Value as WireValue;
+
+#[cfg(test)]
+mod flipback_rule_tests {
+    use super::*;
+
+    #[test]
+    fn only_to_the_previous_slot_within_the_window() {
+        let blue = Value::Text("blue".into());
+        let green = Value::Text("green".into());
+        let at = Value::Integer(1000);
+        assert!(flipback_rule(&blue, &blue, &at, 1000).is_ok());
+        assert!(flipback_rule(&blue, &blue, &at, 1900).is_ok());
+        assert!(flipback_rule(&blue, &blue, &at, 1901).is_err());
+        assert!(flipback_rule(&blue, &blue, &at, 999).is_err());
+        assert!(flipback_rule(&green, &blue, &at, 1000).is_err());
+        assert!(flipback_rule(&blue, &Value::Null, &at, 1000).is_err());
+        assert!(flipback_rule(&blue, &blue, &Value::Null, 1000).is_err());
+    }
+}
+
+#[cfg(test)]
+mod fence_state_tests {
+    use super::*;
+
+    #[test]
+    fn a_marker_with_no_row_is_armed_with_no_writer() {
+        let db = drive(turso::Builder::new_local(":memory:").build()).expect("db");
+        let conn = db.connect().expect("conn");
+        control(&conn, "CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER)").expect("meta");
+        assert!(!fence_armed(&conn).expect("read"));
+        control(&conn, "INSERT INTO meta(key, value) VALUES ('fence_armed', 1)").expect("marker");
+        assert!(fence_armed(&conn).expect("read"));
+        assert_eq!(active_slot(&conn).expect("read"), None);
+    }
+}

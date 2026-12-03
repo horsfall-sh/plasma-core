@@ -37,7 +37,7 @@ fn params(sql: &str) -> usize {
 #[test]
 fn the_table_and_the_schema_together_are_the_allowlist() {
     let allow = allowlist();
-    let schema_statements = plasma_core_store::sql::SCHEMA.len();
+    let schema_statements = plasma_core_store::sql::SCHEMA.len() + 1;
     assert_eq!(
         allow.len(),
         plasma_core_store::sql::templates::WIRE.len() + schema_statements,
