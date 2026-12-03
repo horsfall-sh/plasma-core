@@ -38,6 +38,7 @@ type fake struct {
 	up           map[string]bool
 	version      map[string]string
 	serviceBroke bool
+	createRace   bool // another writer creates the slot first
 	calls        []string
 }
 
@@ -76,6 +77,9 @@ func (f *fake) exec(_ context.Context, _ string, args ...string) Read {
 		f.up[slotOf()] = false
 		return Read{}
 	case strings.Contains(line, "create -f"):
+		if f.createRace {
+			f.up[slotOf()] = true
+		}
 		if f.up[slotOf()] {
 			return Read{Err: errors.New("AlreadyExists")}
 		}
@@ -344,5 +348,17 @@ func TestSwapRefusesPresentIdleSlot(t *testing.T) {
 	calls := strings.Join(f.calls, "\n")
 	if strings.Contains(calls, "delete spinapp") || strings.Contains(calls, "create -f") {
 		t.Fatalf("changed: %q", f.calls)
+	}
+}
+
+func TestSwapKeepsASlotItDidNotCreate(t *testing.T) {
+	f := newFake("2")
+	f.createRace = true
+	d, _ := driver(t, f)
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
+		t.Fatal("want error")
+	}
+	if calls := strings.Join(f.calls, "\n"); strings.Contains(calls, "delete spinapp") {
+		t.Fatalf("deleted: %q", f.calls)
 	}
 }

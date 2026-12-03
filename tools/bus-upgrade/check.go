@@ -93,13 +93,25 @@ func verdict(ok bool) Verdict {
 	return Fail
 }
 
+// firstError is the first stderr line that is not a server warning: a warning
+// printed ahead of the error would hide its reason.
+func firstError(stderr string) string {
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	for _, l := range lines {
+		if !strings.HasPrefix(l, "Warning:") {
+			return l
+		}
+	}
+	return lines[0]
+}
+
 // Run executes one child without a shell, so the exit status is the command's own.
 func Run(ctx context.Context, name string, args ...string) Read {
 	var out, errb bytes.Buffer
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		first, _, _ := strings.Cut(strings.TrimSpace(errb.String()), "\n")
+		first := firstError(errb.String())
 		return Read{Out: out.String(), Err: fmt.Errorf("%w: %s", err, first)}
 	}
 	return Read{Out: out.String()}

@@ -198,6 +198,11 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 		return 0, errors.Join(cause, d.stop(context.WithoutCancel(ctx), to))
 	}
 	if err := d.start(ctx, to, d.TargetFile); err != nil {
+		// The object appeared after the stopped read: it is not this run's to delete.
+		// Any other failure may have landed (a timed-out create), so it is deleted.
+		if strings.Contains(err.Error(), "AlreadyExists") {
+			return 0, err
+		}
 		return stopIdle(err)
 	}
 	if err := d.wait(to+" ready", func() error { _, err := d.PodInfo(ctx, to); return err }); err != nil {
