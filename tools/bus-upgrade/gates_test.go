@@ -27,6 +27,7 @@ func TestPreFlip(t *testing.T) {
 		"threshold one":  {pod: onClaim, goID: "m", edit: func(d *Driver) { d.AdminThreshold = threshold(1, nil) }},
 		"unread admins":  {pod: onClaim, goID: "m", edit: func(d *Driver) { d.AdminThreshold = threshold(2, errors.New("no pin")) }},
 		"no reader":      {pod: onClaim, goID: "m", edit: func(d *Driver) { d.AdminThreshold = nil }},
+		"declared admin": {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Declares.AdminKeyHeld = &yes }},
 		"silent":         {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Declares = nil }},
 		"no prediction":  {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Prediction.Text = "" }},
 		"no agents":      {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Agents = nil }},
@@ -37,7 +38,7 @@ func TestPreFlip(t *testing.T) {
 		"no GO":          {pod: onClaim},
 	} {
 		d := &Driver{AdminThreshold: threshold(2, nil), Run: RunFile{
-			Declares:   &Declares{RotatesKey: &no, ClonesStore: &no},
+			Declares:   &Declares{RotatesKey: &no, ClonesStore: &no, AdminKeyHeld: &no, AdminThreshold: &one},
 			Prediction: Prediction{Text: "swap under 5 s", Msg: "p1"},
 			Agents: []Agent{{Name: "a", Namespace: "n", Pod: "p", JournalPath: "/home/user/j/log",
 				AtRisk: &zero, ReportMsg: "r1"}},

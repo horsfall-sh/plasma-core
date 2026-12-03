@@ -18,6 +18,9 @@ import (
 type Declares struct {
 	RotatesKey  *bool `json:"rotates_key"`
 	ClonesStore *bool `json:"clones_store"`
+	// An extra refusal beside gate 6's read, never a substitute for it.
+	AdminKeyHeld   *bool `json:"admin_key_on_bus"`
+	AdminThreshold *int  `json:"admin_threshold"`
 }
 
 // Agent is one sidecar journal for gate 4.
@@ -32,14 +35,16 @@ type Agent struct {
 }
 
 func refuseDeferred(d *Declares) error {
-	if d == nil || d.RotatesKey == nil || d.ClonesStore == nil {
-		return errors.New("refused: the run file must declare rotates_key and clones_store")
+	if d == nil || d.RotatesKey == nil || d.ClonesStore == nil || d.AdminKeyHeld == nil || d.AdminThreshold == nil {
+		return errors.New("refused: the run file must declare rotates_key, clones_store, admin_key_on_bus and admin_threshold")
 	}
 	switch {
 	case *d.RotatesKey:
 		return errors.New("refused: the run rotates a key; gate 5 (drain before rotate) is deferred to v1.2.1")
 	case *d.ClonesStore:
 		return errors.New("refused: the run clones a store; rehearse and gates 1 and 3 are deferred to v1.2.1")
+	case *d.AdminKeyHeld && *d.AdminThreshold < 2:
+		return errors.New("refused: the run file declares an admin key on the target bus at threshold below 2")
 	}
 	return nil
 }
