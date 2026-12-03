@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -27,10 +28,20 @@ const (
 	switchBy = 90 * time.Second
 )
 
+// A failed renewal is retried this often, not at the next tick. A test shortens it.
+var retryEach = time.Second
+
+// grantGone reports a refusal that says the grant no longer exists. Any other failure
+// (no backend behind the Service, a timeout) leaves it in force until it expires.
+func grantGone(answer string) bool {
+	return strings.Contains(answer, "quiesce: session ended") ||
+		strings.Contains(answer, "quiesce: another session holds the slot")
+}
+
 // Hold is a quiesce in force.
 type Hold struct {
 	Check   func() error // nil only before the switch deadline, with no gap and unexpired
-	Held    func() error // nil while a grant is unexpired, even after a gap
+	Held    func() error // nil while a grant is unexpired and not ended, even after a gap
 	Release func() error
 }
 
@@ -90,24 +101,41 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 		d.Sleep(time.Duration(first.DrainMs) * time.Millisecond)
 
 		var mu sync.Mutex
-		until, lost := first.Until, error(nil)
+		// gap and ended are sticky; renewal is the latest failure, cleared by a success.
+		until := first.Until
+		var gap, ended, renewal error
+		grant := func() string { return fmt.Sprintf("grant on slot %s (session %s)", slot, session) }
+		expired := func() error {
+			return fmt.Errorf("%s expired at %d; last renewal error: %v", grant(), until, renewal)
+		}
 		stop, done := make(chan struct{}), make(chan struct{})
 		go func() {
 			defer close(done)
+			var retry <-chan time.Time
 			for {
 				select {
 				case <-stop:
 					return
 				case <-tick:
+				case <-retry:
 				}
+				retry = nil
 				one, cancel := context.WithTimeout(kept, renewTimeout)
 				r, err := assert(one)
 				cancel()
 				mu.Lock()
-				if err != nil {
-					lost = err // sticky: a gap means the old slot may have written
-				} else {
-					until = r.Until
+				switch {
+				case err == nil:
+					// Renewed only after the old grant ran out: the slot may have written.
+					if gap == nil && d.Now().Unix() >= until {
+						gap = expired()
+					}
+					until, renewal = r.Until, nil
+				case grantGone(r.Error):
+					ended, renewal = fmt.Errorf("the bus ended the %s: %w", grant(), err), err
+				default:
+					renewal = err
+					retry = time.After(retryEach)
 				}
 				mu.Unlock()
 			}
@@ -115,11 +143,13 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 		unbroken := func() error {
 			mu.Lock()
 			defer mu.Unlock()
-			if lost != nil {
-				return fmt.Errorf("quiesce lost: %w", lost)
-			}
-			if d.Now().Unix() >= until {
-				return errors.New("quiesce lost: expired")
+			switch {
+			case ended != nil:
+				return fmt.Errorf("quiesce lost: %w", ended)
+			case gap != nil:
+				return fmt.Errorf("quiesce lost: %w", gap)
+			case d.Now().Unix() >= until:
+				return fmt.Errorf("quiesce lost: %w", expired())
 			}
 			return nil
 		}
@@ -132,8 +162,11 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 		held := func() error {
 			mu.Lock()
 			defer mu.Unlock()
+			if ended != nil {
+				return ended
+			}
 			if d.Now().Unix() >= until {
-				return fmt.Errorf("grant expired: %v", lost)
+				return expired()
 			}
 			return nil
 		}
