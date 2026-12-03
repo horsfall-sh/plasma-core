@@ -4,7 +4,7 @@
 
 mod rig;
 
-use rig::{Arg, Cursor, IDENTITY, World, now, world};
+use rig::{Arg, Cursor, IDENTITY, World, now, world, world_requiring_fence};
 
 const WRITE: &str =
     "INSERT INTO meta(key, value) VALUES ('checkpoint', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
@@ -200,4 +200,46 @@ fn the_driver_token_does_nothing_unarmed() {
     w.apply_schema();
     let driver = driver(&w, r#"["flipback"]"#, "");
     assert_eq!(advance(&w, &driver, "blue", 1).code(), Some("flipback"));
+}
+
+#[test]
+fn the_server_flag_arms_without_a_row() {
+    let w = world_requiring_fence("fence_required");
+    for sql in plasma_core_store::sql::SCHEMA {
+        if sql.trim_start().starts_with("CREATE TABLE") {
+            let any = token(&w, None);
+            assert_eq!(run(&w, &any, None, sql, &[]).error(), None, "{sql}");
+        }
+    }
+    assert_eq!(write(&w, &token(&w, Some("blue")), 1).code(), Some("fenced"));
+    w.server.fence_arm("blue", 1).expect("arm");
+    assert_eq!(write(&w, &token(&w, Some("blue")), 2).error(), None);
+}
+
+#[test]
+fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
+    let (w, _, green) = armed("fence_pipeline_batch");
+    let step = |sql: &str, args: &str| {
+        let sql = serde_json::to_string(sql).expect("sql");
+        format!(
+            r#"{{"condition":null,"stmt":{{"sql":{sql},"sql_id":null,"args":[{args}],"named_args":[],"want_rows":false,"replication_index":null}}}}"#
+        )
+    };
+    let five = r#"{"type":"integer","value":"5"}"#;
+    // a stamp the fence lets through, then a refused write, then COMMIT
+    let steps = [
+        step("BEGIN IMMEDIATE", ""),
+        step("INSERT OR IGNORE INTO meta(key, value) VALUES ('nonce_epoch', ?1)", five),
+        step(WRITE, five),
+        step("COMMIT", ""),
+    ]
+    .join(",");
+    let requests = format!(r#"[{{"type":"batch","batch":{{"steps":[{steps}],"replication_index":null}}}},{{"type":"close"}}]"#);
+    let answer = w.pipeline_as(&green, None, &requests).to_string();
+    assert!(answer.contains("fenced"), "{answer}");
+    let read = "SELECT value FROM meta WHERE key = 'nonce_epoch'";
+    let kept = run(&w, &green, None, read, &[]);
+    assert_eq!(kept.error(), None);
+    assert!(kept.rows.is_empty(), "the stamp was committed");
+    assert_eq!(stored(&w, &green), 1);
 }

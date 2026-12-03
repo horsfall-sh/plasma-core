@@ -108,6 +108,14 @@ retry_after 1, like any store error; matching the string affects logging only.
 - Not built here: the switch record entry and the restored slot's ledger entry (slice 2).
 - The 900 s boundary is tested on the rule function, not by moving the server's clock.
 
+## Before the first production switch (red-keep PASS of 0a810540, conditions C1 and C5)
+- **C1, identity.** The server bounds the token, not the identity: whoever holds a registered
+  private key can mint any `cap` for it. So the driver has its own `sub`; its private key is never
+  in the cluster or readable by agents; the switch Job's Secret holds only the minted token.
+  kingsguard builds this, red-keep checks it.
+- **C5, rollout runbook.** The bus role now includes `fence:write` and a write needs a `slot`
+  claim. Re-mint the bus tokens, one per slot, **before** arming.
+
 ## Evidence required
 Server tests: non-active slot, no `slot` claim, slot in body ignored, each allowed open statement,
 batch and stream with a refused write, baton resumed by the other slot, stale-epoch advance,

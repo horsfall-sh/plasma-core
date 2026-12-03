@@ -652,7 +652,7 @@ impl Server {
         }
         let want_rows = stmt.want_rows.unwrap_or(true);
         let advance = self.allow.is_advance(&stmt.sql);
-        if advance && !matches!(stmt.args.first(), Some(Value::Text(s)) if s == "blue" || s == "green") {
+        if advance && !who.grants.contains(&Grant::Flipback) && !matches!(stmt.args.first(), Some(Value::Text(s)) if s == "blue" || s == "green") {
             return Err(Error::new("fenced", "slot must be blue or green"));
         }
         if who.grants.contains(&Grant::Flipback) {
@@ -660,11 +660,15 @@ impl Server {
             if !advance {
                 return Err(Error::new("flipback", "flipback: statement not permitted"));
             }
+            let from = active_slot(&stream.conn).ok().flatten();
             let out = flipback(&stream.conn, stmt, want_rows, now_secs());
             match &out {
-                Ok(_) => eprintln!("store flipback USED identity={:?} args={:?}", who.identity, stmt.args),
+                Ok(_) => eprintln!(
+                    "store flipback USED identity={:?} from={from:?} args={:?}",
+                    who.identity, stmt.args
+                ),
                 Err(e) => eprintln!(
-                    "store flipback REFUSED identity={:?} args={:?}: {}",
+                    "store flipback REFUSED identity={:?} from={from:?} args={:?}: {}",
                     who.identity, stmt.args, e.message
                 ),
             }
@@ -706,19 +710,26 @@ impl Server {
             ));
         }
         let class = self.allow.fence_class(&stmt.sql);
-        if class == FenceClass::Free || !(self.require_fence || fence_armed(&stream.conn)?) {
-            // an unarmed store has no row, so an advance here changes nothing
+        if class == FenceClass::Free {
             return run();
         }
         let own_tx = stream.conn.is_autocommit().map_err(|e| exec::engine_error(&e))?;
         if own_tx {
             control(&stream.conn, "BEGIN IMMEDIATE")?;
         }
-        let allowed = match &class {
-            FenceClass::Index(name) => index_exists(&stream.conn, name),
-            _ => Ok(false),
-        }
-        .and_then(|noop| Ok(noop || (stream.slot.is_some() && active_slot(&stream.conn)? == stream.slot)));
+        // armed and the row are both read under the write lock, so arming cannot slip in between
+        let allowed = (|| -> Result<bool, Error> {
+            if !(self.require_fence || fence_armed(&stream.conn)?) {
+                // an unarmed store has no row, so an advance here changes nothing
+                return Ok(true);
+            }
+            if let FenceClass::Index(name) = &class
+                && index_exists(&stream.conn, name)?
+            {
+                return Ok(true);
+            }
+            Ok(stream.slot.is_some() && active_slot(&stream.conn)? == stream.slot)
+        })();
         let out = match allowed {
             Ok(true) => run(),
             Ok(false) => {
@@ -943,5 +954,21 @@ mod flipback_rule_tests {
         assert!(flipback_rule(&green, &blue, &at, 1000).is_err());
         assert!(flipback_rule(&blue, &Value::Null, &at, 1000).is_err());
         assert!(flipback_rule(&blue, &blue, &Value::Null, 1000).is_err());
+    }
+}
+
+#[cfg(test)]
+mod fence_state_tests {
+    use super::*;
+
+    #[test]
+    fn a_marker_with_no_row_is_armed_with_no_writer() {
+        let db = drive(turso::Builder::new_local(":memory:").build()).expect("db");
+        let conn = db.connect().expect("conn");
+        control(&conn, "CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER)").expect("meta");
+        assert!(!fence_armed(&conn).expect("read"));
+        control(&conn, "INSERT INTO meta(key, value) VALUES ('fence_armed', 1)").expect("marker");
+        assert!(fence_armed(&conn).expect("read"));
+        assert_eq!(active_slot(&conn).expect("read"), None);
     }
 }
