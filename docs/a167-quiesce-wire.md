@@ -44,7 +44,12 @@ slot row, one per slot: `{1: session bstr16, 2: start, 3: until, 4: key bstr32, 
 journal, one per caller key: `{1: high_water, 2: [ {1: session bstr16, 2: start, 3: end,
 4: closed bool, 5: slot tstr} ]}`.
 
-A successful `quiesce` / `unquiesce` is not ledgered in v1.2.
+**Ledger.** Every successful `quiesce` (each renewal included) and `unquiesce` is one entry:
+`ev` `failover`, `actor` the caller, `outcome` `ok`, `ref` the SHA-256 of the signed request
+(kept in the request store), `labels` in this order: `quiesce` or `unquiesce`, `slot-<slot>`,
+the session id (32 hex), `until-<unix s>` (the granted end; for `unquiesce`, the time of the
+release). If the entry cannot be written the op answers the store error although the slot row
+changed: the driver treats that as a failure and flips back; the grant lapses within 30 s.
 
 ## Info read: public trust values (ee293b40a74b)
 
@@ -54,5 +59,7 @@ A successful `quiesce` / `unquiesce` is not ledgered in v1.2.
 (hex). Fingerprint = lowercase hex SHA-256 of the raw 32-byte Ed25519 public key. Checkpoint and
 witness values are the public keys this process loaded from its config.
 
-If scaling the old slot down fails after `quiesce`, the driver keeps the slot quiesced
-(re-asserts), keeps its journal and prints the rollback step.
+The 30 s grant expiry stays; the driver renews the grant while it runs. On any failure after
+`quiesce`, a failed stop of the old slot included, the driver flips back by itself: route to
+the old slot, stop the new one, `unquiesce` the old one. If the flip-back fails it prints the
+exact manual steps and alerts the operator's orchestrator.
