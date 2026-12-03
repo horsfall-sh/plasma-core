@@ -229,12 +229,16 @@ fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
     // a stamp the fence lets through, then a refused write, then COMMIT
     let steps = [
         step("BEGIN IMMEDIATE", ""),
-        step("INSERT OR IGNORE INTO meta(key, value) VALUES ('nonce_epoch', ?1)", five),
+        step(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('nonce_epoch', ?1)",
+            five,
+        ),
         step(WRITE, five),
         step("COMMIT", ""),
     ]
     .join(",");
-    let requests = format!(r#"[{{"type":"batch","batch":{{"steps":[{steps}],"replication_index":null}}}},{{"type":"close"}}]"#);
+    let requests =
+        format!(r#"[{{"type":"batch","batch":{{"steps":[{steps}],"replication_index":null}}}},{{"type":"close"}}]"#);
     let answer = w.pipeline_as(&green, None, &requests).to_string();
     assert!(answer.contains("fenced"), "{answer}");
     let read = "SELECT value FROM meta WHERE key = 'nonce_epoch'";

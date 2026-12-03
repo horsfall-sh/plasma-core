@@ -652,7 +652,10 @@ impl Server {
         }
         let want_rows = stmt.want_rows.unwrap_or(true);
         let advance = self.allow.is_advance(&stmt.sql);
-        if advance && !who.grants.contains(&Grant::Flipback) && !matches!(stmt.args.first(), Some(Value::Text(s)) if s == "blue" || s == "green") {
+        if advance
+            && !who.grants.contains(&Grant::Flipback)
+            && !matches!(stmt.args.first(), Some(Value::Text(s)) if s == "blue" || s == "green")
+        {
             return Err(Error::new("fenced", "slot must be blue or green"));
         }
         if who.grants.contains(&Grant::Flipback) {
