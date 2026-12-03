@@ -210,10 +210,10 @@ pub fn drive(
         install(&held, &req.new, &host.exe)?;
         // A rollback installed from a `.bak` keeps that `.bak`. The rename comes first so the
         // successor's `current_exe` is the name, not the `.bak`.
-        if req.new.extension().is_some_and(|e| e == "bak") {
-            if let Err(e) = std::fs::hard_link(&host.exe, &req.new) {
-                eprintln!("plasma-core-sidecar: could not keep {}: {e}", req.new.display());
-            }
+        if req.new.extension().is_some_and(|e| e == "bak")
+            && let Err(e) = std::fs::hard_link(&host.exe, &req.new)
+        {
+            eprintln!("plasma-core-sidecar: could not keep {}: {e}", req.new.display());
         }
         let carry = if quiet.carry.is_empty() {
             None
