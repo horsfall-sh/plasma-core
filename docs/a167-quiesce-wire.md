@@ -59,7 +59,9 @@ changed: the driver treats that as a failure and flips back; the grant lapses wi
 (hex). Fingerprint = lowercase hex SHA-256 of the raw 32-byte Ed25519 public key. Checkpoint and
 witness values are the public keys this process loaded from its config.
 
-The 30 s grant expiry stays; the driver renews the grant while it runs. On any failure after
-`quiesce`, a failed stop of the old slot included, the driver flips back by itself: route to
-the old slot, stop the new one, `unquiesce` the old one. If the flip-back fails it prints the
-exact manual steps and alerts the operator's orchestrator.
+The driver is a one-shot Job; it renews the 30 s grant while it runs. On any failure after
+`quiesce` it flips back: route to the old slot, stop the new one, and **only once the new slot is
+confirmed stopped** `unquiesce` the old one. If the new slot cannot be stopped, the old slot stays
+quiesced and the driver prints the manual steps. The driver does not alert: it exits non-zero,
+and whoever applied the Job watches it and rings urgent. If the driver dies, grants lapse in
+30 s (accepted for v1.2).
