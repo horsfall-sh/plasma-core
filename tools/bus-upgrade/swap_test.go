@@ -138,3 +138,20 @@ func TestSwapNeedsQuiesce(t *testing.T) {
 		t.Fatalf("want a refusal before any call, got %v after %d", err, len(f.calls))
 	}
 }
+
+func TestSwapOldSlotNotStoppedStaysQuiesced(t *testing.T) {
+	f := newFake("2")
+	d, released := driver(t, f)
+	inner := d.Exec
+	d.Exec = func(ctx context.Context, name string, args ...string) Read {
+		line := strings.Join(args, " ")
+		if strings.Contains(line, "patch spinapp "+d.Run.App("blue")) {
+			return Read{Err: errors.New("403")}
+		}
+		return inner(ctx, name, args...)
+	}
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "ROLL BACK NOW") || *released != 0 {
+		t.Fatalf("released=%d err=%v", *released, err)
+	}
+}

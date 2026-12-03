@@ -211,11 +211,17 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	}
 	took := d.Now().Sub(start)
 	// The old slot stops before its quiesce is released, so it never writes again.
+	// If it cannot be stopped, nothing unquiesces it: the caller is told the way
+	// back, and the bus ends the quiesce only by its own limits.
+	stuck := func(cause error) (time.Duration, error) {
+		return took, fmt.Errorf("%w\nOLD SLOT %s NOT STOPPED and left quiesced; the quiesce EXPIRES by itself and %s can then write again.\nROLL BACK NOW: bus-upgrade rollback <run file> <records> --yes-i-confirm=%s --go=<message id> --quiesce-helper=<program>",
+			cause, from, from, d.Run.RunID)
+	}
 	if err := d.scale(ctx, from, 0); err != nil {
-		return took, errors.Join(err, hold.Release())
+		return stuck(err)
 	}
 	if err := d.wait(from+" gone", func() error { return d.noPods(ctx, from) }); err != nil {
-		return took, errors.Join(err, hold.Release())
+		return stuck(err)
 	}
 	return took, hold.Release()
 }
