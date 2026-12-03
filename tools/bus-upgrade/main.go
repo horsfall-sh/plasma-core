@@ -3,10 +3,11 @@
 //	bus-upgrade plan     <run file>             read only
 //	bus-upgrade apply    <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade rollback <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
+//	bus-upgrade teardown <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade status   <run file> <records>   read only
 //
-// rehearse and teardown are not implemented. apply and rollback stop until a
-// quiesce client exists.
+// rehearse is not implemented. apply and rollback stop until a quiesce client
+// exists. teardown deletes only the idle backend a finished swap recorded.
 package main
 
 import (
@@ -26,7 +27,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: bus-upgrade plan|apply|rollback|status <run file> [records] [flags]")
+		return fmt.Errorf("usage: bus-upgrade plan|apply|rollback|teardown|status <run file> [records] [flags]")
 	}
 	phase := args[0]
 	flags := flag.NewFlagSet(phase, flag.ContinueOnError)
@@ -80,12 +81,22 @@ func run(ctx context.Context, args []string) error {
 	case "status":
 		fmt.Printf("recorded=%v phase=%q from=%q to=%q live=%q\n", found, st.Phase, st.From, st.To, live)
 		return nil
-	case "apply", "rollback":
+	case "apply", "rollback", "teardown":
 	default:
 		return fmt.Errorf("phase %q is not implemented", phase)
 	}
 	if *confirm != rf.RunID || *goID == "" {
 		return fmt.Errorf("%s needs --yes-i-confirm=%s and --go=<message id>", phase, rf.RunID)
+	}
+	if phase == "teardown" {
+		if !found {
+			return fmt.Errorf("no record of this run: nothing to tear down")
+		}
+		if err := d.Teardown(ctx, st); err != nil {
+			return err
+		}
+		st.Phase = "torn-down"
+		return SaveState(records, st)
 	}
 	check := d.Compatible
 	if phase == "apply" {
@@ -114,6 +125,11 @@ func run(ctx context.Context, args []string) error {
 	if d.Quiesce == nil {
 		return fmt.Errorf("no quiesce client yet: %s is not available", phase)
 	}
+	old, err := d.Record(ctx, live)
+	if err != nil {
+		return err
+	}
+	st.Objects = []Object{old}
 	st.Phase = phase + "-started"
 	if err := SaveState(records, st); err != nil {
 		return err

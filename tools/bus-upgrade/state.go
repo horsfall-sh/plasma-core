@@ -17,6 +17,7 @@ type State struct {
 	To         string   `json:"to_slot"`
 	FlipMillis int64    `json:"flip_ms"`
 	Checks     []string `json:"checks"`
+	Objects    []Object `json:"objects"`
 }
 
 func statePath(records, id string) string { return filepath.Join(records, id, "state.json") }
