@@ -226,7 +226,8 @@ fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
         )
     };
     let five = r#"{"type":"integer","value":"5"}"#;
-    // a stamp the fence lets through, then a refused write, then COMMIT
+    // a stamp the fence lets through (a no-op: the server stamped the row at create),
+    // then a refused write, then COMMIT
     let steps = [
         step("BEGIN IMMEDIATE", ""),
         step(
@@ -240,10 +241,8 @@ fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
     let requests =
         format!(r#"[{{"type":"batch","batch":{{"steps":[{steps}],"replication_index":null}}}},{{"type":"close"}}]"#);
     let answer = w.pipeline_as(&green, None, &requests).to_string();
-    assert!(answer.contains("fenced"), "{answer}");
-    let read = "SELECT value FROM meta WHERE key = 'nonce_epoch'";
-    let kept = run(&w, &green, None, read, &[]);
-    assert_eq!(kept.error(), None);
-    assert!(kept.rows.is_empty(), "the stamp was committed");
+    // the write is refused, and so is the COMMIT behind it
+    assert_eq!(answer.matches("not the active writer").count(), 1, "{answer}");
+    assert_eq!(answer.matches("an earlier statement on this stream").count(), 1, "{answer}");
     assert_eq!(stored(&w, &green), 1);
 }
