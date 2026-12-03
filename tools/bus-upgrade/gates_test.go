@@ -80,12 +80,12 @@ func TestPreFlip(t *testing.T) {
 func TestUpgradeNeedsEqualTrust(t *testing.T) {
 	two, seq := 2, 3
 	in := func() BackendInfo {
-		wire, schema, slot := 1, 3, "blue"
-		return BackendInfo{WireMajor: &wire, StoreSchema: &schema, Slot: &slot, BusID: "id", Trust: Trust{
+		wire, schema, slot, build := 1, 3, "blue", "b"
+		return BackendInfo{WireMajor: &wire, StoreSchema: &schema, Slot: &slot, BusID: "id", CrateVersion: "v", Build: &build, Trust: Trust{
 			LedgerKey: "l", CheckpointKey: "c", WitnessKeys: []string{"w"}, Admins: []string{"a", "b"},
 			AdminThreshold: &two, AdminsSeq: &seq, AdminsHead: "h"}}
 	}
-	d := &Driver{Run: RunFile{AdminsPin: AdminsPin{Seq: 3, Head: "h"}}}
+	d := &Driver{Run: RunFile{Version: "v", Build: "b", AdminsPin: AdminsPin{Seq: 3, Head: "h"}}}
 	if err := d.Upgrade(in(), in(), "blue"); err != nil {
 		t.Fatal(err)
 	}
