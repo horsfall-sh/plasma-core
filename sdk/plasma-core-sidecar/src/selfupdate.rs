@@ -688,6 +688,17 @@ fn tmp_path(dir: &Path, name: &str, what: &str) -> PathBuf {
 ///   S-2), or the step is refused and nothing is touched. Only then is a missing `.bak`
 ///   linked, or a stale one of the same version replaced atomically.
 pub fn keep_bak(exe: &Path, old_version: &str, running: FileId) -> Result<BakOutcome, UpdateError> {
+    keep_bak_sparing(exe, old_version, running, None)
+}
+
+/// [`keep_bak`], never pruning `spare`: the file the update is about to install, which for a
+/// rollback is itself a `.bak` and may be the oldest. It does not count towards [`BAK_KEEP`].
+pub fn keep_bak_sparing(
+    exe: &Path,
+    old_version: &str,
+    running: FileId,
+    spare: Option<&Path>,
+) -> Result<BakOutcome, UpdateError> {
     check_version(old_version)?;
     let (dir, name) = split_exe(exe)?;
     let bak = dir.join(format!("{name}.{old_version}.bak"));
@@ -725,7 +736,8 @@ pub fn keep_bak(exe: &Path, old_version: &str, running: FileId) -> Result<BakOut
         let Some(ver) = fname.strip_prefix(&prefix).and_then(|r| r.strip_suffix(".bak")) else {
             continue;
         };
-        if ver == old_version || check_version(ver).is_err() {
+        let spared = spare.and_then(Path::file_name) == Some(file_name.as_os_str());
+        if spared || ver == old_version || check_version(ver).is_err() {
             continue;
         }
         others.push((ver.to_string(), entry.path()));
@@ -1259,5 +1271,11 @@ fn rollback_inner(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> Result<std::co
         return Err(UpdateError::StrayFds(stray));
     }
     restore_name(&held, bak, exe)?;
-    Err(held.exec(&back))
+    // Execute through the name, not through the `.bak` the first open used: the kernel takes
+    // the old binary's `current_exe` from that path, and its next update works beside it.
+    let named = HeldBinary::open(exe)?;
+    if named.id != held.id {
+        return Err(UpdateError::InstalledMismatch(exe.to_path_buf()));
+    }
+    Err(named.exec(&back))
 }

@@ -38,7 +38,7 @@ use crate::quiesce::{Deferred, Gate, Plan};
 use crate::selfcheck::{MCP_RESUME_FLAG, OK_PREFIX};
 use crate::selfupdate::{
     self, CARRY_MAX, ENV_MCP_RESUME, ENV_UPGRADE_FROM, ExecPlan, FileId, HeldBinary, McpResume, UpdateError,
-    compare_versions, handover_env, install, keep_bak, restore_name,
+    compare_versions, handover_env, install, keep_bak_sparing, restore_name,
 };
 
 /// Step 2's cap.
@@ -180,7 +180,7 @@ pub fn prepare(req: &Request, host: &Host<'_>) -> Result<(HeldBinary, std::path:
             new: req.version.clone(),
         });
     }
-    let bak = keep_bak(&host.exe, &host.running_version, host.running)?.bak;
+    let bak = keep_bak_sparing(&host.exe, &host.running_version, host.running, Some(&req.new))?.bak;
     Ok((held, bak))
 }
 

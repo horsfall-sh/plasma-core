@@ -400,6 +400,8 @@ fn rollback_runs_the_bak_with_the_original_argv_and_no_handover_env() {
     assert_eq!(f[1], "/opt/plasma-core/bin/plasma-core-sidecar -c", "argv: {line}");
     assert_eq!(f[2], "kept", "the plan's env: {line}");
     assert_eq!(f[3], "scrubbed", "no handover env: {line}");
+    let name = fs::canonicalize(&exe).unwrap();
+    assert_eq!(f[4], name.to_str().unwrap(), "current_exe is the name, not the .bak: {line}");
     assert_eq!(id(&exe), bak_id, "the name is the .bak again");
     assert_eq!(id(&bak), bak_id, "the .bak stays");
 }
@@ -412,10 +414,11 @@ fn rollback_child() {
     let dir = PathBuf::from(dir);
     let exe = dir.join("plasma-core-sidecar");
     let bak = dir.join("plasma-core-sidecar.1.2.0.bak");
-    let script = "printf 'T3B|%s|%s|%s\\n' \
+    let script = "printf 'T3B|%s|%s|%s|%s\\n' \
         \"$(tr '\\0' ' ' </proc/$$/cmdline | sed 's/ $//; s/ -c .*/ -c/')\" \
         \"${KEEP:-lost}\" \
-        \"${PLASMA_CORE_LISTEN_FD:-}${PLASMA_CORE_LOCK_FD:-}${PLASMA_CORE_STDIN_CARRY:-}${PLASMA_CORE_MCP_RESUME:-}${PLASMA_CORE_UPGRADE_FROM:-scrubbed}\"";
+        \"${PLASMA_CORE_LISTEN_FD:-}${PLASMA_CORE_LOCK_FD:-}${PLASMA_CORE_STDIN_CARRY:-}${PLASMA_CORE_MCP_RESUME:-}${PLASMA_CORE_UPGRADE_FROM:-scrubbed}\" \
+        \"$(readlink /proc/$$/exe)\"";
     let mut env = vec![
         (OsString::from("KEEP"), OsString::from("kept")),
         (OsString::from("PATH"), std::env::var_os("PATH").unwrap_or_default()),

@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::Duration;
 use plasma_core_sidecar::selfupdate::{
     self, BAK_KEEP, ExecPlan, FileId, HeldBinary, UpdateError, compare_versions, hash_fd, install, is_cloexec,
-    keep_bak, set_cloexec,
+    keep_bak, keep_bak_sparing, set_cloexec,
 };
 
 const SH: &str = "/bin/sh";
@@ -265,6 +265,22 @@ fn keep_bak_links_and_keeps_two() {
         assert_eq!(id(&d.path(&format!("plasma-core-sidecar.{v}.bak"))), *want, "{v}");
     }
     assert_eq!(fs::read(&exe).unwrap(), b"1.10.0");
+}
+
+/// A rollback asks for a `.bak` older than the ones pruning keeps: it must survive step 3.
+#[test]
+fn keep_bak_sparing_keeps_the_requested_bak() {
+    let d = Dir::new("spare");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"v1.2.0");
+    for v in ["0.9.0", "1.0.0", "1.1.0"] {
+        write(&d.path(&format!("plasma-core-sidecar.{v}.bak")), v.as_bytes());
+    }
+    let asked = d.path("plasma-core-sidecar.0.9.0.bak");
+    let o = keep_bak_sparing(&exe, "1.2.0", id(&exe), Some(&asked)).unwrap();
+    assert_eq!(o.pruned, [d.path("plasma-core-sidecar.1.0.0.bak")]);
+    assert_eq!(fs::read(&asked).unwrap(), b"0.9.0");
+    assert!(d.path("plasma-core-sidecar.1.1.0.bak").exists());
 }
 
 #[test]
