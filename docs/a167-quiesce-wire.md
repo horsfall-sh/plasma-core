@@ -80,20 +80,26 @@ quiesced and the driver prints the manual steps. The driver finishes the switch,
 A grant cannot be held for ever: the server caps a
 session at 120 s (budget 180 s, 4 sessions per 10 min per key). If the grant ends while the new slot
 still has pods, the driver prints the manual steps, saying the old slot can write, and exits non-zero. The driver does not alert: it exits non-zero,
-and whoever applied the Job watches it and rings urgent. If the driver dies, grants lapse in
-30 s.
-
-**OPEN RISK, BLOCKS PRODUCTION SWITCHING: two writable backends (ruling 3c1b29923a99).** The
-quiesce does not fence. If the driver dies after the traffic flip and before the old slot's pods
-are gone, the grant lapses within 30 s and the old backend can write while the new one serves.
-"Never two writable" is a requirement and this is NOT accepted; the earlier acceptance of the
-30 s lapse covered only the old slot resuming alone. If the driver is alive but loses the grant
-while new pods remain, the only path is the manual steps. No switch runs on the production bus
-until a store-side fence exists (the store records the active slot as an epoch, the switch
-advances it with the route flip, and writes from any other slot or epoch are refused whether or
-not the quiesce has lapsed). Shadow rehearsals may run before then. The quiesce also does not
-stop a call already past its gate: such a call can still write up to 30 s later (goldcloaks QA).
+and whoever applied the Job watches it and rings urgent.
 
 **Rollback needs the trust fields.** `rollback` refuses a target that lacks any trust value, has an
 admin threshold under 2, or differs from the live backend. A backend built without those fields
 cannot be rolled back to with this tool.
+
+## OPEN risk: two writable slots (blocks production switching)
+
+"Never two writable" is a requirement for any switch on the production bus. This change does not
+meet it and has not verified it. The risks below are **open, not accepted** (ruling 5a05c2e69433).
+
+1. **Two-writer window.** If the driver dies with the new slot routed and not yet stopped (or,
+   flipping back, with the new slot not stopped), both old and new can write once the 30 s grant
+   lapses. Separately, a request already past the gate, such as a `call` forward (up to 30 s), can
+   still write after `drain_ms`.
+2. **A live driver loses the grant while new pods are up** (QUIESCE LOST). The old slot cannot be
+   held past the 120 s session or the 180 s budget, and nothing else holds it. The only path is
+   the manual steps the driver prints.
+
+Before the first production switch a store-side fence is required: the store records the active
+slot and epoch, the switch op advances it with the route flip, and the store refuses writes from
+any other slot or epoch whether or not quiesce has lapsed. Shadow rehearsals may run before it.
+The store server must ship with the bus.
