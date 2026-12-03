@@ -243,6 +243,10 @@ fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
     let answer = w.pipeline_as(&green, None, &requests).to_string();
     // the write is refused, and so is the COMMIT behind it
     assert_eq!(answer.matches("not the active writer").count(), 1, "{answer}");
-    assert_eq!(answer.matches("an earlier statement on this stream").count(), 1, "{answer}");
+    assert_eq!(
+        answer.matches("an earlier statement on this stream").count(),
+        1,
+        "{answer}"
+    );
     assert_eq!(stored(&w, &green), 1);
 }
