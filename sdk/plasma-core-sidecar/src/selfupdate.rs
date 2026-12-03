@@ -740,26 +740,6 @@ pub fn keep_bak(exe: &Path, old_version: &str, running: FileId) -> Result<BakOut
     Ok(BakOutcome { bak, pruned })
 }
 
-/// Puts the binary kept at `bak` back under `exe` after an install whose exec did not happen.
-/// A no-op when `exe` already is that inode. The `.bak` stays.
-pub fn restore_name(exe: &Path, bak: &Path) -> Result<(), UpdateError> {
-    let (dir, name) = split_exe(exe)?;
-    if FileId::of_path(exe).ok() == Some(FileId::of_path(bak)?) {
-        return Ok(());
-    }
-    let tmp = tmp_path(dir, name, "restore");
-    match fs::remove_file(&tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_err(format!("remove {}", tmp.display()))(e)),
-    }
-    fs::hard_link(bak, &tmp).map_err(io_err(format!("link {}", tmp.display())))?;
-    fs::rename(&tmp, exe).map_err(io_err(format!("rename {} -> {}", tmp.display(), exe.display())))?;
-    let d = File::open(dir).map_err(io_err(format!("open {}", dir.display())))?;
-    d.sync_all().map_err(io_err(format!("sync {}", dir.display())))?;
-    Ok(())
-}
-
 /// Step 4: renames `new` over `exe` (one directory, so the rename is atomic) and syncs the
 /// directory. Refused unless `new` is still the held inode (red-keep T3-a MUST-1); the held
 /// file's data is synced first, so a crash cannot leave the name empty (S-1). After the

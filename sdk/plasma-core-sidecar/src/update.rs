@@ -245,7 +245,7 @@ pub fn drive(
     };
     let out = go();
     // `go` only comes back when this process carries on, so the name must be what is running.
-    if let Err(e) = restore_name(&host.exe, &bak) {
+    if let Err(e) = HeldBinary::open(&bak).and_then(|kept| restore_name(&kept, &bak, &host.exe)) {
         eprintln!("plasma-core-sidecar: could not restore {}: {e}", host.exe.display());
     }
     gate.resume();
