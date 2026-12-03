@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(j.sessions[0].end, 105);
         assert_eq!(why(quiesce(None, &j, blue(A), 130, 106)), Refusal::SessionEnded);
         let again = unquiesce(None, &j, blue(A), 107).unwrap();
-        assert_eq!(again.delete_row, false, "asked again: nothing to open");
+        assert!(!again.delete_row, "asked again: nothing to open");
         assert_eq!(
             again.journal.sessions, j.sessions,
             "asked again: the session is unchanged"
