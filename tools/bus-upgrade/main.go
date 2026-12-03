@@ -1,14 +1,129 @@
 // Command bus-upgrade is the A-151 upgrade driver.
+//
+//	bus-upgrade plan     <run file>             read only
+//	bus-upgrade apply    <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
+//	bus-upgrade rollback <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
+//	bus-upgrade status   <run file> <records>   read only
+//
+// rehearse and teardown are not implemented. apply and rollback stop until a
+// quiesce client exists.
 package main
 
 import (
+	"context"
+	"flag"
 	"fmt"
 	"os"
+	"time"
 )
 
-// No phase is implemented yet. Every invocation fails, so that no caller can
-// read this binary's exit status as a phase that passed.
 func main() {
-	fmt.Fprintln(os.Stderr, "bus-upgrade: no phase is implemented yet (plan, rehearse, apply, rollback, teardown, status)")
-	os.Exit(2)
+	if err := run(context.Background(), os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "bus-upgrade:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string) error {
+	if len(args) < 2 {
+		return fmt.Errorf("usage: bus-upgrade plan|apply|rollback|status <run file> [records] [flags]")
+	}
+	phase := args[0]
+	flags := flag.NewFlagSet(phase, flag.ContinueOnError)
+	confirm := flags.String("yes-i-confirm", "", "the run id")
+	goID := flags.String("go", "", "bus message id of the lead's GO")
+	positional := []string{}
+	rest := args[1:]
+	for len(rest) > 0 {
+		if err := flags.Parse(rest); err != nil {
+			return err
+		}
+		if rest = flags.Args(); len(rest) > 0 {
+			positional, rest = append(positional, rest[0]), rest[1:]
+		}
+	}
+	want := 2
+	if phase == "plan" {
+		want = 1
+	}
+	if len(positional) != want {
+		return fmt.Errorf("%s takes %d path arguments", phase, want)
+	}
+	data, err := os.ReadFile(positional[0])
+	if err != nil {
+		return err
+	}
+	rf, sum, err := ParseRunFile(data)
+	if err != nil {
+		return err
+	}
+	d := &Driver{Run: rf, Exec: Run, Sleep: time.Sleep, Now: time.Now,
+		Log: func(r Result) { fmt.Println(r) }}
+	live, err := d.LiveSlot(ctx)
+	if err != nil {
+		return err
+	}
+	if phase == "plan" {
+		fmt.Printf("run %s sha256=%s\nlive slot %s; apply would: scale %s to %d, check it, quiesce %s, point %s at %s, scale %s to 0\n",
+			rf.RunID, sum, live, rf.App(other(live)), rf.Replicas, live, rf.Service, other(live), rf.App(live))
+		return nil
+	}
+	records := positional[1]
+	st, found, err := LoadState(records, rf.RunID)
+	if err != nil {
+		return err
+	}
+	if found && st.RunFileSHA != sum {
+		return fmt.Errorf("the run file differs from the one in the state file")
+	}
+	switch phase {
+	case "status":
+		fmt.Printf("recorded=%v phase=%q from=%q to=%q live=%q\n", found, st.Phase, st.From, st.To, live)
+		return nil
+	case "apply", "rollback":
+	default:
+		return fmt.Errorf("phase %q is not implemented", phase)
+	}
+	if *confirm != rf.RunID || *goID == "" {
+		return fmt.Errorf("%s needs --yes-i-confirm=%s and --go=<message id>", phase, rf.RunID)
+	}
+	check := d.Compatible
+	if phase == "apply" {
+		if found && st.Phase == "applied" && st.To == live {
+			fmt.Println("no-op: already applied")
+			return nil
+		}
+		if found {
+			return fmt.Errorf("state is %q: a new apply needs a new run id", st.Phase)
+		}
+		st = State{RunID: rf.RunID, RunFileSHA: sum, From: live, To: other(live)}
+	} else {
+		if found && st.Phase == "rolled-back" && st.From == live {
+			fmt.Println("no-op: already rolled back")
+			return nil
+		}
+		if !found || st.To != live {
+			return fmt.Errorf("nothing to roll back: no record that this run moved traffic to %s", live)
+		}
+		// The old backend is the target, so the run file's new version does not apply.
+		check = func(_, back BackendInfo, to string) error {
+			return d.check(Evaluate("back:slot", Value, to, Read{Out: *back.Slot}))
+		}
+	}
+	// Refuse before the state file records a start that cannot happen.
+	if d.Quiesce == nil {
+		return fmt.Errorf("no quiesce client yet: %s is not available", phase)
+	}
+	st.Phase = phase + "-started"
+	if err := SaveState(records, st); err != nil {
+		return err
+	}
+	took, err := d.Swap(ctx, live, check)
+	if err != nil {
+		return err
+	}
+	st.Phase = map[string]string{"apply": "applied", "rollback": "rolled-back"}[phase]
+	st.FlipMillis = took.Milliseconds()
+	fmt.Printf("%s: switch time %d ms\n", st.Phase, st.FlipMillis)
+	return SaveState(records, st)
 }

@@ -1,0 +1,139 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+var goodRun = fmt.Sprintf(`{"run_id":"run-1","namespace":"shadow","service":"bus","port":80,
+"app_label":"bus","blue":"bus-blue","green":"bus-green","version":"2","build":"b2",
+"image":"r/bus@sha256:%s","replicas":1,"wait_s":3,"reviewers":["x"]}`, strings.Repeat("a", 64))
+
+func TestRunFile(t *testing.T) {
+	if _, sum, err := ParseRunFile([]byte(goodRun)); err != nil || len(sum) != 64 {
+		t.Fatalf("good run file: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"unknown key": strings.Replace(goodRun, `"port"`, `"extra":1,"port"`, 1),
+		"trailing":    goodRun + "{}",
+		"two writers": strings.Replace(goodRun, `"replicas":1`, `"replicas":2`, 1),
+		"collision":   strings.Replace(goodRun, `"bus-blue"`, `"bus"`, 1),
+		"tag image":   strings.Replace(goodRun, "@sha256:", ":", 1),
+		"empty":       "",
+	} {
+		if _, _, err := ParseRunFile([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// fake answers kubectl from two slots and a selector.
+type fake struct {
+	selector     string
+	up           map[string]bool
+	version      map[string]string
+	serviceBroke bool
+	calls        []string
+}
+
+func (f *fake) exec(_ context.Context, _ string, args ...string) Read {
+	line := strings.Join(args, " ")
+	f.calls = append(f.calls, line)
+	slotOf := func() string {
+		if strings.Contains(line, "green") {
+			return "green"
+		}
+		return "blue"
+	}
+	info := func(s string) Read {
+		return Read{Out: fmt.Sprintf(`{"crate_version":%q,"wire_major":1,"bus_id":"id","slot":%q,"store_schema":3,"build":"b%s"}`,
+			f.version[s], s, f.version[s])}
+	}
+	switch {
+	case strings.Contains(line, "/services/"):
+		if f.serviceBroke && f.selector == "green" {
+			return Read{Err: errors.New("503")}
+		}
+		return info(f.selector)
+	case strings.Contains(line, "/pods/"):
+		return info(slotOf())
+	case strings.Contains(line, "get pods"):
+		if f.up[slotOf()] {
+			return Read{Out: "pod/p-" + slotOf() + "\n"}
+		}
+		return Read{}
+	case strings.Contains(line, "patch spinapp"):
+		f.up[slotOf()] = strings.Contains(line, `"replicas":1`)
+		return Read{}
+	case strings.Contains(line, "patch service"):
+		f.selector = slotOf()
+		return Read{}
+	}
+	return Read{Err: errors.New("unexpected: " + line)}
+}
+
+func driver(t *testing.T, f *fake) (*Driver, *int) {
+	rf, _, err := ParseRunFile([]byte(goodRun))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, released := time.Unix(0, 0), 0
+	return &Driver{Run: rf, Exec: f.exec,
+		Now:   func() time.Time { return now },
+		Sleep: func(d time.Duration) { now = now.Add(d) },
+		Quiesce: func(context.Context, string) (func() error, error) {
+			return func() error { released++; return nil }, nil
+		}}, &released
+}
+
+func newFake(version string) *fake {
+	return &fake{selector: "blue", up: map[string]bool{"blue": true},
+		version: map[string]string{"blue": "1", "green": version}}
+}
+
+func TestSwap(t *testing.T) {
+	f := newFake("2")
+	d, released := driver(t, f)
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err != nil {
+		t.Fatal(err)
+	}
+	if f.selector != "green" || f.up["blue"] || !f.up["green"] || *released != 1 {
+		t.Fatalf("after swap: %+v released=%d", f, *released)
+	}
+}
+
+func TestSwapWrongVersionDoesNotFlip(t *testing.T) {
+	f := newFake("9")
+	d, _ := driver(t, f)
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
+		t.Fatal("want error")
+	}
+	if f.selector != "blue" {
+		t.Fatal("traffic moved")
+	}
+}
+
+func TestSwapFlipsBackWhenServiceDoesNotAnswer(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, released := driver(t, f)
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
+		t.Fatal("want error")
+	}
+	if f.selector != "blue" || !f.up["blue"] || *released != 1 {
+		t.Fatalf("after failed swap: %+v released=%d", f, *released)
+	}
+}
+
+func TestSwapNeedsQuiesce(t *testing.T) {
+	f := newFake("2")
+	d, _ := driver(t, f)
+	d.Quiesce = nil
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil || len(f.calls) != 0 {
+		t.Fatalf("want a refusal before any call, got %v after %d", err, len(f.calls))
+	}
+}
