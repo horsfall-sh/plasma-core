@@ -278,7 +278,10 @@ fn a_refused_stream_is_not_kept() {
     let (w, _, green) = armed("fence_latch");
     let five = r#"{"type":"integer","value":"5"}"#;
     let begun = w.pipeline_as(&green, None, &format!("[{}]", execute("BEGIN IMMEDIATE", "")));
-    let baton = begun["baton"].as_str().expect("an open transaction is kept").to_string();
+    let baton = begun["baton"]
+        .as_str()
+        .expect("an open transaction is kept")
+        .to_string();
     let refused = w.pipeline_as(&green, Some(&baton), &format!("[{}]", execute(WRITE, five)));
     assert!(refused.to_string().contains("not the active writer"), "{refused}");
     assert!(refused["baton"].is_null(), "{refused}");
