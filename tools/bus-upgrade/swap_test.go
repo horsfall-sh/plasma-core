@@ -177,7 +177,7 @@ func TestSwapNewSlotNotStoppedStaysQuiesced(t *testing.T) {
 		h, err := quiesce(ctx, slot)
 		polls := 0
 		h.Held = func() error {
-			if polls++; polls > 3 {
+			if polls++; polls > 8 {
 				return errors.New("refused")
 			}
 			return nil
@@ -190,6 +190,39 @@ func TestSwapNewSlotNotStoppedStaysQuiesced(t *testing.T) {
 	}
 	if !strings.Contains(said, "STILL RUNNING") {
 		t.Fatalf("said %q", said)
+	}
+}
+
+// The grant ends inside the first wait for the new slot: no waiting out wait_s.
+func TestSwapGrantEndsBeforeWaitDeadline(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, released := driver(t, f)
+	d.Run.WaitS = 600
+	failPatch(d, "patch spinapp "+d.Run.App("green")+` --type=merge -p {"spec":{"replicas":0}}`)
+	said, lapsed := "", false
+	d.Say = func(s string) { said += s }
+	quiesce, sleep := d.Quiesce, d.Sleep
+	var slept time.Duration
+	d.Sleep = func(n time.Duration) { slept += n; sleep(n) }
+	d.Quiesce = func(ctx context.Context, slot string) (Hold, error) {
+		h, err := quiesce(ctx, slot)
+		h.Held = func() error {
+			// Ends once the service wait (600 s) is over and 5 s more have passed.
+			if slept > 605*time.Second {
+				lapsed = true
+				return errors.New("session ended")
+			}
+			return nil
+		}
+		return h, err
+	}
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "QUIESCE LOST") || !lapsed || *released != 0 {
+		t.Fatalf("released=%d err=%v", *released, err)
+	}
+	if said != "" || slept > 620*time.Second {
+		t.Fatalf("slept %v, said %q", slept, said)
 	}
 }
 

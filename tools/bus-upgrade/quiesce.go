@@ -68,7 +68,7 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			rd := d.Exec(kept, helper, "unquiesce", "--slot", slot, "--session", session)
 			var r quiesceReply
 			if rd.Err != nil || json.Unmarshal([]byte(rd.Out), &r) != nil || !r.OK {
-				return fmt.Errorf("unquiesce not confirmed (it expires by itself): %v %q", rd.Err, r.Error)
+				return fmt.Errorf("unquiesce not confirmed (the slot may already be released; a grant left over expires by itself): %v %q", rd.Err, r.Error)
 			}
 			return nil
 		}

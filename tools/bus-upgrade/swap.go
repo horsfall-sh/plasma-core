@@ -129,11 +129,20 @@ func (d *Driver) Compatible(live, idle BackendInfo, slot string) error {
 
 // wait retries until probe succeeds. The deadline is a failure, never a pass.
 func (d *Driver) wait(what string, probe func() error) error {
+	return d.waitWhile(what, func() error { return nil }, probe)
+}
+
+// waitWhile is wait that also gives up as soon as alive fails: a quiesce can end
+// long before the deadline does.
+func (d *Driver) waitWhile(what string, alive, probe func() error) error {
 	deadline := d.Now().Add(time.Duration(d.Run.WaitS) * time.Second)
 	for {
 		err := probe()
 		if err == nil {
 			return nil
+		}
+		if lost := alive(); lost != nil {
+			return fmt.Errorf("FAIL stopped waiting for %s: %w", what, errors.Join(lost, err))
 		}
 		if !d.Now().Before(deadline) {
 			return fmt.Errorf("FAIL timeout waiting for %s: %w", what, err)
@@ -215,7 +224,7 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	if err := d.flip(ctx, to); err != nil {
 		return flipBack(err)
 	}
-	if err := d.wait("service on "+to, func() error { return d.servedBy(ctx, to) }); err != nil {
+	if err := d.waitWhile("service on "+to, hold.Check, func() error { return d.servedBy(ctx, to) }); err != nil {
 		return flipBack(err)
 	}
 	took := d.Now().Sub(start)
@@ -223,7 +232,7 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	if err := d.scale(ctx, from, 0); err != nil {
 		return flipBack(err)
 	}
-	if err := d.wait(from+" gone", func() error { return d.noPods(ctx, from) }); err != nil {
+	if err := d.waitWhile(from+" gone", hold.Check, func() error { return d.noPods(ctx, from) }); err != nil {
 		return flipBack(err)
 	}
 	// A release error means the quiesce had a gap or its end is unconfirmed.
@@ -235,9 +244,9 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 
 // flipBack routes to the old slot, stops the new one, then starts and unquiesces
 // the old one. The old slot is started or released only once the new one is
-// gone. While both still have pods it does not return: it keeps the quiesce
-// renewed and waits, until the grant can no longer be kept. The result is never
-// nil.
+// gone. While both still have pods it keeps the quiesce renewed and waits. Once
+// the grant has ended (the server caps a session) it prints the manual steps and
+// returns. The result is never nil.
 func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause error) error {
 	to := other(from)
 	// The patch may report an error and still take effect, so go on and verify.
@@ -251,16 +260,22 @@ func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause err
 		}
 		return d.noPods(ctx, to)
 	}
-	if err := d.wait(to+" gone", gone); err != nil {
+	if err := d.waitWhile(to+" gone", hold.Held, gone); err != nil {
 		stuck := errors.Join(cause, flipErr, stopErr, err)
 		// With no old pods there is nothing a lapsed quiesce could let write.
 		if d.stopped(ctx, from) == nil {
 			return errors.Join(stuck, d.manual(from, "The old slot is at 0 replicas with no pods."))
 		}
-		d.say(errors.Join(stuck, d.manual(from, "This tool is STILL RUNNING and renewing the quiesce: do not stop it. It finishes by itself once step 2 shows none.")).Error())
+		lapsed := func(err error) error {
+			return errors.Join(stuck, d.manual(from, fmt.Sprintf("QUIESCE LOST, %s CAN WRITE AGAIN (the server caps a session at 120 s and the quiesced time at 180 s): %v.", from, err)))
+		}
+		if err := hold.Held(); err != nil {
+			return lapsed(err)
+		}
+		d.say(errors.Join(stuck, d.manual(from, "This tool is STILL RUNNING and renewing the quiesce: do not stop it. It finishes by itself once step 2 shows none. If the grant ends first (120 s session cap), it prints QUIESCE LOST and exits: then run the steps.")).Error())
 		for gone() != nil {
 			if err := hold.Held(); err != nil {
-				return errors.Join(stuck, d.manual(from, fmt.Sprintf("QUIESCE LOST, %s CAN WRITE AGAIN: %v.", from, err)))
+				return lapsed(err)
 			}
 			// An operator or a later patch may be what stops it.
 			stopErr = d.scale(ctx, to, 0)
@@ -270,7 +285,7 @@ func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause err
 	startErr := d.scale(ctx, from, d.Run.Replicas)
 	if err := d.wait("service back on "+from, func() error { return d.servedBy(ctx, from) }); err != nil {
 		// The new slot is gone, so releasing the old one is safe.
-		return errors.Join(cause, flipErr, startErr, err, hold.Release(), d.manual(from, "The new slot is gone and the quiesce was released."))
+		return errors.Join(cause, flipErr, startErr, err, hold.Release(), d.manual(from, "The new slot is gone and the old one was asked to unquiesce. It may already be released; a grant left over expires by itself."))
 	}
 	return errors.Join(fmt.Errorf("FLIPPED BACK to %s: %w", from, cause), hold.Release())
 }
