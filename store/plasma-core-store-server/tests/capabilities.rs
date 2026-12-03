@@ -246,6 +246,12 @@ fn every_statement_the_server_serves_has_the_grants_this_table_names() {
         ("INSERT OR IGNORE INTO acked(channel, msg_id) VALUES (?1, ?2)", &["acked:write"]),
         ("SELECT 1 FROM acked WHERE channel = ?1 AND msg_id = ?2", &["acked:read"]),
         ("SELECT 1 FROM dead WHERE channel = ?1 AND msg_id = ?2", &["dead:read"]),
+        // A-167 quiesce: the slot row and the nonce journal live in `meta`.
+        ("SELECT value FROM meta WHERE key = 'quiesce_row_' || ?1", &["meta:read"]),
+        ("SELECT value FROM meta WHERE key = 'quiesce_journal_' || ?1", &["meta:read"]),
+        ("INSERT INTO meta(key, value) VALUES ('quiesce_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
+        ("INSERT INTO meta(key, value) VALUES ('quiesce_journal_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
+        ("DELETE FROM meta WHERE key = 'quiesce_row_' || ?1", &["meta:write"]),
     ];
 
     let allowlist = Allowlist::new().expect("the allowlist builds");
