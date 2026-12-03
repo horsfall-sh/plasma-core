@@ -941,10 +941,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             };
         }
         // A-167: the switch ops run no housekeeping: it writes, and the slot may be held
-        if !switch_op {
-            if let Err(r) = self.flush_summaries(now).await {
-                return r;
-            }
+        if !switch_op && let Err(r) = self.flush_summaries(now).await {
+            return r;
         }
         if let Err(r) = self.refresh_view(now).await {
             return r;

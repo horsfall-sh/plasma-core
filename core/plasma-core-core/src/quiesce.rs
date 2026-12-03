@@ -362,7 +362,7 @@ fn int(i: i64) -> Value {
     Value::Integer(i.into())
 }
 
-fn get<'a>(m: &'a [(Value, Value)], k: i64) -> Option<&'a Value> {
+fn get(m: &[(Value, Value)], k: i64) -> Option<&Value> {
     m.iter().find(|(key, _)| *key == int(k)).map(|(_, v)| v)
 }
 
