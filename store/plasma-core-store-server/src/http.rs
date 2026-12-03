@@ -308,6 +308,8 @@ pub fn serve_signalled(server: Arc<Server>, listener: TcpListener, stop: &Atomic
         let socket = match listener.accept() {
             Ok((socket, _)) => socket,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                // with no new connection too: an idle holder's write lock has a time bound
+                let _ = server.sweep();
                 std::thread::sleep(limits::ACCEPT_POLL);
                 continue;
             }

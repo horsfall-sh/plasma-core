@@ -38,7 +38,7 @@ use protocol::{
     Batch, BatchResult, Col, Cond, CursorEntry, CursorHead, CursorReq, Error, PipelineReq, PipelineResp, Stmt,
     StreamReq, StreamResp, StreamResult, Value,
 };
-use sql::{Allowlist, FenceClass, Grant, ReadOnlyClass};
+use sql::{Allowlist, FenceClass, Grant, ReadOnlyClass, TxWord};
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -62,7 +62,8 @@ pub mod limits {
     pub const MAX_ROWS: usize = 50_000;
     /// How long a socket may be silent mid-request.
     pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-    /// How long an unused stream keeps its connection, and its transaction.
+    /// How long an unused stream keeps its connection, and its transaction. The serving loop
+    /// sweeps while it waits, so an idle holder is closed within this plus `ACCEPT_POLL`.
     pub const STREAM_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
     /// How long a writer waits for the write lock before being told `SQLITE_BUSY`.
     pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -706,12 +707,8 @@ impl Server {
             Ok(done)
         };
         // a rollback is always allowed
-        if stmt
-            .sql
-            .trim_start()
-            .get(..8)
-            .is_some_and(|s| s.eq_ignore_ascii_case("ROLLBACK"))
-        {
+        let word = self.allow.tx_word(&stmt.sql);
+        if word == Some(TxWord::Rollback) {
             return run();
         }
         if stream.fenced.get() {
@@ -725,7 +722,7 @@ impl Server {
             stream.read_only.set(false);
             stream.advanced.set(false);
         }
-        if stream.advanced.get() && !starts_with_word(&stmt.sql, "COMMIT") {
+        if stream.advanced.get() && word != Some(TxWord::Commit) {
             stream.fenced.set(true);
             control(&stream.conn, "ROLLBACK")?;
             return Err(Error::new("fenced", "fenced: only COMMIT may follow an advance"));
@@ -733,7 +730,7 @@ impl Server {
         if stream.read_only.get() {
             return self.run_read_only(stream, stmt, want_rows);
         }
-        if !in_tx && starts_with_word(&stmt.sql, "BEGIN") {
+        if !in_tx && word == Some(TxWord::Begin) {
             let done = run()?;
             self.release_if_not_writer(stream)?;
             return Ok(done);
@@ -850,12 +847,6 @@ impl Server {
 }
 
 // ---- small shared helpers ------------------------------------------------------------------
-
-fn starts_with_word(sql: &str, word: &str) -> bool {
-    sql.trim_start()
-        .get(..word.len())
-        .is_some_and(|s| s.eq_ignore_ascii_case(word))
-}
 
 fn control(conn: &turso::Connection, sql: &str) -> Result<(), Error> {
     exec::run(conn, sql, &[], false).map(|_| ())

@@ -331,3 +331,16 @@ fn only_commit_follows_an_advance_in_a_transaction() {
     assert_eq!(write(&w, &green, 3).code(), Some("fenced"));
     assert_eq!(write(&w, &blue, 4).error(), None);
 }
+
+/// (c) a comment in front of `BEGIN` does not keep the write lock.
+#[test]
+fn a_commented_begin_from_a_fenced_slot_holds_no_write_lock() {
+    let (w, blue, green) = armed("fence_lock_comment");
+    for (n, sql) in ["/*x*/ BEGIN IMMEDIATE", "-- x\nBEGIN IMMEDIATE"].into_iter().enumerate() {
+        let begun = run(&w, &green, None, sql, &[]);
+        assert_eq!(begun.error(), None, "{sql:?}");
+        let held = run(&w, &green, begun.baton.as_deref(), READ, &[]);
+        assert!(held.baton.is_some(), "{sql:?}");
+        assert_eq!(write(&w, &blue, 20 + n as i64).error(), None, "{sql:?}");
+    }
+}

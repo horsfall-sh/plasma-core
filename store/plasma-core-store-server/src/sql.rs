@@ -154,6 +154,14 @@ pub enum ReadOnlyClass {
     Refuse,
 }
 
+/// Transaction control, read from the parsed statement so comments cannot hide it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxWord {
+    Begin,
+    Commit,
+    Rollback,
+}
+
 /// One allowed statement: its parsed form, how many `?n` parameters it binds, and the grants it
 /// needs. The grants are derived from `stmt` at startup, so they cannot drift from it.
 struct Template {
@@ -229,6 +237,16 @@ impl Allowlist {
     /// A-167: is this the fence advance statement?
     pub fn is_advance(&self, sql: &str) -> bool {
         parse_one(sql).is_ok_and(|s| parse_one(plasma_core_store::sql::FENCE_ADVANCE).is_ok_and(|a| a == s))
+    }
+
+    /// Which transaction control statement this is, if any.
+    pub fn tx_word(&self, sql: &str) -> Option<TxWord> {
+        match parse_one(sql).ok()? {
+            Stmt::Begin { .. } => Some(TxWord::Begin),
+            Stmt::Commit { .. } => Some(TxWord::Commit),
+            Stmt::Rollback { .. } => Some(TxWord::Rollback),
+            _ => None,
+        }
     }
 
     /// A-167: how a non-writer's open transaction treats an accepted statement.
