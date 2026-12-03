@@ -188,7 +188,7 @@ fn the_driver_token_reaches_nothing_else() {
     let wider = driver(&w, r#"["flipback","fence:write"]"#, "");
     let slotted = driver(&w, r#"["flipback"]"#, r#","slot":"blue""#);
     for token in [wider, slotted] {
-        let body = rig::cursor_body(None, FENCE_ADVANCE, &[Arg::Text("green".into()), Arg::Int(1)]);
+        let body = rig::cursor_body(None, FENCE_ADVANCE, &[Arg::Text("green"), Arg::Int(1)]);
         assert_eq!(w.post("/v3/cursor", Some(&token), &body).0, 403);
     }
     assert_eq!(write(&w, &blue, 8).error(), None);
