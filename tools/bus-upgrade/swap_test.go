@@ -192,3 +192,32 @@ func TestSwapNewSlotNotStoppedStaysQuiesced(t *testing.T) {
 		t.Fatalf("said %q", said)
 	}
 }
+
+// The new slot stops late: the tool waits, then finishes the flip back.
+func TestSwapStuckThenGoneFinishesFlipBack(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, released := driver(t, f)
+	d.Say = func(string) {}
+	stop := "patch spinapp " + d.Run.App("green") + ` --type=merge -p {"spec":{"replicas":0}}`
+	start := "patch spinapp " + d.Run.App("blue") + ` --type=merge -p {"spec":{"replicas":1}}`
+	inner, failures, startedEarly := d.Exec, 10, false
+	d.Exec = func(ctx context.Context, name string, args ...string) Read {
+		line := strings.Join(args, " ")
+		if strings.Contains(line, stop) && failures > 0 {
+			failures--
+			return Read{Err: errors.New("403")}
+		}
+		if strings.Contains(line, start) && f.up["green"] {
+			startedEarly = true
+		}
+		return inner(ctx, name, args...)
+	}
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "FLIPPED BACK") {
+		t.Fatalf("err=%v", err)
+	}
+	if startedEarly || f.up["green"] || !f.up["blue"] || *released != 1 {
+		t.Fatalf("early=%v %+v released=%d", startedEarly, f, *released)
+	}
+}

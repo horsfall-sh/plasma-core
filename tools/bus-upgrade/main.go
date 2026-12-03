@@ -169,6 +169,11 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	took, err := d.Swap(ctx, live, check)
+	outcome := "ok"
+	if err != nil {
+		outcome = "failed"
+	}
+	fmt.Printf("run-record run=%s phase=%s from=%s outcome=%s ended_at=%d\n", rf.RunID, phase, live, outcome, d.Now().Unix())
 	if err != nil {
 		return err
 	}

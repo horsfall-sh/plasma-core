@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -38,5 +39,34 @@ func TestHelperQuiesce(t *testing.T) {
 		if slept != 2*time.Second || hold.Check() != nil || hold.Release() != nil {
 			t.Fatalf("%s: slept %v, calls %q", name, slept, calls)
 		}
+	}
+}
+
+// A failed renewal fails Check for good, but the grant is held until it expires.
+func TestHeldAcrossFailedRenewal(t *testing.T) {
+	now := time.Unix(1000, 0)
+	calls := 0
+	d := &Driver{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}, Say: func(string) {},
+		Exec: func(context.Context, string, ...string) Read {
+			if calls++; calls > 1 {
+				return Read{Err: errors.New("down")}
+			}
+			return Read{Out: `{"ok":true,"until":1030}`}
+		}}
+	tick := make(chan time.Time)
+	hold, err := helperQuiesce(d, "h", tick)(context.Background(), "blue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second send is received only after the first renewal has finished.
+	tick <- now
+	tick <- now
+	if hold.Check() == nil || hold.Held() != nil {
+		t.Fatalf("check=%v held=%v", hold.Check(), hold.Held())
+	}
+	_ = hold.Release() // stops the renewals before the clock moves
+	now = time.Unix(1030, 0)
+	if hold.Held() == nil {
+		t.Fatal("held after expiry")
 	}
 }

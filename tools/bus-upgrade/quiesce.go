@@ -20,6 +20,8 @@ const (
 	reassertEach = 10 * time.Second
 	// The drain runs before the first renewal, so it must end well inside the grant.
 	maxDrain = quiesceFor - reassertEach
+	// One hung renewal must leave room for another inside the grant.
+	renewTimeout = reassertEach - time.Second
 )
 
 // Hold is a quiesce in force.
@@ -75,6 +77,8 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			// The call may have taken effect even when its answer was lost.
 			return Hold{}, errors.Join(err, unquiesce())
 		}
+		// Part of the run record the applier quotes.
+		d.say(fmt.Sprintf("run-record run=%s slot=%s session=%s quiesced_at=%d", d.Run.RunID, slot, session, d.Now().Unix()))
 		if first.DrainMs < 0 || first.DrainMs > maxDrain.Milliseconds() {
 			return Hold{}, errors.Join(fmt.Errorf("drain_ms %d out of range", first.DrainMs), unquiesce())
 		}
@@ -91,7 +95,9 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 					return
 				case <-tick:
 				}
-				r, err := assert(kept)
+				one, cancel := context.WithTimeout(kept, renewTimeout)
+				r, err := assert(one)
+				cancel()
 				mu.Lock()
 				if err != nil {
 					lost = err // sticky: a gap means the old slot may have written

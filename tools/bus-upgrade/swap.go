@@ -247,18 +247,15 @@ func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause err
 	gone := func() error {
 		// A failed patch with no pods listed proves nothing by itself.
 		if stopErr != nil {
-			rd := d.kubectl(ctx, "get", "spinapp", d.Run.App(to), "-o", "jsonpath={.spec.replicas}")
-			if rd.Err != nil || strings.TrimSpace(rd.Out) != "0" {
-				return fmt.Errorf("%s replicas not read as 0: %q %v", to, rd.Out, rd.Err)
-			}
+			return d.stopped(ctx, to)
 		}
 		return d.noPods(ctx, to)
 	}
 	if err := d.wait(to+" gone", gone); err != nil {
 		stuck := errors.Join(cause, flipErr, stopErr, err)
 		// With no old pods there is nothing a lapsed quiesce could let write.
-		if d.noPods(ctx, from) == nil {
-			return errors.Join(stuck, d.manual(from, "The old slot has no pods."))
+		if d.stopped(ctx, from) == nil {
+			return errors.Join(stuck, d.manual(from, "The old slot is at 0 replicas with no pods."))
 		}
 		d.say(errors.Join(stuck, d.manual(from, "This tool is STILL RUNNING and renewing the quiesce: do not stop it. It finishes by itself once step 2 shows none.")).Error())
 		for gone() != nil {
@@ -276,6 +273,15 @@ func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause err
 		return errors.Join(cause, flipErr, startErr, err, hold.Release(), d.manual(from, "The new slot is gone and the quiesce was released."))
 	}
 	return errors.Join(fmt.Errorf("FLIPPED BACK to %s: %w", from, cause), hold.Release())
+}
+
+// stopped reads a slot as asked to run nothing and running nothing.
+func (d *Driver) stopped(ctx context.Context, slot string) error {
+	rd := d.kubectl(ctx, "get", "spinapp", d.Run.App(slot), "-o", "jsonpath={.spec.replicas}")
+	if rd.Err != nil || strings.TrimSpace(rd.Out) != "0" {
+		return fmt.Errorf("%s replicas not read as 0: %q %v", slot, rd.Out, rd.Err)
+	}
+	return d.noPods(ctx, slot)
 }
 
 // manual is the way back when flipBack could not finish. The order matters.
