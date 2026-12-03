@@ -250,3 +250,48 @@ fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
     );
     assert_eq!(stored(&w, &green), 1);
 }
+
+// ---- review findings on 6304e193..72ad32d2 (420e2c97) ---------------------------------------
+
+fn execute(sql: &str, args: &str) -> String {
+    let sql = serde_json::to_string(sql).expect("sql");
+    format!(
+        r#"{{"type":"execute","stmt":{{"sql":{sql},"sql_id":null,"args":[{args}],"named_args":[],"want_rows":false,"replication_index":null}}}}"#
+    )
+}
+
+/// (c) a slot that may not write must not keep the active writer out by holding the write lock.
+#[test]
+fn a_fenced_slot_does_not_block_the_active_writer() {
+    let (w, blue, green) = armed("fence_lock_holder");
+    let begun = run(&w, &green, None, "BEGIN IMMEDIATE", &[]);
+    assert_eq!(begun.error(), None);
+    let held = run(&w, &green, begun.baton.as_deref(), READ, &[]);
+    assert_eq!(held.error(), None);
+    assert!(held.baton.is_some(), "the transaction is still open");
+    assert_eq!(write(&w, &blue, 2).error(), None);
+}
+
+/// (d) after ROLLBACK, a stream whose slot has become the active one writes again.
+#[test]
+fn a_rolled_back_stream_writes_once_its_slot_is_active() {
+    let (w, _, green) = armed("fence_latch");
+    let five = r#"{"type":"integer","value":"5"}"#;
+    let first = w.pipeline_as(&green, None, &format!("[{}]", execute(WRITE, five)));
+    assert!(first.to_string().contains("not the active writer"), "{first}");
+    let baton = first["baton"].as_str().expect("the stream stays open").to_string();
+    w.server.fence_arm("green", 2).expect("flip");
+    let requests = format!("[{},{}]", execute("ROLLBACK", ""), execute(WRITE, five));
+    let second = w.pipeline_as(&green, Some(&baton), &requests).to_string();
+    assert!(!second.contains("an earlier statement on this stream"), "{second}");
+    assert_eq!(stored(&w, &green), 5);
+}
+
+/// (e) an advance on a store that was never armed is refused as the fence, not as a missing table.
+#[test]
+fn an_advance_on_an_unarmed_store_says_fenced() {
+    let w = world("fence_unarmed_advance");
+    w.apply_schema();
+    let answer = advance(&w, &token(&w, Some("blue")), "green", 1);
+    assert_eq!(answer.code(), Some("fenced"), "{:?}", answer.error());
+}
