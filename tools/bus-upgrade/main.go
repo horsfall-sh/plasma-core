@@ -30,8 +30,17 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	// revision lets an image recipe check what the binary will record.
+	if len(args) == 1 && args[0] == "revision" {
+		rev := toolRevision()
+		if rev == "" {
+			return fmt.Errorf("no clean commit is known for this build")
+		}
+		fmt.Println(rev)
+		return nil
+	}
 	if len(args) < 2 {
-		return fmt.Errorf("usage: bus-upgrade plan|apply|rollback|teardown|status <run file> [records] [flags]")
+		return fmt.Errorf("usage: bus-upgrade plan|apply|rollback|teardown|status <run file> [records] [flags], or bus-upgrade revision")
 	}
 	phase := args[0]
 	flags := flag.NewFlagSet(phase, flag.ContinueOnError)
