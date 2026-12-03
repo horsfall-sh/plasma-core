@@ -34,7 +34,7 @@ type Driver struct {
 	// AdminThreshold reads the admin threshold from the live bus (gate 6), from
 	// a verified chain. A nil reader fails the gate.
 	AdminThreshold func(ctx context.Context) (int, error)
-	Log     func(Result)
+	Log            func(Result)
 }
 
 func (d *Driver) kubectl(ctx context.Context, args ...string) Read {
