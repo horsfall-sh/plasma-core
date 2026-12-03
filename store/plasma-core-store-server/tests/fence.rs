@@ -124,3 +124,78 @@ fn an_unknown_slot_claim_is_no_token() {
     let (status, _) = w.post("/v3/cursor", Some(&token(&w, Some("red"))), &body);
     assert_eq!(status, 401);
 }
+
+// ---- the advance and the driver token (2bc1b419) -------------------------------------------
+
+use plasma_core_store::sql::FENCE_ADVANCE;
+
+fn driver(w: &World, cap: &str, slot: &str) -> String {
+    let claims = format!(
+        r#"{{"sub":"{IDENTITY}","aud":"{}","exp":{},"cap":{cap}{slot}}}"#,
+        w.audience(),
+        now() + 3600
+    );
+    w.raw_jwt(&w.signer, r#"{"alg":"EdDSA","typ":"JWT"}"#, &claims)
+}
+
+fn advance(w: &World, token: &str, to: &str, epoch: i64) -> Cursor {
+    run(w, token, None, FENCE_ADVANCE, &[Arg::Owned(to.into()), Arg::Int(epoch)])
+}
+
+fn status(w: &World, token: &str, sql: &str) -> u16 {
+    w.post("/v3/cursor", Some(token), &rig::cursor_body(None, sql, &[])).0
+}
+
+#[test]
+fn only_the_active_slot_advances() {
+    let (w, blue, green) = armed("fence_advance");
+    assert_eq!(advance(&w, &green, "green", 1).code(), Some("fenced"));
+    assert_eq!(advance(&w, &blue, "red", 1).code(), Some("fenced"));
+    // a stale epoch changes nothing
+    assert_eq!(advance(&w, &blue, "green", 0).error(), None);
+    assert_eq!(write(&w, &blue, 2).error(), None);
+    assert_eq!(advance(&w, &blue, "green", 1).error(), None);
+    assert_eq!(write(&w, &blue, 3).code(), Some("fenced"));
+    assert_eq!(write(&w, &green, 4).error(), None);
+}
+
+#[test]
+fn the_driver_token_flips_back_once() {
+    let (w, blue, green) = armed("fence_flipback");
+    let driver = driver(&w, r#"["flipback"]"#, "");
+    // nothing has advanced yet
+    assert_eq!(advance(&w, &driver, "green", 1).code(), Some("flipback"));
+    assert_eq!(advance(&w, &blue, "green", 1).error(), None);
+    // not the previous slot, then the wrong epoch
+    assert_eq!(advance(&w, &driver, "green", 2).code(), Some("flipback"));
+    assert_eq!(advance(&w, &driver, "blue", 1).code(), Some("flipback"));
+    assert_eq!(write(&w, &green, 5).error(), None);
+    assert_eq!(advance(&w, &driver, "blue", 2).error(), None);
+    assert_eq!(write(&w, &green, 6).code(), Some("fenced"));
+    assert_eq!(write(&w, &blue, 7).error(), None);
+    assert_eq!(advance(&w, &driver, "green", 3).code(), Some("flipback"));
+}
+
+#[test]
+fn the_driver_token_reaches_nothing_else() {
+    let (w, blue, _) = armed("fence_driver_only");
+    let alone = driver(&w, r#"["flipback"]"#, "");
+    for sql in [READ, "BEGIN IMMEDIATE", "COMMIT"] {
+        assert_eq!(status(&w, &alone, sql), 403, "{sql}");
+    }
+    let wider = driver(&w, r#"["flipback","fence:write"]"#, "");
+    let slotted = driver(&w, r#"["flipback"]"#, r#","slot":"blue""#);
+    for token in [wider, slotted] {
+        let body = rig::cursor_body(None, FENCE_ADVANCE, &[Arg::Text("green".into()), Arg::Int(1)]);
+        assert_eq!(w.post("/v3/cursor", Some(&token), &body).0, 403);
+    }
+    assert_eq!(write(&w, &blue, 8).error(), None);
+}
+
+#[test]
+fn the_driver_token_does_nothing_unarmed() {
+    let w = world("fence_driver_unarmed");
+    w.apply_schema();
+    let driver = driver(&w, r#"["flipback"]"#, "");
+    assert_eq!(advance(&w, &driver, "blue", 1).code(), Some("flipback"));
+}

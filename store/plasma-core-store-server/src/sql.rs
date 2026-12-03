@@ -63,6 +63,9 @@ pub enum Grant {
     Tx,
     /// `schema` — the `CREATE TABLE IF NOT EXISTS …` statements of `SCHEMA`.
     Schema,
+    /// `flipback` — the A-167 driver token: `FENCE_ADVANCE` back to the previous slot, nothing
+    /// else. Derived from no statement, so `bus_role` never holds it.
+    Flipback,
 }
 
 impl std::fmt::Display for Grant {
@@ -72,6 +75,7 @@ impl std::fmt::Display for Grant {
             Grant::Write(t) => write!(f, "{t}:write"),
             Grant::Tx => f.write_str("tx"),
             Grant::Schema => f.write_str("schema"),
+            Grant::Flipback => f.write_str("flipback"),
         }
     }
 }
@@ -90,6 +94,7 @@ impl Grant {
         match s {
             "tx" => return Some(Grant::Tx),
             "schema" => return Some(Grant::Schema),
+            "flipback" => return Some(Grant::Flipback),
             _ => {}
         }
         let (table, verb) = s.rsplit_once(':')?;
@@ -161,6 +166,7 @@ impl Allowlist {
             .iter()
             .copied()
             .chain(plasma_core_store::sql::SCHEMA.iter().copied())
+            .chain([plasma_core_store::sql::FENCE_ADVANCE])
         {
             let stmt = parse_one(sql)?;
             shape_ok(&stmt).map_err(|e| Refused(format!("template {sql:?} would be refused: {e}")))?;
@@ -204,6 +210,11 @@ impl Allowlist {
             return Err(refuse("argument count does not match the statement's parameters"));
         }
         Ok(&matched.grants)
+    }
+
+    /// A-167: is this the fence advance statement?
+    pub fn is_advance(&self, sql: &str) -> bool {
+        parse_one(sql).is_ok_and(|s| parse_one(plasma_core_store::sql::FENCE_ADVANCE).is_ok_and(|a| a == s))
     }
 
     /// A-167: what the fence asks of a statement the allowlist has already accepted.

@@ -94,7 +94,19 @@ retry_after 1, like any store error; matching the string affects logging only.
   already exists, so it is a no-op there; otherwise it is refused `fenced`.
 - A refusal rolls the stream's transaction back and nothing but ROLLBACK runs on it afterwards.
 - `Server::fence_arm` / `fence_disarm` are the operator path; the tool that calls them is slice 2,
-  as are the advance statement and the `info` fields.
+  as are the `info` fields.
+
+## Advance and driver token as built (store server)
+
+- The advance is `plasma_core_store::sql::FENCE_ADVANCE`; the server serves it, the bus does not issue it
+  yet. The server stamps `advanced_at` from its own clock in the same transaction.
+- **For slice 2:** a stale epoch changes no row and is not an error. The switch op must require one
+  affected row, or it commits its ledger entry without a hand-over.
+- The driver token's `cap` is exactly `["flipback"]`, with no `slot`. It runs the advance alone, in
+  the server's own transaction, to `prev` only, within 900 s. Success clears `prev`: one use per advance.
+- Uses and refusals go to the server log. A token that fails verification is not a flipback refusal.
+- Not built here: the switch record entry and the restored slot's ledger entry (slice 2).
+- The 900 s boundary is tested on the rule function, not by moving the server's clock.
 
 ## Evidence required
 Server tests: non-active slot, no `slot` claim, slot in body ignored, each allowed open statement,

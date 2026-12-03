@@ -252,6 +252,7 @@ fn every_statement_the_server_serves_has_the_grants_this_table_names() {
         ("INSERT INTO meta(key, value) VALUES ('quiesce_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
         ("INSERT INTO meta(key, value) VALUES ('quiesce_journal_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
         ("DELETE FROM meta WHERE key = 'quiesce_row_' || ?1", &["meta:write"]),
+        ("UPDATE fence SET prev = slot, slot = ?1, epoch = epoch + 1 WHERE id = 1 AND epoch = ?2 AND slot <> ?1", &["fence:write"]),
     ];
 
     let allowlist = Allowlist::new().expect("the allowlist builds");
@@ -259,8 +260,8 @@ fn every_statement_the_server_serves_has_the_grants_this_table_names() {
 
     assert_eq!(
         derived.len(),
-        plasma_core_store::sql::templates::WIRE.len() + plasma_core_store::sql::SCHEMA.len(),
-        "the allowlist serves the wire templates and the schema, and nothing else"
+        plasma_core_store::sql::templates::WIRE.len() + plasma_core_store::sql::SCHEMA.len() + 1,
+        "the allowlist serves the wire templates, the schema and the fence advance, and nothing else"
     );
     assert_eq!(
         derived.len(),
@@ -295,8 +296,8 @@ fn every_statement_the_server_serves_has_the_grants_this_table_names() {
     let role: Vec<String> = allowlist.bus_role().iter().map(|g| g.to_string()).collect();
     assert_eq!(
         role.len(),
-        2 * tables + 2,
-        "a read and a write per table (the indexes are not tables), tx, schema"
+        2 * tables + 3,
+        "a read and a write per table (the indexes are not tables), tx, schema, fence:write"
     );
     assert!(role.contains(&"tx".to_string()) && role.contains(&"schema".to_string()));
     assert_eq!(

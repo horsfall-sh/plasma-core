@@ -100,3 +100,9 @@ pub const SPACE_SCHEMA: &[&str] = &[
 ];
 
 pub mod templates;
+
+/// A-167 store fence: the one statement that moves the active writer slot, a compare-and-set on
+/// the expected epoch. `?1` the new slot, `?2` the epoch expected. `fence` is the server's own
+/// table, so it is not in `SCHEMA`.
+pub const FENCE_ADVANCE: &str =
+    "UPDATE fence SET prev = slot, slot = ?1, epoch = epoch + 1 WHERE id = 1 AND epoch = ?2 AND slot <> ?1";

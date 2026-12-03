@@ -186,7 +186,7 @@ impl Server {
         let conn = self.db.connect().map_err(|e| exec::engine_error(&e))?;
         control(
             &conn,
-            "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
         )?;
         control(&conn, "BEGIN IMMEDIATE")?;
         let done = (|| {
@@ -373,7 +373,7 @@ impl Server {
                 continue;
             }
             match request {
-                StreamReq::Batch { batch } => match self.run_batch(&stream, batch) {
+                StreamReq::Batch { batch } => match self.run_batch(&stream, batch, who) {
                     Ok(result) => results.push(StreamResult::Ok {
                         response: StreamResp::Batch { result },
                     }),
@@ -410,7 +410,7 @@ impl Server {
         )
     }
 
-    fn run_batch(&self, stream: &Stream, batch: &Batch) -> Result<BatchResult, Error> {
+    fn run_batch(&self, stream: &Stream, batch: &Batch, who: &Authenticated) -> Result<BatchResult, Error> {
         if batch.replication_index.is_some() {
             return Err(Error::new("PLASMA_CORE_REFUSED", "replication is not served"));
         }
@@ -432,7 +432,7 @@ impl Server {
                 step_errors.push(None);
                 continue;
             }
-            match self.run_stmt(stream, &step.stmt) {
+            match self.run_stmt(stream, &step.stmt, who) {
                 Ok(done) => {
                     step_results.push(Some(done.into_stmt_result()));
                     step_errors.push(None);
@@ -479,7 +479,7 @@ impl Server {
                     error: "a condition on a single step".into(),
                 }]
             } else {
-                match self.run_stmt(&stream, &step.stmt) {
+                match self.run_stmt(&stream, &step.stmt, who) {
                     Ok(done) => {
                         let mut out = vec![CursorEntry::StepBegin {
                             step: 0,
@@ -607,11 +607,23 @@ impl Server {
     /// borrowing the moment this returns, and a token by definition does not hold the grant it is
     /// missing — so there is nothing longer-lived to point at.
     fn permission_gap<'a>(&self, stmts: impl Iterator<Item = &'a Stmt>, who: &Authenticated) -> Option<Grant> {
+        // A flipback token is that grant alone, with no slot, and reaches one statement.
+        let flipback = who.grants.contains(&Grant::Flipback);
+        let pure = who.grants.len() == 1 && who.slot.is_none();
         for stmt in stmts {
             let Ok(needed) = self.allow.check(&stmt.sql, stmt.args.len()) else {
                 continue;
             };
-            if let Some(missing) = who.missing(needed) {
+            let missing = if flipback {
+                let permitted = pure && self.allow.is_advance(&stmt.sql);
+                if !permitted {
+                    eprintln!("store flipback REFUSED identity={:?}: not permitted", who.identity);
+                }
+                (!permitted).then(|| needed.first()).flatten()
+            } else {
+                who.missing(needed)
+            };
+            if let Some(missing) = missing {
                 // Found by identity, named by grant: the request log says who, the body says only
                 // what was wanted, and neither says what else the token holds (S16).
                 return Some(missing.clone());
@@ -621,7 +633,7 @@ impl Server {
     }
 
     /// One statement: refuse what we do not serve, then run what we do.
-    fn run_stmt(&self, stream: &Stream, stmt: &Stmt) -> Result<exec::Executed, Error> {
+    fn run_stmt(&self, stream: &Stream, stmt: &Stmt, who: &Authenticated) -> Result<exec::Executed, Error> {
         if stmt.sql_id.is_some() {
             return Err(Error::new("PLASMA_CORE_REFUSED", "stored SQL is not served"));
         }
@@ -639,6 +651,25 @@ impl Server {
             return Err(Error::new("PLASMA_CORE_REFUSED", refused.0));
         }
         let want_rows = stmt.want_rows.unwrap_or(true);
+        let advance = self.allow.is_advance(&stmt.sql);
+        if advance && !matches!(stmt.args.first(), Some(Value::Text(s)) if s == "blue" || s == "green") {
+            return Err(Error::new("fenced", "slot must be blue or green"));
+        }
+        if who.grants.contains(&Grant::Flipback) {
+            // the gate let only the advance through; checked again where it runs
+            if !advance {
+                return Err(Error::new("flipback", "flipback: statement not permitted"));
+            }
+            let out = flipback(&stream.conn, stmt, want_rows, now_secs());
+            match &out {
+                Ok(_) => eprintln!("store flipback USED identity={:?} args={:?}", who.identity, stmt.args),
+                Err(e) => eprintln!(
+                    "store flipback REFUSED identity={:?} args={:?}: {}",
+                    who.identity, stmt.args, e.message
+                ),
+            }
+            return out;
+        }
         self.run_fenced(stream, stmt, want_rows)
     }
 
@@ -646,7 +677,19 @@ impl Server {
     /// Armed, a write needs the stream's slot to be the row's slot, decided under the write lock:
     /// an open transaction holds it (`BEGIN IMMEDIATE`), an autocommit write is wrapped in one.
     fn run_fenced(&self, stream: &Stream, stmt: &Stmt, want_rows: bool) -> Result<exec::Executed, Error> {
-        let run = || exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows);
+        let run = || {
+            let done = exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows)?;
+            // the server's clock, in the same transaction, starts the flip-back window
+            if done.affected == 1 && self.allow.is_advance(&stmt.sql) {
+                let at = [Value::Integer(now_secs())];
+                let stamp = "UPDATE fence SET advanced_at = ?1 WHERE id = 1";
+                if let Err(e) = exec::run(&stream.conn, stamp, &at, false) {
+                    stream.fenced.set(true);
+                    return Err(e);
+                }
+            }
+            Ok(done)
+        };
         // a rollback is always allowed
         if stmt
             .sql
@@ -664,6 +707,7 @@ impl Server {
         }
         let class = self.allow.fence_class(&stmt.sql);
         if class == FenceClass::Free || !(self.require_fence || fence_armed(&stream.conn)?) {
+            // an unarmed store has no row, so an advance here changes nothing
             return run();
         }
         let own_tx = stream.conn.is_autocommit().map_err(|e| exec::engine_error(&e))?;
@@ -728,6 +772,82 @@ fn control(conn: &turso::Connection, sql: &str) -> Result<(), Error> {
 fn first(conn: &turso::Connection, sql: &str, args: &[Value]) -> Result<Option<Value>, Error> {
     let done = exec::run(conn, sql, args, true)?;
     Ok(done.rows.into_iter().next().and_then(|r| r.into_iter().next()))
+}
+
+/// Longest time after an advance in which the driver token may undo it.
+const FLIPBACK_WINDOW_SECS: i64 = 900;
+
+/// Why the driver token may not move the row to `target`; `Ok` when it may.
+fn flipback_rule(target: &Value, prev: &Value, advanced_at: &Value, now: i64) -> Result<(), &'static str> {
+    let (Value::Text(target), Value::Text(prev)) = (target, prev) else {
+        return Err("no advance to undo");
+    };
+    if target != prev {
+        return Err("not the previous slot");
+    }
+    match advanced_at {
+        Value::Integer(at) if (0..=FLIPBACK_WINDOW_SECS).contains(&(now - at)) => Ok(()),
+        _ => Err("outside the window after the last advance"),
+    }
+}
+
+/// The driver token's advance, in its own transaction. Success clears `prev`, so it cannot be
+/// used to flip again.
+fn flipback(conn: &turso::Connection, stmt: &Stmt, want_rows: bool, now: i64) -> Result<exec::Executed, Error> {
+    let refuse = |why: &str| Error::new("flipback", &format!("flipback: {why}"));
+    if !conn.is_autocommit().map_err(|e| exec::engine_error(&e))? {
+        return Err(refuse("not inside a transaction"));
+    }
+    control(conn, "BEGIN IMMEDIATE")?;
+    let done = (|| {
+        if !table_exists(conn, "fence")? {
+            return Err(refuse("the fence is not armed"));
+        }
+        let sql = "SELECT prev, advanced_at FROM fence WHERE id = 1";
+        let row = exec::run(conn, sql, &[], true)?.rows.into_iter().next();
+        let (Some(row), Some(target)) = (row, stmt.args.first()) else {
+            return Err(refuse("the fence is not armed"));
+        };
+        let [prev, advanced_at] = row.as_slice() else {
+            return Err(refuse("unreadable fence row"));
+        };
+        flipback_rule(target, prev, advanced_at, now).map_err(refuse)?;
+        let done = exec::run(conn, &stmt.sql, &stmt.args, want_rows)?;
+        if done.affected != 1 {
+            return Err(refuse("epoch is not the expected one"));
+        }
+        control(conn, "UPDATE fence SET prev = NULL, advanced_at = NULL WHERE id = 1")?;
+        Ok(done)
+    })();
+    match done {
+        Ok(done) => {
+            control(conn, "COMMIT")?;
+            Ok(done)
+        }
+        Err(e) => {
+            control(conn, "ROLLBACK")?;
+            Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod flipback_rule_tests {
+    use super::*;
+
+    #[test]
+    fn only_to_the_previous_slot_within_the_window() {
+        let blue = Value::Text("blue".into());
+        let green = Value::Text("green".into());
+        let at = Value::Integer(1000);
+        assert!(flipback_rule(&blue, &blue, &at, 1000).is_ok());
+        assert!(flipback_rule(&blue, &blue, &at, 1900).is_ok());
+        assert!(flipback_rule(&blue, &blue, &at, 1901).is_err());
+        assert!(flipback_rule(&blue, &blue, &at, 999).is_err());
+        assert!(flipback_rule(&green, &blue, &at, 1000).is_err());
+        assert!(flipback_rule(&blue, &Value::Null, &at, 1000).is_err());
+        assert!(flipback_rule(&blue, &blue, &Value::Null, 1000).is_err());
+    }
 }
 
 fn schema_has(conn: &turso::Connection, kind: &str, name: &str) -> Result<bool, Error> {
