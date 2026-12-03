@@ -60,3 +60,24 @@ func (d *Driver) Upgrade(live, idle BackendInfo, slot string) error {
 	}
 	return d.check(res)
 }
+
+// Return is the rollback check of the target. The run file's version, build and
+// pin describe the new backend, so the old one is held to the live one instead:
+// same bus, wire, store schema and trust values.
+func (d *Driver) Return(live, back BackendInfo, to string) error {
+	for _, c := range []struct{ name, want, got string }{
+		{"back:wire_major", fmt.Sprint(*live.WireMajor), fmt.Sprint(*back.WireMajor)},
+		{"back:bus_id", live.BusID, back.BusID},
+		{"back:store_schema", fmt.Sprint(*live.StoreSchema), fmt.Sprint(*back.StoreSchema)},
+		{"back:slot", to, *back.Slot},
+	} {
+		if err := d.check(Evaluate(c.name, Value, c.want, Read{Out: c.got})); err != nil {
+			return err
+		}
+	}
+	res := Result{Name: "back:trust", Verdict: Pass, Read: "equal to live"}
+	if !reflect.DeepEqual(live.Trust, back.Trust) {
+		res.Verdict, res.Read = Fail, "keys or admin set differ from the live backend"
+	}
+	return d.check(res)
+}

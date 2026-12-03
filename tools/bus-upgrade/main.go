@@ -129,9 +129,7 @@ func run(ctx context.Context, args []string) error {
 			return fmt.Errorf("nothing to roll back: no record that this run moved traffic to %s", live)
 		}
 		// The old backend is the target, so the run file's new version does not apply.
-		check = func(_, back BackendInfo, to string) error {
-			return d.check(Evaluate("back:slot", Value, to, Read{Out: *back.Slot}))
-		}
+		check = d.Return
 	}
 	// Refuse before the state file records a start that cannot happen.
 	if d.Quiesce == nil {

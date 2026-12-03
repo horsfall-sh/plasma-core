@@ -254,3 +254,24 @@ func TestSwapStuckThenGoneFinishesFlipBack(t *testing.T) {
 		t.Fatalf("early=%v %+v released=%d", startedEarly, f, *released)
 	}
 }
+
+func TestRollbackChecksTheTarget(t *testing.T) {
+	d, _ := driver(t, newFake("2"))
+	wire, schema, slot, other := 1, 3, "blue", 4
+	live := BackendInfo{BusID: "id", WireMajor: &wire, StoreSchema: &schema, Slot: &slot}
+	if err := d.Return(live, live, "blue"); err != nil {
+		t.Fatalf("same backend: %v", err)
+	}
+	for name, change := range map[string]func(*BackendInfo){
+		"bus_id":       func(b *BackendInfo) { b.BusID = "elsewhere" },
+		"wire_major":   func(b *BackendInfo) { b.WireMajor = &other },
+		"store_schema": func(b *BackendInfo) { b.StoreSchema = &other },
+		"trust":        func(b *BackendInfo) { b.AdminThreshold = &other },
+	} {
+		back := live
+		change(&back)
+		if err := d.Return(live, back, "blue"); err == nil {
+			t.Errorf("%s differs: accepted", name)
+		}
+	}
+}
