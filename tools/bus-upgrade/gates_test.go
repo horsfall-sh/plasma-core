@@ -16,6 +16,8 @@ func gateExec(pod string, podErr error, trust string) func(context.Context, stri
 		switch {
 		case strings.Contains(line, "get service"):
 			return Read{Out: "blue"}
+		case strings.Contains(line, "get pods") && !strings.Contains(line, " -l "):
+			return Read{Out: "pod/p\n"}
 		case strings.Contains(line, "get pods"):
 			return Read{Out: "pod/p-blue\n"}
 		case strings.Contains(line, "/pods/"):
@@ -48,6 +50,7 @@ func TestPreFlip(t *testing.T) {
 		"declared admin": {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Declares.AdminKeyHeld = &yes }},
 		"silent":         {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Declares = nil }},
 		"no prediction":  {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Prediction.Text = "" }},
+		"unlisted pod":   {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Agents[0].Pod = "q" }},
 		"no agents":      {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Agents = nil }},
 		"no report":      {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Agents[0].AtRisk = nil }},
 		"items at risk":  {pod: onClaim, goID: "m", edit: func(d *Driver) { d.Run.Agents[0].AtRisk = &one }},

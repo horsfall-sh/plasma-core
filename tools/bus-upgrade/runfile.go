@@ -31,6 +31,8 @@ type RunFile struct {
 	Prediction Prediction `json:"prediction"`
 	Agents     []Agent    `json:"agents"`
 	AdminsPin  AdminsPin  `json:"admins_pin"`
+	// Pods ("namespace/pod") of an agent namespace that hold no sidecar journal.
+	NoSidecar []string `json:"pods_without_sidecar"`
 }
 
 // Prediction is gate 2: what goldcloaks wrote before the run, and in which message.

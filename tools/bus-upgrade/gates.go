@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -100,6 +101,46 @@ func volume(a Agent, rd Read) Result {
 	return res
 }
 
+// coverage holds the agent list to the live pods. Sidecars are mostly processes
+// inside agent containers, which no selector finds, so every pod of an agent
+// namespace must be listed, as an agent or as having no sidecar. A namespace
+// with no listed agent and a sidecar outside the cluster stay invisible.
+func (d *Driver) coverage(ctx context.Context) []Result {
+	known := map[string]bool{}
+	for _, p := range d.Run.NoSidecar {
+		known[p] = true
+	}
+	var namespaces []string
+	for _, a := range d.Run.Agents {
+		if !slices.Contains(namespaces, a.Namespace) {
+			namespaces = append(namespaces, a.Namespace)
+		}
+		known[a.Namespace+"/"+a.Pod] = true
+	}
+	var out []Result
+	for _, ns := range namespaces {
+		res := Result{Name: "gate4:coverage:" + ns, Verdict: Fail}
+		rd := d.Exec(ctx, "kubectl", "-n", ns, "--request-timeout=10s", "get", "pods", "-o", "name")
+		pods := strings.Fields(rd.Out)
+		var missing []string
+		for _, p := range pods {
+			if name := ns + "/" + strings.TrimPrefix(p, "pod/"); !known[name] {
+				missing = append(missing, name)
+			}
+		}
+		switch {
+		case ns == "" || rd.Err != nil || len(pods) == 0:
+			res.Read = fmt.Sprintf("pods not read: %v", rd.Err)
+		case len(missing) > 0:
+			res.Read = "not in the run file: " + strings.Join(missing, ", ")
+		default:
+			res.Verdict, res.Read = Pass, fmt.Sprintf("%d pods accounted for", len(pods))
+		}
+		out = append(out, res)
+	}
+	return out
+}
+
 // PreFlip returns every gate result, and an error unless all of them passed.
 func (d *Driver) PreFlip(ctx context.Context, goID string) ([]Result, error) {
 	if err := refuseDeferred(d.Run.Declares); err != nil {
@@ -129,6 +170,7 @@ func (d *Driver) PreFlip(ctx context.Context, goID string) ([]Result, error) {
 		}
 		out = append(out, volume(a, rd), self)
 	}
+	out = append(out, d.coverage(ctx)...)
 	// Gate 6: read from the live backend pod. The target is compared with it in
 	// Upgrade, once it runs and before the quiesce.
 	t := Result{Name: "gate6:admins", Verdict: Fail}
