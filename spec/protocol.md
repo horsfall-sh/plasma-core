@@ -817,6 +817,8 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 | `audit_key_get` | `{1: akid bstr 16}` | **Not built in this release: `not_implemented`.** the wrapped deployment auditor key; **auditors only** (`acl_denied`); `shredded` after a shred; not ledgered | `{wrapped}` |
 | `audit_key_shred` | `{1: akid bstr 16, 2: reason tstr}` | **Not built in this release: `not_implemented`.** destroy it, `t` admins (§6.4). Irreversible. Ledgered as `registry` | `{}` |
 | `audit_key_info` | `{}` | the current and retiring `{akid, pk_hash}` from the `audit_key` entry; any authenticated caller; a consistency check, never a pin source (§6.4); also reports the bus's effective `audit_mode`, so a downgrade is visible to every signer; not ledgered | `{1: keys [{1: akid, 2: pk_hash}], 2: mode tstr}` |
+| `quiesce` | `{1: slot "blue"/"green", 2: session bstr16, 3: until uint}`; switch identities only (`switchers`). Holds the slot: every op but `info`, `quiesce`, `unquiesce` answers `store_unavailable` "quiesced" before authentication, writing nothing. Not ledgered. `docs/a167-quiesce-wire.md` | `{1: until, 2: start, 3: started bool, 4: drain_ms}` |
+| `unquiesce` | `{1: slot, 2: session}`; switch identities only. Ends the session. Not ledgered | `{1: released bool}` |
 | `checkin` | `{1: status tstr, 2: task_class tstr}` | §11 | `{ok, next_due}` |
 | `inbox_summary` | `{}` | counts on my inbox channel: `{1: deliverable, 2: in_flight, 3: dead}`, then, on a bus with a space store, `4: spaces_changed, 5: asks_open, 6: asks_answered` (spaces spec §5.8; 5 and 6 are 0 in S1, and keys 4-6 are absent when the bus has no space store or it did not answer); lease-free (nothing is claimed, read or moved) | map |
 | `registry_get` | `{1: subject tstr}` | the subject's **signed entry chain** (§9.1), oldest first, with an inclusion proof and the checkpoint note for every entry a witnessed checkpoint covers | `{entries: [RegistryEntry], proofs: [proof / null], checkpoint: note / null}` |
@@ -2221,6 +2223,9 @@ says; the table gives the entry kind once the caller is authenticated.
 | `audit_mode_downgrade` | signer-local: the bus reports a weaker `audit_mode` than the signer's own; sealed sends refuse (§6.5 E4) | local |
 | `config_invalid` | the bus's deployment config does not parse or names what this release does not build (an unknown `audit_mode`, or `accept` or `required`, §6.4); every request is refused until the operator fixes it. Also client-local: a verifier whose pins cannot support a check it must make (the reference SDK without exactly one pinned witness, for a §9.3 two-note comparison); the item is reported rejected, not nacked, and the rest of the pickup batch goes on | (none) |
 | `not_implemented` | an op that §7.1 specifies but this release does not build: `subscribe`, `unsubscribe` and `checkin`, and the §6.4 `audit_key_put`, `audit_key_get` and `audit_key_shred`; the detail names the op. Never retryable | (none) |
+| `bad_request` | `quiesce`: `until` is not after now | (none) |
+| `conflict` | `quiesce`: another session holds the slot, or this key has a live session | (none) |
+| `not_found` | `unquiesce`: no such session for this key | (none) |
 | `internal` | an unexpected fault inside the bus; the detail is logged server-side and never returned (§13) | (none) |
 
 Counters that are not error codes: `resign` (§8.4), `acl_filtered` (§12.2), `deny_summary`

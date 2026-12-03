@@ -23,6 +23,11 @@
 /// [`SCHEMA`](super::SCHEMA) statement by statement at open, and the server derives those from the
 /// same constant.
 pub const WIRE: &[&str] = &[
+    "SELECT value FROM meta WHERE key = 'quiesce_row_' || ?1",
+    "SELECT value FROM meta WHERE key = 'quiesce_journal_' || ?1",
+    "INSERT INTO meta(key, value) VALUES ('quiesce_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    "INSERT INTO meta(key, value) VALUES ('quiesce_journal_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    "DELETE FROM meta WHERE key = 'quiesce_row_' || ?1",
     "BEGIN IMMEDIATE",
     "COMMIT",
     "DELETE FROM blobs WHERE expires IS NOT NULL AND expires <= ?1",

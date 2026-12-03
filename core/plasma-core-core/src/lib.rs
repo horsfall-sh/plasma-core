@@ -156,8 +156,20 @@ mod component {
         if op == "info" && (parts.method == http::Method::GET || parts.method == http::Method::POST) {
             let Deployment { cfg, slot, .. } = load_config(var).await?;
             let t = now();
-            SpinStores::open(t).await.map_err(|e| unavailable("store", e, 1))?;
-            let info = crate::info::Info::new(&cfg.bus_id, slot.as_deref(), None, t);
+            let stores = SpinStores::open(t).await.map_err(|e| unavailable("store", e, 1))?;
+            // read-only: this slot's quiesce row. One that does not decode is a refusal
+            let mut until = None;
+            if let Some(s) = slot.as_deref() {
+                let row = plasma_core_store::QueueStore::quiesce_row(&stores.queue, s)
+                    .await
+                    .map_err(|e| unavailable("store", e, 1))?;
+                if let Some(bytes) = row {
+                    let row = crate::quiesce::Row::decode(&bytes)
+                        .ok_or_else(|| unavailable("store", "quiesce row does not decode", 1))?;
+                    until = Some(row.until);
+                }
+            }
+            let info = crate::info::Info::new(&cfg.bus_id, slot.as_deref(), until, t);
             return Ok(if parts.method == http::Method::GET {
                 http::Response::builder()
                     .status(StatusCode::OK)

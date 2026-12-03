@@ -98,10 +98,34 @@ pub struct TxnHead {
     pub parties: Vec<String>,
 }
 
+/// A-167: what one quiesce decision writes to the slot's row.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RowWrite {
+    #[default]
+    Keep,
+    Put(Vec<u8>),
+    Delete,
+}
+
+/// A-167: what one quiesce decision writes. The default writes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QuiesceWrite {
+    pub row: RowWrite,
+    pub journal: Option<Vec<u8>>,
+}
+
+/// A-167: the decision, over (the slot's row, the caller key's journal).
+pub type QuiesceDecide<'a> = dyn FnMut(Option<&[u8]>, Option<&[u8]>) -> QuiesceWrite + 'a;
+
 /// The queue: inboxes, subscriptions and shared queues, with leases.
 ///
 /// Every method is atomic with respect to the others for the same channel.
 pub trait QueueStore {
+    /// A-167: the quiesce row of `slot`, if any.
+    async fn quiesce_row(&self, slot: &str) -> Result<Option<Vec<u8>>, StoreError>;
+    /// A-167: read the row of `slot` and the journal of `key`, ask `decide`, write what it
+    /// returns, all in one write transaction.
+    async fn quiesce_apply(&mut self, slot: &str, key: &str, decide: &mut QuiesceDecide<'_>) -> Result<(), StoreError>;
     /// Append `msg_id` to `channel`. Idempotent: a second append of the same id is a no-op.
     /// The entry has no age bound (§8.5 rule 2): use [`Self::enqueue_until`] for a channel
     /// that is picked up.

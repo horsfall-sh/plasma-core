@@ -12,6 +12,7 @@ ledger_key = { required = true, secret = true }
 bootstrap_entries = { default = "" }
 # §10.3: identities allowed ledger_get/checkpoint_put; the checkpoint key; witness keys (verifier-key strings, comma-separated)
 auditors = { default = "" }
+switchers = { default = "" }
 checkpoint_key = { default = "" }
 witness_keys = { default = "" }
 audit_mode = { default = "off" }
@@ -33,6 +34,7 @@ bootstrap_pin = "{{ bootstrap_pin }}"
 ledger_key = "{{ ledger_key }}"
 bootstrap_entries = "{{ bootstrap_entries }}"
 auditors = "{{ auditors }}"
+switchers = "{{ switchers }}"
 checkpoint_key = "{{ checkpoint_key }}"
 witness_keys = "{{ witness_keys }}"
 audit_mode = "{{ audit_mode }}"

@@ -26,6 +26,8 @@ pub const OPS: &[&str] = &[
     "call",
     "options",
     "audit_key_info",
+    "quiesce",
+    "unquiesce",
 ];
 
 /// Ops §7.1 specifies that the request codec does not parse yet (§12 topics, §6.4 auditor key
@@ -115,6 +117,9 @@ pub const ERROR_CODES: &[&str] = &[
     "stale_key",
     "config_invalid",
     "internal",
+    "bad_request",
+    "conflict",
+    "not_found",
 ];
 
 /// Codes whose §15 ledger column is `security`, exactly; every other code writes `deny` or

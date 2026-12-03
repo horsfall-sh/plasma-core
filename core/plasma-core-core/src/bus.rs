@@ -11,6 +11,7 @@
 //! `not_implemented` until M5.
 
 use crate::call::{Forward, NoForward};
+use crate::quiesce::{self, Journal, Row, Slot, Who};
 use crate::refusals::{self, Source};
 use crate::space_call::NoSpaces;
 use crate::view::{LogView, ViewError};
@@ -31,7 +32,7 @@ use plasma_core_proto::{Message, Rcp};
 use plasma_core_store::SpaceStore;
 use plasma_core_store::{
     BlobStore, ChannelStats, ClosedCounter, CounterStore, LedgerStore, PayloadStore, QueueStore, RegistryStore,
-    StepRecord, StoreError,
+    QuiesceWrite, RowWrite, StepRecord, StoreError,
 };
 
 /// Deployment settings with the protocol defaults (§8.5, §7.2).
@@ -50,6 +51,10 @@ pub struct Config {
     pub bootstrap_pin: [u8; 32],
     /// Identities allowed to call `ledger_get` and `checkpoint_put` (§10.3). Empty admits nobody.
     pub auditors: Vec<String>,
+    /// A-167: identities allowed to call `quiesce` and `unquiesce`. Empty admits nobody.
+    pub switchers: Vec<String>,
+    /// A-167: the slot this backend serves; the gate reads its row. `None` is never gated.
+    pub slot: Option<Slot>,
     /// The pinned checkpoint key (§10.3). `None` means no checkpoint is ever accepted.
     pub checkpoint_key: Option<Known>,
     /// Pinned witness keys (§10.4). Empty means no checkpoint is ever witnessed.
@@ -189,6 +194,8 @@ impl Config {
             hold_enabled: false,
             bootstrap_pin,
             auditors: vec![],
+            switchers: vec![],
+            slot: None,
             checkpoint_key: None,
             witness_keys: vec![],
             forward_key: None,
@@ -659,6 +666,69 @@ fn more_after_claim(stats: Result<ChannelStats, StoreError>) -> bool {
     }
 }
 
+/// A-167: one decision over the stored bytes: what to write and what to answer. Bytes that
+/// do not decode write nothing.
+fn quiesce_step(
+    row: Option<&[u8]>,
+    journal: Option<&[u8]>,
+    who: Who,
+    until: Option<u64>,
+    now: i64,
+) -> (QuiesceWrite, Response) {
+    let corrupt = || {
+        let r = Response::error("store_unavailable", "quiesce: stored state does not decode", Some(1));
+        (QuiesceWrite::default(), r)
+    };
+    let row = match row.map(Row::decode) {
+        Some(None) => return corrupt(),
+        r => r.flatten(),
+    };
+    let journal = match journal.map(Journal::decode) {
+        Some(None) => return corrupt(),
+        j => j.flatten().unwrap_or_default(),
+    };
+    let int = |i: i64| Value::Integer(i.into());
+    let refused = |r: quiesce::Refused| {
+        let (code, detail, retry) = r.why.code();
+        let write = QuiesceWrite {
+            row: RowWrite::Keep,
+            journal: r.journal.map(|j| j.encode()),
+        };
+        (write, Response::error(code, detail, retry))
+    };
+    match until {
+        Some(until) => {
+            let until = i64::try_from(until).unwrap_or(i64::MAX);
+            match quiesce::quiesce(row.as_ref(), &journal, who, until, now) {
+                Ok(g) => {
+                    let result = Value::Map(vec![
+                        (int(1), int(g.row.until)),
+                        (int(2), int(g.row.start)),
+                        (int(3), Value::Bool(g.started)),
+                        (int(4), Value::Integer(quiesce::DRAIN_MS.into())),
+                    ]);
+                    let write = QuiesceWrite {
+                        row: RowWrite::Put(g.row.encode()),
+                        journal: Some(g.journal.encode()),
+                    };
+                    (write, Response::result(result))
+                }
+                Err(r) => refused(r),
+            }
+        }
+        None => match quiesce::unquiesce(row.as_ref(), &journal, who, now) {
+            Ok(r) => {
+                let write = QuiesceWrite {
+                    row: if r.delete_row { RowWrite::Delete } else { RowWrite::Keep },
+                    journal: Some(r.journal.encode()),
+                };
+                (write, Response::result(Value::Map(vec![(int(1), Value::Bool(r.delete_row))])))
+            }
+            Err(r) => refused(r),
+        },
+    }
+}
+
 pub(crate) fn store_err(e: StoreError) -> Response {
     match e {
         StoreError::Unavailable(d) => Response::error("store_unavailable", &d, Some(1)),
@@ -840,6 +910,16 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 None,
             );
         }
+        // A-167: a quiesced slot answers nothing but info, quiesce and unquiesce, before
+        // authentication, so no nonce, counter or ledger entry is written
+        let switch_op = matches!(op, "quiesce" | "unquiesce");
+        if !switch_op && op != "info" {
+            match self.quiesced(now).await {
+                Ok(false) => {}
+                Ok(true) => return Response::error("store_unavailable", "quiesced", Some(1)),
+                Err(r) => return r,
+            }
+        }
         // F13 (Q3-13): a request that step 2 refuses whatever the registry holds is refused and
         // counted before the flush, the registry rebuild and the timers, which it cannot reach
         if let Some(r) = precheck(request, &self.cfg.bus_id) {
@@ -848,13 +928,18 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 Err(e) => e,
             };
         }
-        if let Err(r) = self.flush_summaries(now).await {
-            return r;
+        // A-167: the switch ops run no housekeeping: it writes, and the slot may be held
+        if !switch_op {
+            if let Err(r) = self.flush_summaries(now).await {
+                return r;
+            }
         }
         if let Err(r) = self.refresh_view(now).await {
             return r;
         }
-        self.tick(now).await;
+        if !switch_op {
+            self.tick(now).await;
+        }
         let auth = match self.admit(request, now, transport).await {
             Ok(a) => a,
             Err(r) => return r,
@@ -905,6 +990,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::Verify { .. } => self.verify(&auth).await,
             Args::Call { .. } => self.call(&auth, request, now, fwd, spaces).await,
             Args::Options { .. } => self.options(&auth, request, now).await,
+            Args::Quiesce { slot, session, until } => self.quiesce(&auth, slot, *session, Some(*until), now).await,
+            Args::Unquiesce { slot, session } => self.quiesce(&auth, slot, *session, None, now).await,
             _ => {
                 self.deny(&auth, "not_implemented", "subscriptions and check-ins land in M5", now)
                     .await
@@ -1125,6 +1212,61 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
     /// this bus; the bus recomputes the root over its own entries; the size never goes down and
     /// at an equal size only a note with at least as many verified signatures replaces the
     /// stored one. Then: store the note, keep the request as evidence, ledger `checkpoint`.
+    /// A-167: this backend's slot is held at `now`. A row that cannot be read or decoded
+    /// fails closed.
+    async fn quiesced(&mut self, now: i64) -> Result<bool, Response> {
+        let Some(slot) = self.cfg.slot else {
+            return Ok(false);
+        };
+        let Some(bytes) = self.queue.quiesce_row(slot.as_str()).await.map_err(store_err)? else {
+            return Ok(false);
+        };
+        match Row::decode(&bytes) {
+            Some(row) => Ok(quiesce::gated(Some(&row), now)),
+            None => Err(Response::error("store_unavailable", "quiesce: row does not decode", Some(1))),
+        }
+    }
+
+    /// A-167 `quiesce` (`until` set) and `unquiesce` (`until` unset), docs/a167-quiesce-wire.md.
+    async fn quiesce(
+        &mut self,
+        auth: &Authenticated<'_>,
+        slot: &str,
+        session: [u8; 16],
+        until: Option<u64>,
+        now: i64,
+    ) -> Response {
+        let switcher = !is_reserved_name(&auth.caller) && self.cfg.switchers.iter().any(|s| s == &auth.caller);
+        if !switcher {
+            // while this slot is held the refusal writes nothing
+            return match self.quiesced(now).await {
+                Ok(true) => Response::error("acl_denied", "quiesce: not a switch identity", None),
+                Ok(false) => {
+                    self.deny(auth, "acl_denied", "quiesce: not a switch identity", now)
+                        .await
+                }
+                Err(r) => r,
+            };
+        }
+        let (Some(slot), Some(key)) = (Slot::parse(slot), self.view().key(&auth.kid).map(|k| k.pk)) else {
+            return Response::error("bad_header", "quiesce: slot or key", None);
+        };
+        let who = Who { key, slot, session };
+        let mut answer = Response::error("internal", "", None);
+        let done = self
+            .queue
+            .quiesce_apply(slot.as_str(), &hex::encode(key), &mut |row, journal| {
+                let (write, response) = quiesce_step(row, journal, who, until, now);
+                answer = response;
+                write
+            })
+            .await;
+        match done {
+            Ok(()) => answer,
+            Err(e) => store_err(e),
+        }
+    }
+
     async fn checkpoint_put(&mut self, auth: &Authenticated<'_>, request: &[u8], now: i64) -> Response {
         let Args::CheckpointPut { note } = &auth.request.args else {
             unreachable!()
@@ -3733,6 +3875,76 @@ mod tests {
     fn refused_with(r: &Response, code: &str) {
         assert!(!r.ok, "{r:?}");
         assert_eq!(r.code().as_deref(), Some(code), "{r:?}");
+    }
+
+    fn quiesce_args(slot: &str, session: u8, until: i64) -> Args {
+        Args::Quiesce {
+            slot: slot.into(),
+            session: [session; 16],
+            until: until as u64,
+        }
+    }
+
+    /// A-167: only a switcher may hold a slot; a held slot answers every other op
+    /// `quiesced` without writing; unquiesce opens it again.
+    #[test]
+    fn a_quiesced_slot_refuses_writes_until_released() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let s = ident("switch", 3);
+            let mut bus = bus(&[&a, &s]).await;
+            bus.cfg.slot = Some(Slot::Blue);
+            bus.cfg.switchers = vec!["switch".into()];
+            let q = quiesce_args("blue", 1, T0 + 20);
+
+            let r = bus.handle("quiesce", &request(&a, q.clone(), 1, T0), T0, "t").await;
+            refused_with(&r, "acl_denied");
+
+            let r = bus.handle("quiesce", &request(&s, q, 2, T0), T0, "t").await;
+            assert!(r.ok, "{r:?}");
+            let held = entries(&bus).await.len();
+
+            let summary = request(&a, Args::InboxSummary, 3, T0);
+            let r = bus.handle("inbox_summary", &summary, T0, "t").await;
+            refused_with(&r, "store_unavailable");
+            let r = bus.handle("quiesce", &request(&a, quiesce_args("blue", 2, T0 + 20), 4, T0), T0, "t").await;
+            refused_with(&r, "acl_denied");
+            assert_eq!(entries(&bus).await.len(), held, "nothing written while held");
+
+            let release = Args::Unquiesce {
+                slot: "blue".into(),
+                session: [1; 16],
+            };
+            let r = bus.handle("unquiesce", &request(&s, release, 5, T0 + 1), T0 + 1, "t").await;
+            assert!(r.ok, "{r:?}");
+            // the refused request left no nonce behind, so the same bytes now run
+            let r = bus.handle("inbox_summary", &summary, T0 + 1, "t").await;
+            assert!(r.ok, "{r:?}");
+        });
+    }
+
+    /// A-167: the other slot's quiesce does not gate this backend, and a lapsed one opens.
+    #[test]
+    fn the_gate_is_per_slot_and_expires() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let s = ident("switch", 3);
+            let mut bus = bus(&[&a, &s]).await;
+            bus.cfg.slot = Some(Slot::Blue);
+            bus.cfg.switchers = vec!["switch".into()];
+            let other = quiesce_args("green", 1, T0 + 20);
+            let r = bus.handle("quiesce", &request(&s, other, 1, T0), T0, "t").await;
+            assert!(r.ok, "{r:?}");
+            let r = bus.handle("inbox_summary", &request(&a, Args::InboxSummary, 2, T0), T0, "t").await;
+            assert!(r.ok, "{r:?}");
+
+            bus.cfg.slot = Some(Slot::Green);
+            let r = bus.handle("inbox_summary", &request(&a, Args::InboxSummary, 3, T0), T0, "t").await;
+            refused_with(&r, "store_unavailable");
+            let late = T0 + 21;
+            let r = bus.handle("inbox_summary", &request(&a, Args::InboxSummary, 4, late), late, "t").await;
+            assert!(r.ok, "{r:?}");
+        });
     }
 
     /// Q2-09: `accept` and `required` refuse to start in this release; `off` and unset still run.
