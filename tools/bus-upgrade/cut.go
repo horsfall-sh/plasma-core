@@ -13,6 +13,10 @@ import (
 	"strings"
 )
 
+// revision is set by image builds that have no .git:
+// -ldflags "-X main.revision=<full commit sha>". The recipe vouches for it.
+var revision string
+
 // toolRevision is the commit this binary was built from, or "" when that is not
 // known or the tree had local changes.
 func toolRevision() string {
@@ -20,14 +24,27 @@ func toolRevision() string {
 	if !ok {
 		return ""
 	}
+	return revisionFrom(info.Settings, revision)
+}
+
+// revisionFrom prefers Go's VCS stamp. injected counts only when there is no
+// stamp at all, and only as a full lower-case commit sha.
+func revisionFrom(settings []debug.BuildSetting, injected string) string {
 	set := map[string]string{}
-	for _, s := range info.Settings {
+	for _, s := range settings {
 		set[s.Key] = s.Value
 	}
-	if set["vcs.modified"] != "false" {
+	vcs, modified := set["vcs.revision"], set["vcs.modified"]
+	if vcs == "" && modified == "" {
+		if len(injected) == 40 && strings.Trim(injected, "0123456789abcdef") == "" {
+			return injected
+		}
 		return ""
 	}
-	return set["vcs.revision"]
+	if modified != "false" || (injected != "" && injected != vcs) {
+		return ""
+	}
+	return vcs
 }
 
 type spinApp struct {

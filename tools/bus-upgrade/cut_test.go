@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -97,5 +98,32 @@ func TestNoTrafficChangeBeforeQuiesce(t *testing.T) {
 	// The only later change deletes the idle slot again.
 	if len(mutations) != 2 || !strings.Contains(mutations[1], "delete spinapp bus-green") {
 		t.Fatalf("after a failed quiesce: %q", mutations)
+	}
+}
+
+func TestRevisionFrom(t *testing.T) {
+	sha := strings.Repeat("a1", 20)
+	other := strings.Repeat("b2", 20)
+	stamp := func(rev, modified string) []debug.BuildSetting {
+		return []debug.BuildSetting{{Key: "vcs.revision", Value: rev}, {Key: "vcs.modified", Value: modified}}
+	}
+	for i, c := range []struct {
+		settings []debug.BuildSetting
+		injected string
+		want     string
+	}{
+		{nil, "", ""},
+		{nil, sha, sha},
+		{nil, sha[:12], ""},
+		{nil, strings.ToUpper(sha), ""},
+		{nil, sha[:39] + "-", ""},
+		{stamp(sha, "false"), "", sha},
+		{stamp(sha, "false"), sha, sha},
+		{stamp(sha, "false"), other, ""},
+		{stamp(sha, "true"), sha, ""},
+	} {
+		if got := revisionFrom(c.settings, c.injected); got != c.want {
+			t.Errorf("case %d: got %q, want %q", i, got, c.want)
+		}
 	}
 }
