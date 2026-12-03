@@ -1,4 +1,4 @@
-# A-167 store fence: one active writer slot (design note, PROPOSED, rev 2)
+# A-167 store fence: one active writer slot (design note, rev 2, design PASS with conditions)
 
 Ruling 5a05c2e69433. Needed before the first production switch. Nothing here is built or run;
 statements about code are from reading it.
@@ -14,10 +14,10 @@ Spin's sqlite host carries SQL and parameters; the token is static in runtime-co
 no per-request channel, so rev 2 asks for none: **the server decides from the token's slot and
 the row, per statement, under its write lock.**
 
-**Deviation to rule on:** the ruling says "slot or epoch". Rev 2 has no writer epoch. A request
-that began before blue→green→blue may still write afterwards. Blue is then the only writer, so
-there are never two; it is a late write, not a second writer. Epoch is kept for the hand-over
-compare-and-set only.
+**Known and accepted (ruling 14810721469d):** there is no writer epoch. A request that began
+before blue→green→blue may still write afterwards. Blue is then the only writer, so there are
+never two; it is a late write, not a second writer. The invariant is one writer at a time. Epoch
+is used for the hand-over compare-and-set only.
 
 ## State
 - `fence(id = 1, slot, epoch)` plus a marker `meta.fence_armed`. Marker or server flag
@@ -58,14 +58,26 @@ the build must prove that path. An unreleased row expires at `until`.
   operator reads the row and flips the route (or hands back). Outage, not two writers.
 - **New slot dead after the advance:** it cannot hand back. e42da80b requires the driver to start
   a flip-back within 90 s, so it needs its own path. Proposed: a driver store token with no slot
-  and one grant, for the advance statement only (compare-and-set on epoch). This is a new
-  credential and needs a ruling. Without it, this case is a manual operator step.
+  and one grant, for the advance statement only (compare-and-set on epoch). It is a T2 identity
+  item: if red-keep passes it, kingsguard builds it, red-keep reviews and sauron applies, before
+  the first production switch; if not, this case is a pre-rendered break-glass step run by the
+  T2 applier. Not needed for the rc. Until one of the two exists, production switching stays
+  blocked.
 
 ## Costs accepted
 A fenced slot cannot record nonces, counters, refusals or tamper entries. Its requests fail at
 the nonce write (fail closed, so no replay is admitted), but those latches and records are lost;
 only the log remains. `fenced` reaches the bus as an error string and maps to `store_unavailable`,
 retry_after 1, like any store error; matching the string affects logging only.
+
+## Build conditions (red-keep 788bd302)
+- End to end: a non-active slot answers `info` with no refused statement on that path.
+- No allowlisted template can write or delete `meta.fence_armed` or `fence` except the one
+  compare-and-set advance; a test walks every template.
+- `SCHEMA` statements allowed to a non-active slot are `CREATE TABLE IF NOT EXISTS` only, nothing
+  that constrains existing tables (an index would); otherwise say so and test it.
+- A refused write inside a batch or stream leaves nothing committed.
+- The unquiesce-via-active path is proven.
 
 ## Evidence required
 Server tests: non-active slot, no `slot` claim, slot in body ignored, each allowed open statement,
