@@ -26,17 +26,18 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use plasma_core_client::bus::HttpLink;
 use plasma_core_client::health::{TASK_CLASS_NONE, TICK_PERIOD_S};
 use plasma_core_client::signer::{Signer, Upkeep};
 use plasma_core_proto::request::Status;
 use plasma_core_sidecar::admin::{self, Fail};
-use plasma_core_sidecar::quiesce::{self, Gate, Lane};
+use plasma_core_sidecar::quiesce::{self, Gate, Lane, Staged};
+use plasma_core_sidecar::readonly::ReadOnly;
 use plasma_core_sidecar::rpc::{Dispatch, INTERNAL_ERROR, RpcError};
 use plasma_core_sidecar::selfupdate::{self, Adopted, ExecPlan, Inherited, LOCAL_CHECK_CAP, McpResume};
 use plasma_core_sidecar::settings::{self, Argv, Flags, Settings};
@@ -137,7 +138,11 @@ fn run_update(ctx: &UpdateCtx, params: &serde_json::Value) -> RpcError {
     use plasma_core_sidecar::update;
     let refuse = |code, m: String| RpcError::new(code, m);
     let exe = match std::env::current_exe() {
-        Ok(e) => e,
+        // After a failed exec restored the name, Linux still marks this process's old entry.
+        Ok(e) => match e.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+            Some(s) => PathBuf::from(s),
+            None => e,
+        },
         Err(e) => return refuse(INTERNAL_ERROR, format!("UPDATE REFUSED: current_exe: {e}")),
     };
     let req = match update::request_from_params(params, &exe) {
@@ -367,15 +372,65 @@ fn step8(why: &str) -> ! {
     std::process::exit(1);
 }
 
+/// a139 §S14 step 7's signed `whoami` cap, during which the socket is served read-only.
+const WHOAMI_CAP: Duration = Duration::from_secs(10);
+/// How long a read-only stage client may take to accept an answer.
+const STAGE_WRITE_CAP: Duration = Duration::from_millis(300);
+/// Socket connections served at once.
+const MAX_CONNS: usize = 16;
+
+/// Serve the handed-over socket read-only until the signed `whoami` passes. On `Err` every
+/// connection and inspector this opened on the calling thread is closed, and the caller still
+/// has to drop [`Step7`] before [`step8`]. A `whoami` past its cap is left running: it holds
+/// only a read-only journal and its own bus connection, and the rollback's exec ends it.
+fn whoami_stage(p: &Step7) -> Result<Vec<Staged>, String> {
+    let open_probe = p.set.inspector_opener();
+    let mut service = ReadOnly::new(p.set.open_inspector()?);
+    let (done, signal) = UnixStream::pair().map_err(|e| format!("socketpair: {e}"))?;
+    let (answer_tx, answer_rx) = mpsc::channel();
+    let (verdict_tx, verdict_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        plasma_core_sidecar::fault::pause("whoami-delay");
+        let r = plasma_core_sidecar::fault::fail("fail-whoami")
+            .and_then(|()| open_probe())
+            .and_then(|mut probe| probe.preflight_whoami().map_err(|e| format!("{e:?}")));
+        let _ = answer_tx.send(r);
+    });
+    std::thread::spawn(move || {
+        let v = answer_rx
+            .recv_timeout(WHOAMI_CAP)
+            .unwrap_or_else(|e| Err(format!("no answer: {e}")));
+        let _ = verdict_tx.send(v);
+        // Hanging up is what ends the stage, so the verdict is sent first.
+        drop(signal);
+    });
+    let staged = quiesce::serve_stage(&mut service, &p.listen, &done, MAX_CONNS, STAGE_WRITE_CAP)
+        .map_err(|e| format!("the read-only stage: {e}"))?;
+    verdict_rx
+        .recv()
+        .map_err(|e| format!("whoami verdict: {e}"))?
+        .map_err(|e| format!("whoami: {e}"))?;
+    Ok(staged)
+}
+
 fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
-    let (set, mut signer, mut handed, carried) = match succ {
+    let mut staged = Vec::new();
+    let (set, mut signer, mut handed, carried, resumed) = match succ {
         None => {
             let set = resolved(a)?;
             let signer = set.open_signer().map_err(Fail::Usage)?;
-            (set, signer, None, Vec::new())
+            (set, signer, None, Vec::new(), None)
         }
         Some(s) => match step7(a, &t, s) {
             Ok(p) => {
+                match whoami_stage(&p) {
+                    Ok(s) => staged = s,
+                    Err(why) => {
+                        // Releases the writer lock and the listener before step 8.
+                        drop(p);
+                        step8(&why)
+                    }
+                }
                 match &p.resume {
                     Some(r) => eprintln!(
                         "plasma-core-sidecar: resumed MCP {}, {} carried bytes",
@@ -387,7 +442,7 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
                         p.carried.len()
                     ),
                 }
-                (p.set, p.signer, Some(p.listen), p.carried)
+                (p.set, p.signer, Some(p.listen), p.carried, p.resume)
             }
             Err(why) => step8(&why),
         },
@@ -468,7 +523,7 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     // Duplicates of the writer lock and the listener for a self-update to hand over. Without
     // both there is no update, and `sidecar.update` says so.
     let lock_dup = signer.journal().writer_lock().and_then(|b| b.try_clone_to_owned().ok());
-    let mcp_session: Arc<Mutex<Option<McpResume>>> = Arc::new(Mutex::new(None));
+    let mcp_session: Arc<Mutex<Option<McpResume>>> = Arc::new(Mutex::new(resumed));
     let mut service = Service::new(signer);
     let (jobs, rx) = mpsc::channel::<Job>();
 
@@ -520,8 +575,23 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
             // the calls serialise at the signer thread anyway, so concurrency past a handful
             // buys nothing. Over the cap the connection is closed at once rather than queued:
             // a caller that is told no can retry, one left hanging cannot tell.
-            const MAX_CONNS: usize = 16;
             let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            for c in staged {
+                use std::sync::atomic::Ordering;
+                live.fetch_add(1, Ordering::SeqCst);
+                let jobs = jobs.clone();
+                let live = live.clone();
+                let g = g.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let mut proxy = Proxy::new(jobs);
+                    proxy.update = ctx;
+                    if let Err(e) = quiesce::serve_staged(&g, &mut proxy, &c) {
+                        eprintln!("plasma-core-sidecar: socket connection ended: {e}");
+                    }
+                    live.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
             let accepted = quiesce::accept_gated(&g, &l, |conn| match conn {
                 Ok(stream) => {
                     use std::sync::atomic::Ordering;

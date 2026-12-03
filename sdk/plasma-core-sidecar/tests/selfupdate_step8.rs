@@ -11,12 +11,16 @@
 //! Plain `main`, not libtest: the handed fds have `CLOEXEC` cleared in this process, and no
 //! other test may spawn a child while they are.
 
+mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead as _, BufReader};
+#[cfg(feature = "t3-faults")]
+use std::io::{Read as _, Write as _};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use plasma_core_client::journal::Journal;
@@ -50,7 +54,9 @@ fn case(tag: &str) -> Case {
     fs::set_permissions(&bak, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(
         dir.join("run"),
-        "echo \"T3B4B|$*|${PLASMA_CORE_UPGRADE_FROM-unset}|${PLASMA_CORE_LOCK_FD-unset}\"\n",
+        // The second line lists what is open in the rolled-back process: no handed fd may be.
+        "echo \"T3B4B|$*|${PLASMA_CORE_UPGRADE_FROM-unset}|${PLASMA_CORE_LOCK_FD-unset}\"\n\
+         for f in /proc/$$/fd/*; do echo \"T3FD|$(readlink \"$f\")\"; done\n",
     )
     .unwrap();
     let home = dir.join("home");
@@ -92,6 +98,31 @@ impl Case {
         assert!(o.status.success(), "init: {}", String::from_utf8_lossy(&o.stderr));
         // The writer lock file exists once a writer has opened the journal, as it does under
         // a running old binary.
+        drop(Journal::open(&journal_path(&self.home)).unwrap());
+    }
+
+    /// As [`Case::init`], against a real bus with bob enrolled: for the cases whose signed
+    /// `whoami` must pass. The bus thread spawns no process, so it hands no fd anywhere.
+    fn init_live(&self) {
+        let (base, boot, _ops) = common::serve();
+        fs::create_dir_all(&self.home).unwrap();
+        common::provision(&self.home, common::BOB);
+        let o = Command::new(&self.exe)
+            .args(["init", "--home"])
+            .arg(&self.home)
+            .args([
+                "--id",
+                "bob",
+                "--bus",
+                &base,
+                "--bus-id",
+                common::BUS_ID,
+                "--bootstrap",
+                &boot,
+            ])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "init: {}", String::from_utf8_lossy(&o.stderr));
         drop(Journal::open(&journal_path(&self.home)).unwrap());
     }
 
@@ -279,7 +310,7 @@ fn carry(bytes: &[u8], seal: bool) -> fs::File {
 /// successor answers both, in order, with no `initialize` of its own, then stops on EOF.
 fn a_stdio_successor_replays_the_carry() {
     let c = case("stdio");
-    c.init();
+    c.init_live();
     let (listen, lock) = good_fds(&c);
     let first = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#;
     let second = r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#;
@@ -410,7 +441,7 @@ fn a_bad_resume_or_carry_rolls_back() {
 /// ignore it and pass step 7 all the same (no fault path in a release binary).
 fn a_good_handover_passes_step_7(fault: Option<&str>) {
     let c = case(if fault.is_some() { "good-fault" } else { "good" });
-    c.init();
+    c.init_live();
     let listen = UnixListener::bind(&c.sock).unwrap();
     let lock = fs::OpenOptions::new()
         .read(true)
@@ -572,6 +603,108 @@ fn a_rejected_flag_after_a_good_handover_rolls_back() {
     println!("ok: rejected flag after a good handover: rolled back with it");
 }
 
+/// After a rollback from the read-only stage: the `.bak` ran with no handed fd (no socket, no
+/// journal file, no memfd), and the lock and the socket are free for the old binary.
+fn assert_nothing_survived(c: &Case, out: &str, listen: UnixListener, lock: fs::File) {
+    let fds: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("T3FD|")).collect();
+    assert!(!fds.is_empty(), "the rollback listed no fds: {out}");
+    for held in ["socket:", "journal.sqlite", "memfd:"] {
+        assert!(
+            !fds.iter().any(|f| f.contains(held)),
+            "{held} survived the exec: {fds:?}"
+        );
+    }
+    drop(listen);
+    drop(lock);
+    let fresh = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(c.home.join("journal.sqlite-lock"))
+        .unwrap();
+    fresh.try_lock().expect("the writer lock is free after the rollback");
+    let e = UnixStream::connect(&c.sock).expect_err("nothing still listens");
+    assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused, "{e}");
+    fs::remove_file(&c.sock).unwrap();
+    UnixListener::bind(&c.sock).expect("the old binary can bind");
+}
+
+/// Step 7's local checks pass and the signed `whoami` cannot reach the bus: step 8 rolls back.
+/// Needs no fault build.
+fn an_unreachable_bus_fails_whoami_and_rolls_back() {
+    let c = case("whoami-nobus");
+    c.init();
+    let (listen, lock) = good_fds(&c);
+    let mut cmd = c.cmd(&[
+        (ENV_LISTEN_FD, hv(&listen)),
+        (ENV_LOCK_FD, hv(&lock)),
+        (ENV_MCP_RESUME, NO_SESSION.to_string()),
+    ]);
+    cmd.stdin(Stdio::null());
+    let o = bounded(cmd);
+    set_cloexec(listen.as_fd(), true).unwrap();
+    set_cloexec(lock.as_fd(), true).unwrap();
+    let (out, err) = text(&o);
+    assert!(o.status.success(), "{out}\n{err}");
+    assert!(err.contains("step 7 failed: whoami: "), "{err}");
+    assert_eq!(rolled(&out)[2], "unset", "no handover variable reaches the old binary");
+    assert_nothing_survived(&c, &out, listen, lock);
+    println!("ok: unreachable bus: whoami failed, rolled back");
+}
+
+/// `t3-faults` builds only: `whoami` fails while clients are connected, one idle, one half way
+/// through a request and one asking. The read-only stage answers the allowlist, refuses the rest
+/// as retryable, and the rollback closes every client.
+#[cfg(feature = "t3-faults")]
+fn the_fail_whoami_fault_rolls_back_with_clients_connected() {
+    let c = case("fail-whoami");
+    c.init();
+    let (listen, lock) = good_fds(&c);
+    let client = || {
+        let s = UnixStream::connect(&c.sock).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        s
+    };
+    let idle = client();
+    let mid = client();
+    (&mid).write_all(br#"{"jsonrpc":"2.0","id":1,"meth"#).unwrap();
+    let asking = client();
+    for (id, name) in [(2, "bus_whoami"), (3, "bus_send")] {
+        let line = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": {}}});
+        writeln!(&asking, "{line}").unwrap();
+    }
+    let mut cmd = c.cmd(&[
+        (ENV_LISTEN_FD, hv(&listen)),
+        (ENV_LOCK_FD, hv(&lock)),
+        (ENV_MCP_RESUME, NO_SESSION.to_string()),
+        (ENV_T3_FAULT, "whoami-delay:1500,fail-whoami".into()),
+    ]);
+    cmd.stdin(Stdio::null());
+    let o = bounded(cmd);
+    set_cloexec(listen.as_fd(), true).unwrap();
+    set_cloexec(lock.as_fd(), true).unwrap();
+    let (out, err) = text(&o);
+    assert!(o.status.success(), "{out}\n{err}");
+    assert!(err.contains("step 7 failed: whoami: t3-fault fail-whoami"), "{err}");
+    let all = |mut s: UnixStream| {
+        let mut v = String::new();
+        s.read_to_string(&mut v).expect("the rollback closed the connection");
+        v
+    };
+    assert_eq!(all(idle), "", "an idle client is only closed");
+    assert_eq!(all(mid), "", "half a request is not answered");
+    let replies = all(asking);
+    let replies: Vec<&str> = replies.lines().collect();
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert!(
+        !replies[0].contains("retry shortly"),
+        "bus_whoami is served: {replies:?}"
+    );
+    assert!(replies[1].contains("retry shortly"), "bus_send is refused: {replies:?}");
+    assert_nothing_survived(&c, &out, listen, lock);
+    println!("ok: fail-whoami with clients: refused, rolled back, nothing survived");
+}
+
 fn main() {
     // A regression that lets a successor serve where it should roll back would leave `output()`
     // waiting forever; fail instead. The thread spawns nothing, so it hands no fd anywhere.
@@ -604,5 +737,8 @@ fn main() {
     a_good_handover_passes_step_7(Some("fail-step7"));
     #[cfg(feature = "t3-faults")]
     the_fail_step7_fault_rolls_back();
+    an_unreachable_bus_fails_whoami_and_rolls_back();
+    #[cfg(feature = "t3-faults")]
+    the_fail_whoami_fault_rolls_back_with_clients_connected();
     println!("ok: all T3-b.4b successor start cases passed");
 }

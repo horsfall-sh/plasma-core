@@ -324,9 +324,104 @@ pub fn serve_gated<D: Dispatch, F: AsFd, W: Write>(
     lane: Lane,
     d: &mut D,
     src: &F,
-    mut w: W,
+    w: W,
 ) -> io::Result<()> {
-    let mut local = LineBuf::default();
+    serve_from(gate, lane, d, src, w, LineBuf::default())
+}
+
+/// A connection [`serve_stage`] was serving when its stage ended, with the bytes it had read
+/// and not yet answered.
+pub struct Staged {
+    pub stream: UnixStream,
+    buf: LineBuf,
+}
+
+/// [`serve_gated`] for a connection taken over from [`serve_stage`].
+pub fn serve_staged<D: Dispatch>(gate: &Gate, d: &mut D, c: &Staged) -> io::Result<()> {
+    let buf = LineBuf {
+        bytes: c.buf.bytes.clone(),
+        discarding: c.buf.discarding,
+    };
+    // The stage's write cap does not apply to the full service.
+    c.stream.set_write_timeout(None)?;
+    serve_from(gate, Lane::Socket, d, &c.stream, &c.stream, buf)
+}
+
+/// Serve `l` and its connections on the calling thread until `done` is readable or hung up.
+///
+/// a139 §S14 step 7, before `whoami` has passed. There are no threads to join: on return only
+/// the returned connections are still open, and dropping them closes them. Every whole line
+/// read is answered before `done` is looked at again, so a returned buffer holds at most part
+/// of a line. A client that does not take its answer within `write_cap` is dropped; one past
+/// `max` connections is closed at once.
+pub fn serve_stage<D: Dispatch>(
+    d: &mut D,
+    l: &UnixListener,
+    done: &UnixStream,
+    max: usize,
+    write_cap: Duration,
+) -> io::Result<Vec<Staged>> {
+    let mut conns: Vec<Staged> = Vec::new();
+    let mut chunk = vec![0u8; CHUNK];
+    loop {
+        let ready: Vec<bool> = {
+            let mut fds = vec![PollFd::new(done, PollFlags::IN), PollFd::new(l, PollFlags::IN)];
+            fds.extend(conns.iter().map(|c| PollFd::new(&c.stream, PollFlags::IN)));
+            match poll(&mut fds, None) {
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(e) => return Err(e.into()),
+            }
+            fds.iter().map(|f| !f.revents().is_empty()).collect()
+        };
+        if ready[0] {
+            return Ok(conns);
+        }
+        let mut i = 2;
+        conns.retain_mut(|c| {
+            let hit = ready[i];
+            i += 1;
+            !hit || serve_ready(d, c, &mut chunk).unwrap_or(false)
+        });
+        if ready[1] {
+            let (stream, _) = l.accept()?;
+            if conns.len() < max && stream.set_write_timeout(Some(write_cap)).is_ok() {
+                conns.push(Staged {
+                    stream,
+                    buf: LineBuf::default(),
+                });
+            }
+        }
+    }
+}
+
+/// One read from a readable staged connection and an answer to each line it completed.
+/// `Ok(false)` at EOF.
+fn serve_ready<D: Dispatch>(d: &mut D, c: &mut Staged, chunk: &mut [u8]) -> io::Result<bool> {
+    let n = rustix::io::read(&c.stream, &mut chunk[..])?;
+    if n == 0 {
+        if !c.buf.discarding && !c.buf.bytes.is_empty() {
+            let tail = std::mem::take(&mut c.buf.bytes);
+            answer(d, Take::Line(tail), &mut &c.stream)?;
+        }
+        return Ok(false);
+    }
+    c.buf.bytes.extend_from_slice(&chunk[..n]);
+    while let Some(t) = c.buf.take() {
+        answer(d, t, &mut &c.stream)?;
+    }
+    Ok(true)
+}
+
+/// `serve_gated`'s loop, starting from `local`.
+fn serve_from<D: Dispatch, F: AsFd, W: Write>(
+    gate: &Gate,
+    lane: Lane,
+    d: &mut D,
+    src: &F,
+    mut w: W,
+    mut local: LineBuf,
+) -> io::Result<()> {
     let mut chunk = vec![0u8; CHUNK];
     loop {
         // Take a line if one is waiting. Taking it marks the lane busy, under the same lock
