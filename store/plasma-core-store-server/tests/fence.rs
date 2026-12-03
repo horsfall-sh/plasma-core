@@ -250,3 +250,100 @@ fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
     );
     assert_eq!(stored(&w, &green), 1);
 }
+
+// ---- review findings on 6304e193..72ad32d2 (420e2c97) ---------------------------------------
+
+fn execute(sql: &str, args: &str) -> String {
+    let sql = serde_json::to_string(sql).expect("sql");
+    format!(
+        r#"{{"type":"batch","batch":{{"steps":[{{"condition":null,"stmt":{{"sql":{sql},"sql_id":null,"args":[{args}],"named_args":[],"want_rows":false,"replication_index":null}}}}],"replication_index":null}}}}"#
+    )
+}
+
+/// (c) a slot that may not write must not keep the active writer out by holding the write lock.
+#[test]
+fn a_fenced_slot_does_not_block_the_active_writer() {
+    let (w, blue, green) = armed("fence_lock_holder");
+    let begun = run(&w, &green, None, "BEGIN IMMEDIATE", &[]);
+    assert_eq!(begun.error(), None);
+    let held = run(&w, &green, begun.baton.as_deref(), READ, &[]);
+    assert_eq!(held.error(), None);
+    assert!(held.baton.is_some(), "the transaction is still open");
+    assert_eq!(write(&w, &blue, 2).error(), None);
+}
+
+/// (d) refuted: a refused transaction leaves no stream, so no latched baton outlives it.
+#[test]
+fn a_refused_stream_is_not_kept() {
+    let (w, _, green) = armed("fence_latch");
+    let five = r#"{"type":"integer","value":"5"}"#;
+    let begun = w.pipeline_as(&green, None, &format!("[{}]", execute("BEGIN IMMEDIATE", "")));
+    let baton = begun["baton"]
+        .as_str()
+        .expect("an open transaction is kept")
+        .to_string();
+    let refused = w.pipeline_as(&green, Some(&baton), &format!("[{}]", execute(WRITE, five)));
+    assert!(refused.to_string().contains("not the active writer"), "{refused}");
+    assert!(refused["baton"].is_null(), "{refused}");
+    w.server.fence_arm("green", 2).expect("flip");
+    assert_eq!(write(&w, &green, 5).error(), None);
+    assert_eq!(stored(&w, &green), 5);
+}
+
+/// (e) an advance on a store that was never armed is refused as the fence, not as a missing table.
+#[test]
+fn an_advance_on_an_unarmed_store_says_fenced() {
+    let w = world("fence_unarmed_advance");
+    w.apply_schema();
+    let answer = advance(&w, &token(&w, Some("blue")), "green", 1);
+    assert_eq!(answer.code(), Some("fenced"), "{:?}", answer.error());
+}
+
+/// (c) continued reads and the open path's no-ops never give a fenced slot the write lock.
+#[test]
+fn a_fenced_slot_that_keeps_reading_holds_no_write_lock() {
+    let (w, blue, green) = armed("fence_lock_reader");
+    let begun = run(&w, &green, None, "BEGIN IMMEDIATE", &[]);
+    let mut baton = begun.baton.expect("baton");
+    let stamp = "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_v', 53)";
+    let mut statements = plasma_core_store::sql::SCHEMA.to_vec();
+    statements.extend([stamp, READ, READ]);
+    for (n, sql) in statements.into_iter().enumerate() {
+        let held = run(&w, &green, Some(&baton), sql, &[]);
+        assert_eq!(held.error(), None, "{sql}");
+        baton = held.baton.expect("still open");
+        assert_eq!(write(&w, &blue, 10 + n as i64).error(), None, "{sql}");
+    }
+    assert_eq!(run(&w, &green, Some(&baton), "COMMIT", &[]).error(), None);
+}
+
+/// (c) the slot that advanced may only commit: it cannot keep the lock by reading.
+#[test]
+fn only_commit_follows_an_advance_in_a_transaction() {
+    let (w, blue, green) = armed("fence_lock_advanced");
+    let begun = run(&w, &blue, None, "BEGIN IMMEDIATE", &[]);
+    let args = [Arg::Owned("green".into()), Arg::Int(1)];
+    let moved = run(&w, &blue, begun.baton.as_deref(), FENCE_ADVANCE, &args);
+    assert_eq!(moved.error(), None);
+    let read = run(&w, &blue, moved.baton.as_deref(), READ, &[]);
+    assert_eq!(read.code(), Some("fenced"));
+    // rolled back: the row did not move, and the lock is free
+    assert_eq!(write(&w, &green, 3).code(), Some("fenced"));
+    assert_eq!(write(&w, &blue, 4).error(), None);
+}
+
+/// (c) a comment in front of `BEGIN` does not keep the write lock.
+#[test]
+fn a_commented_begin_from_a_fenced_slot_holds_no_write_lock() {
+    let (w, blue, green) = armed("fence_lock_comment");
+    for (n, sql) in ["/*x*/ BEGIN IMMEDIATE", "-- x\nBEGIN IMMEDIATE"]
+        .into_iter()
+        .enumerate()
+    {
+        let begun = run(&w, &green, None, sql, &[]);
+        assert_eq!(begun.error(), None, "{sql:?}");
+        let held = run(&w, &green, begun.baton.as_deref(), READ, &[]);
+        assert!(held.baton.is_some(), "{sql:?}");
+        assert_eq!(write(&w, &blue, 20 + n as i64).error(), None, "{sql:?}");
+    }
+}

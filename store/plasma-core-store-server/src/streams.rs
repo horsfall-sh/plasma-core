@@ -29,6 +29,11 @@ pub struct Stream {
     pub slot: Option<String>,
     /// Set by a fence refusal: nothing more runs on this stream.
     pub fenced: std::cell::Cell<bool>,
+    /// The open transaction was begun by a slot that is not the active writer: it is deferred and
+    /// nothing in it may take the write lock.
+    pub read_only: std::cell::Cell<bool>,
+    /// The open transaction moved the fence row: only `COMMIT` or `ROLLBACK` may follow.
+    pub advanced: std::cell::Cell<bool>,
     pub last_used: Instant,
 }
 
