@@ -55,7 +55,7 @@ pub const DRAIN_MS: u64 = 2000;
 /// A session id, chosen by the driver.
 pub type SessionId = [u8; 16];
 
-/// The caller's key: the fingerprint of its current signing key, as the bus computed it at
+/// The caller's key: the raw Ed25519 public key it signed with, as the bus resolved it at
 /// admit. Never taken from the request body.
 pub type KeyId = [u8; 32];
 

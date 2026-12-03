@@ -36,6 +36,20 @@ comes before authentication: nothing is written. `/v1/info` shows `quiesced`, `q
 | `store_unavailable` | quiesce: slot row does not match its slot | 503 |
 | `bad_header` | (argument name) | 200 |
 
+**Switch ops on a held slot.** No counter, nonce, repair or ledger write happens unless the
+request is signed by a configured switcher, its signed op matches the path, it is inside the time
+window and its nonce is new. The registry view is read and not reconciled. Anything else is
+answered and forgotten (replays included). A switcher's accepted request then writes its nonce,
+the slot row and journal, and on success the request and one ledger entry.
+
+**Limits.** A process whose slot is not configured refuses `quiesce` (`store_unavailable`
+"quiesce: this process has no slot"); `unquiesce` still runs. A session lasts at most 120 s,
+quiesced time is capped at 180 s and sessions at 4 per 10 min per key: past these the grant lapses
+even while the driver is still flipping back, and rehearsals count against the same caps. The gate
+is read when a request starts: a request already past it, such as a `call` forward (up to 30 s),
+can still write after `drain_ms`. The gate compares against the process clock, not the journal's
+`high_water`.
+
 The quiesce refusals carry no `retry_after`. A client treats any non-ok `quiesce` as "not quiesced"
 and does not proceed.
 
