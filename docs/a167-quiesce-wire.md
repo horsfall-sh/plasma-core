@@ -1,0 +1,58 @@
+# Quiesce server op: wire format v1 (A-167, order 09a98cb96a55)
+
+Status: PROPOSED. Policy: `core/plasma-core-core/src/quiesce.rs`.
+
+Ops `quiesce` and `unquiesce`: ordinary signed requests (`POST /v1/<op>`), int-keyed CBOR maps;
+`args` hold exactly the listed keys.
+
+| op | args | ok answer |
+|---|---|---|
+| `quiesce` | `{1: slot tstr "blue"/"green", 2: session bstr 16, 3: until uint}` | `{1: until int (granted, clamped), 2: start int, 3: started bool, 4: drain_ms uint}` |
+| `unquiesce` | `{1: slot tstr, 2: session bstr 16}` | `{1: released bool}` (idempotent) |
+
+Either backend may serve the call (shared store); `slot` names the slot to hold.
+
+**Who:** deployment config `switchers` (comma list of ids, like `auditors`). Empty admits nobody.
+The session is bound to the caller's signing key and to one slot.
+
+**Driver:** random session id per swap; `until` = now+30; wait `drain_ms` after the first ok;
+re-assert the same session every 10 s; unquiesce when done; use the returned `until`.
+
+**Gate:** while a slot has a row in force, that slot's backend answers every op except `info`,
+`quiesce`, `unquiesce` with `store_unavailable` "quiesced", retry_after 1, HTTP 503. The refusal
+comes before authentication: nothing is written. `/v1/info` shows `quiesced`, `quiesce_until`.
+
+| code | detail | HTTP |
+|---|---|---|
+| `bad_request` | quiesce: until is not after now | 200 |
+| `acl_denied` | quiesce: not a switch identity | 200 |
+| `acl_denied` | quiesce: session ended | 200 |
+| `acl_denied` | quiesce: session is bound to another slot | 200 |
+| `rate_limited` | quiesce: session cap per 10 min | 429 |
+| `rate_limited` | quiesce: quiesced-time budget per 10 min | 429 |
+| `conflict` | quiesce: another session holds the slot | 200 |
+| `conflict` | quiesce: this key has a live session | 200 |
+| `not_found` | unquiesce: no such session for this key | 200 |
+| `store_unavailable` | quiesce: slot row does not match its slot | 503 |
+| `bad_header` | (argument name) | 200 |
+
+The quiesce refusals carry no `retry_after`. A client treats any non-ok `quiesce` as "not quiesced"
+and does not proceed.
+
+**Records** (server-side canonical CBOR; row and journal written atomically):
+slot row, one per slot: `{1: session bstr16, 2: start, 3: until, 4: key bstr32, 5: slot tstr}`;
+journal, one per caller key: `{1: high_water, 2: [ {1: session bstr16, 2: start, 3: end,
+4: closed bool, 5: slot tstr} ]}`.
+
+A successful `quiesce` / `unquiesce` is not ledgered in v1.2.
+
+## Info read: public trust values (ee293b40a74b)
+
+`/v1/info` (GET JSON, POST CBOR) adds, each OMITTED when unknown: `ledger_key_fp`,
+`checkpoint_key_fp`, `witness_key_fps` (sorted list), `admin_fps` (sorted list),
+`admin_threshold` (uint), `admins_seq` (uint, entries in the `admins` chain), `admins_head`
+(hex). Fingerprint = lowercase hex SHA-256 of the raw 32-byte Ed25519 public key. Checkpoint and
+witness values are the public keys this process loaded from its config.
+
+If scaling the old slot down fails after `quiesce`, the driver keeps the slot quiesced
+(re-asserts), keeps its journal and prints the rollback step.

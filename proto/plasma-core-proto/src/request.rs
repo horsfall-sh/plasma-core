@@ -51,10 +51,18 @@ pub enum Op {
     /// A-119: what the caller, or a named identity, may call (contract §3).
     Options,
     AuditKeyInfo,
+    /// A-167: hold one slot for a swap window (docs/a167-quiesce-wire.md); switchers only.
+    Quiesce,
+    /// A-167: release this caller's session.
+    Unquiesce,
 }
 
 impl Op {
-    pub const ALL: [Op; 19] = [
+    /// The swap driver's two ops: outside the cross-implementation request vectors for now.
+    pub fn is_switch(self) -> bool {
+        matches!(self, Op::Quiesce | Op::Unquiesce)
+    }
+    pub const ALL: [Op; 21] = [
         Op::Send,
         Op::Pickup,
         Op::Ack,
@@ -74,6 +82,8 @@ impl Op {
         Op::Call,
         Op::Options,
         Op::AuditKeyInfo,
+        Op::Quiesce,
+        Op::Unquiesce,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -96,6 +106,8 @@ impl Op {
             Op::Call => "call",
             Op::Options => "options",
             Op::AuditKeyInfo => "audit_key_info",
+            Op::Quiesce => "quiesce",
+            Op::Unquiesce => "unquiesce",
         }
     }
     /// The two service ops, which exist only while the switch record is on.
@@ -262,6 +274,15 @@ pub enum Args {
         path: String,
         identity: Option<String>,
     },
+    Quiesce {
+        slot: String,
+        session: [u8; 16],
+        until: u64,
+    },
+    Unquiesce {
+        slot: String,
+        session: [u8; 16],
+    },
 }
 
 /// The one body content type a v1 call carries (contract §3).
@@ -301,6 +322,8 @@ impl Args {
             Args::CheckpointPut { .. } => Op::CheckpointPut,
             Args::Call { .. } => Op::Call,
             Args::Options { .. } => Op::Options,
+            Args::Quiesce { .. } => Op::Quiesce,
+            Args::Unquiesce { .. } => Op::Unquiesce,
         }
     }
 }
@@ -409,6 +432,15 @@ impl Request {
                 Value::Map(vec![(ikey(1), int(*from as i128)), (ikey(2), int(*to as i128))])
             }
             Args::CheckpointPut { note } => Value::Map(vec![(ikey(1), Value::Text(note.clone()))]),
+            Args::Quiesce { slot, session, until } => Value::Map(vec![
+                (ikey(1), Value::Text(slot.clone())),
+                (ikey(2), Value::Bytes(session.to_vec())),
+                (ikey(3), Value::Integer((*until).into())),
+            ]),
+            Args::Unquiesce { slot, session } => Value::Map(vec![
+                (ikey(1), Value::Text(slot.clone())),
+                (ikey(2), Value::Bytes(session.to_vec())),
+            ]),
             Args::Call {
                 path,
                 body,
@@ -622,6 +654,16 @@ impl Request {
                     return Err(Error::header("options.identity"));
                 }
             }
+            Args::Quiesce { slot, .. } => {
+                if slot != "blue" && slot != "green" {
+                    return Err(Error::header("quiesce.slot"));
+                }
+            }
+            Args::Unquiesce { slot, .. } => {
+                if slot != "blue" && slot != "green" {
+                    return Err(Error::header("unquiesce.slot"));
+                }
+            }
             Args::TxnState { .. } | Args::Unsubscribe { .. } | Args::InboxSummary | Args::AuditKeyInfo => {}
         }
         Ok(())
@@ -757,6 +799,21 @@ fn parse_args(op: Op, am: &[(Value, Value)]) -> Result<Args, Error> {
             Args::LedgerGet {
                 from: uint(1, "ledger_get.from")?,
                 to: uint(2, "ledger_get.to")?,
+            }
+        }
+        Op::Quiesce => {
+            expect_keys(3, "quiesce.args")?;
+            Args::Quiesce {
+                slot: text(1, "quiesce.slot")?,
+                session: bytes(get(2), "quiesce.session")?,
+                until: uint(3, "quiesce.until")?,
+            }
+        }
+        Op::Unquiesce => {
+            expect_keys(2, "unquiesce.args")?;
+            Args::Unquiesce {
+                slot: text(1, "unquiesce.slot")?,
+                session: bytes(get(2), "unquiesce.session")?,
             }
         }
         Op::CheckpointPut => {
@@ -932,6 +989,15 @@ mod tests {
             Args::Options {
                 path: "/s/svc/memory/**".into(),
                 identity: Some("victor".into()),
+            },
+            Args::Quiesce {
+                slot: "blue".into(),
+                session: [3; 16],
+                until: 130,
+            },
+            Args::Unquiesce {
+                slot: "green".into(),
+                session: [3; 16],
             },
         ];
         assert_eq!(all.len(), Op::ALL.len());
