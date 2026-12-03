@@ -101,9 +101,11 @@ fn the_row_is_read_at_each_write() {
 fn a_baton_belongs_to_its_slot() {
     let (w, blue, green) = armed("fence_baton");
     let begun = run(&w, &blue, None, "BEGIN IMMEDIATE", &[]);
-    let body = rig::cursor_body(begun.baton.as_deref(), "COMMIT", &[]);
-    let (status, _) = w.post("/v3/cursor", Some(&green), &body);
-    assert_ne!(status, 200);
+    // the cursor route answers 200 and refuses in the body
+    let other = run(&w, &green, begun.baton.as_deref(), "COMMIT", &[]);
+    assert!(other.error().is_some());
+    let again = run(&w, &blue, begun.baton.as_deref(), "COMMIT", &[]);
+    assert!(again.error().is_some(), "a baton seen by the other slot is dropped");
 }
 
 #[test]

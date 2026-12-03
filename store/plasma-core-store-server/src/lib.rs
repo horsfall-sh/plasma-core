@@ -794,7 +794,7 @@ fn flipback_rule(target: &Value, prev: &Value, advanced_at: &Value, now: i64) ->
 /// The driver token's advance, in its own transaction. Success clears `prev`, so it cannot be
 /// used to flip again.
 fn flipback(conn: &turso::Connection, stmt: &Stmt, want_rows: bool, now: i64) -> Result<exec::Executed, Error> {
-    let refuse = |why: &str| Error::new("flipback", &format!("flipback: {why}"));
+    let refuse = |why: &str| Error::new("flipback", format!("flipback: {why}"));
     if !conn.is_autocommit().map_err(|e| exec::engine_error(&e))? {
         return Err(refuse("not inside a transaction"));
     }
@@ -828,25 +828,6 @@ fn flipback(conn: &turso::Connection, stmt: &Stmt, want_rows: bool, now: i64) ->
             control(conn, "ROLLBACK")?;
             Err(e)
         }
-    }
-}
-
-#[cfg(test)]
-mod flipback_rule_tests {
-    use super::*;
-
-    #[test]
-    fn only_to_the_previous_slot_within_the_window() {
-        let blue = Value::Text("blue".into());
-        let green = Value::Text("green".into());
-        let at = Value::Integer(1000);
-        assert!(flipback_rule(&blue, &blue, &at, 1000).is_ok());
-        assert!(flipback_rule(&blue, &blue, &at, 1900).is_ok());
-        assert!(flipback_rule(&blue, &blue, &at, 1901).is_err());
-        assert!(flipback_rule(&blue, &blue, &at, 999).is_err());
-        assert!(flipback_rule(&green, &blue, &at, 1000).is_err());
-        assert!(flipback_rule(&blue, &Value::Null, &at, 1000).is_err());
-        assert!(flipback_rule(&blue, &blue, &Value::Null, 1000).is_err());
     }
 }
 
@@ -945,3 +926,22 @@ pub fn b64url_decode(text: &str) -> Result<Vec<u8>, auth::AuthError> {
 
 /// Make `Value` reachable for tests that build requests.
 pub use protocol::Value as WireValue;
+
+#[cfg(test)]
+mod flipback_rule_tests {
+    use super::*;
+
+    #[test]
+    fn only_to_the_previous_slot_within_the_window() {
+        let blue = Value::Text("blue".into());
+        let green = Value::Text("green".into());
+        let at = Value::Integer(1000);
+        assert!(flipback_rule(&blue, &blue, &at, 1000).is_ok());
+        assert!(flipback_rule(&blue, &blue, &at, 1900).is_ok());
+        assert!(flipback_rule(&blue, &blue, &at, 1901).is_err());
+        assert!(flipback_rule(&blue, &blue, &at, 999).is_err());
+        assert!(flipback_rule(&green, &blue, &at, 1000).is_err());
+        assert!(flipback_rule(&blue, &Value::Null, &at, 1000).is_err());
+        assert!(flipback_rule(&blue, &blue, &Value::Null, 1000).is_err());
+    }
+}
