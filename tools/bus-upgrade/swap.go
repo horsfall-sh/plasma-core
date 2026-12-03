@@ -191,15 +191,11 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 		return 0, fmt.Errorf("quiesce %s: %w", from, err)
 	}
 	flipBack := func(cause error) (time.Duration, error) {
-		// The patch may have taken effect even when it reported an error.
-		if err := d.flip(ctx, from); err != nil {
-			return 0, errors.Join(cause, fmt.Errorf("FLIP BACK FAILED, the operator must act: %w", err))
-		}
-		back := d.wait("service back on "+from, func() error { return d.servedBy(ctx, from) })
-		return 0, errors.Join(cause, back, hold.Release())
+		// A cancelled run must still be able to put things back.
+		return 0, d.flipBack(context.WithoutCancel(ctx), from, hold, cause)
 	}
 	if err := hold.Check(); err != nil {
-		return 0, errors.Join(err, hold.Release())
+		return flipBack(err)
 	}
 	if err := d.flip(ctx, to); err != nil {
 		return flipBack(err)
@@ -209,19 +205,50 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	}
 	took := d.Now().Sub(start)
 	// The old slot stops before its quiesce is released, so it never writes again.
-	// If it cannot be stopped, nothing unquiesces it: the caller is told the way
-	// back, and the bus ends the quiesce only by its own limits.
-	stuck := func(cause error) (time.Duration, error) {
-		return took, fmt.Errorf("%w\nOLD SLOT %s NOT STOPPED and left quiesced; the quiesce EXPIRES by itself and %s can then write again.\nROLL BACK NOW: bus-upgrade rollback <run file> <records> --yes-i-confirm=%s --go=<message id> --quiesce-helper=<program>",
-			cause, from, from, d.Run.RunID)
-	}
 	if err := d.scale(ctx, from, 0); err != nil {
-		return stuck(err)
+		return flipBack(err)
 	}
 	if err := d.wait(from+" gone", func() error { return d.noPods(ctx, from) }); err != nil {
-		return stuck(err)
+		return flipBack(err)
 	}
-	return took, hold.Release()
+	// A release error means the quiesce had a gap or its end is unconfirmed.
+	if err := hold.Release(); err != nil {
+		return flipBack(err)
+	}
+	return took, nil
+}
+
+// flipBack routes to the old slot, stops the new one, then starts and unquiesces
+// the old one. The old slot is started or released only once the new one is
+// gone, so the two are never both left able to write by this path. The result is
+// never nil.
+func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause error) error {
+	to := other(from)
+	// The patch may report an error and still take effect, so go on and verify.
+	flipErr := d.flip(ctx, from)
+	stopErr := d.scale(ctx, to, 0)
+	// A failed patch can still have landed: the pod list decides.
+	if err := d.wait(to+" gone", func() error { return d.noPods(ctx, to) }); err != nil {
+		return errors.Join(cause, flipErr, stopErr, err, d.manual(from))
+	}
+	startErr := d.scale(ctx, from, d.Run.Replicas)
+	if err := d.wait("service back on "+from, func() error { return d.servedBy(ctx, from) }); err != nil {
+		// The new slot is gone, so releasing the old one is safe.
+		return errors.Join(cause, flipErr, startErr, err, hold.Release(), d.manual(from))
+	}
+	return errors.Join(fmt.Errorf("FLIPPED BACK to %s: %w", from, cause), hold.Release())
+}
+
+// manual is the way back when flipBack could not finish. The order matters.
+func (d *Driver) manual(from string) error {
+	to, n := other(from), d.Run.Namespace
+	return fmt.Errorf(`FLIP BACK FAILED. RING orchestrator URGENT NOW (this tool does not send it).
+The quiesce of %[1]s expires within %[3]s of this exit. Run in this order:
+  1. kubectl -n %[4]s patch spinapp %[5]s --type=merge -p '{"spec":{"replicas":0}}'
+  2. kubectl -n %[4]s get pods -l app.kubernetes.io/name=%[6]s,%[7]s=%[2]s   (wait until none)
+  3. kubectl -n %[4]s patch service %[8]s --type=merge -p '{"spec":{"selector":{"%[7]s":"%[1]s"}}}'
+  4. kubectl -n %[4]s patch spinapp %[9]s --type=merge -p '{"spec":{"replicas":%[10]d}}'`,
+		from, to, quiesceFor, n, d.Run.App(to), d.Run.AppLabel, slotLabel, d.Run.Service, d.Run.App(from), d.Run.Replicas)
 }
 
 func (d *Driver) noPods(ctx context.Context, slot string) error {

@@ -18,6 +18,8 @@ import (
 const (
 	quiesceFor   = 30 * time.Second
 	reassertEach = 10 * time.Second
+	// The drain runs before the first renewal, so it must end well inside the grant.
+	maxDrain = quiesceFor - reassertEach
 )
 
 // Hold is a quiesce in force.
@@ -69,6 +71,9 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 		if err != nil {
 			// The call may have taken effect even when its answer was lost.
 			return Hold{}, errors.Join(err, unquiesce())
+		}
+		if first.DrainMs < 0 || first.DrainMs > maxDrain.Milliseconds() {
+			return Hold{}, errors.Join(fmt.Errorf("drain_ms %d out of range", first.DrainMs), unquiesce())
 		}
 		d.Sleep(time.Duration(first.DrainMs) * time.Millisecond)
 

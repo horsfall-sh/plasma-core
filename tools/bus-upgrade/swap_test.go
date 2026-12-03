@@ -125,7 +125,7 @@ func TestSwapFlipsBackWhenServiceDoesNotAnswer(t *testing.T) {
 	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
 		t.Fatal("want error")
 	}
-	if f.selector != "blue" || !f.up["blue"] || *released != 1 {
+	if f.selector != "blue" || !f.up["blue"] || f.up["green"] || *released != 1 {
 		t.Fatalf("after failed swap: %+v released=%d", f, *released)
 	}
 }
@@ -139,19 +139,37 @@ func TestSwapNeedsQuiesce(t *testing.T) {
 	}
 }
 
-func TestSwapOldSlotNotStoppedStaysQuiesced(t *testing.T) {
-	f := newFake("2")
-	d, released := driver(t, f)
+// failPatch makes every patch containing want fail without taking effect.
+func failPatch(d *Driver, want string) {
 	inner := d.Exec
 	d.Exec = func(ctx context.Context, name string, args ...string) Read {
-		line := strings.Join(args, " ")
-		if strings.Contains(line, "patch spinapp "+d.Run.App("blue")) {
+		if strings.Contains(strings.Join(args, " "), want) {
 			return Read{Err: errors.New("403")}
 		}
 		return inner(ctx, name, args...)
 	}
+}
+
+func TestSwapOldSlotNotStoppedFlipsBack(t *testing.T) {
+	f := newFake("2")
+	d, released := driver(t, f)
+	failPatch(d, "patch spinapp "+d.Run.App("blue")+` --type=merge -p {"spec":{"replicas":0}}`)
 	_, err := d.Swap(context.Background(), "blue", d.Compatible)
-	if err == nil || !strings.Contains(err.Error(), "ROLL BACK NOW") || *released != 0 {
+	if err == nil || !strings.Contains(err.Error(), "FLIPPED BACK") {
+		t.Fatalf("err=%v", err)
+	}
+	if f.selector != "blue" || !f.up["blue"] || f.up["green"] || *released != 1 {
+		t.Fatalf("after flip back: %+v released=%d", f, *released)
+	}
+}
+
+func TestSwapNewSlotNotStoppedStaysQuiesced(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, released := driver(t, f)
+	failPatch(d, "patch spinapp "+d.Run.App("green")+` --type=merge -p {"spec":{"replicas":0}}`)
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "FLIP BACK FAILED") || *released != 0 {
 		t.Fatalf("released=%d err=%v", *released, err)
 	}
 }

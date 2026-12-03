@@ -12,10 +12,11 @@ func TestHelperQuiesce(t *testing.T) {
 		answer string
 		ok     bool
 	}{
-		"ok":      {`{"ok":true,"until":1030,"drain_ms":2000}`, true},
-		"refused": {`{"ok":false,"error":"acl_denied"}`, false},
-		"expired": {`{"ok":true,"until":999}`, false},
-		"garbage": {"x", false},
+		"ok":         {`{"ok":true,"until":1030,"drain_ms":2000}`, true},
+		"long drain": {`{"ok":true,"until":1030,"drain_ms":600000}`, false},
+		"refused":    {`{"ok":false,"error":"acl_denied"}`, false},
+		"expired":    {`{"ok":true,"until":999}`, false},
+		"garbage":    {"x", false},
 	} {
 		var calls []string
 		var slept time.Duration
