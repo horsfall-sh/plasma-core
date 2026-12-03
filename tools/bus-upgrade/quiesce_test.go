@@ -70,3 +70,28 @@ func TestHeldAcrossFailedRenewal(t *testing.T) {
 		t.Fatal("held after expiry")
 	}
 }
+
+// Renewals still succeed, but no switch step may start 90 s after the quiesce.
+func TestSwitchDeadline(t *testing.T) {
+	now := time.Unix(1000, 0)
+	d := &Driver{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}, Say: func(string) {},
+		Exec: func(context.Context, string, ...string) Read {
+			return Read{Out: `{"ok":true,"until":1120}`}
+		}}
+	hold, err := helperQuiesce(d, "h", nil)(context.Background(), "blue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = time.Unix(1089, 0)
+	if err := hold.Check(); err != nil {
+		t.Fatalf("before the deadline: %v", err)
+	}
+	now = time.Unix(1090, 0)
+	if hold.Check() == nil || hold.Held() != nil {
+		t.Fatalf("check=%v held=%v", hold.Check(), hold.Held())
+	}
+	// Past the deadline a gap-free release is still clean: the flip back uses it.
+	if err := hold.Release(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+}

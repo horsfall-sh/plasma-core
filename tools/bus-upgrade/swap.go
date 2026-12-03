@@ -228,11 +228,18 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 		return flipBack(err)
 	}
 	took := d.Now().Sub(start)
+	// A probe can succeed late: no further step starts past the switch deadline.
+	if err := hold.Check(); err != nil {
+		return flipBack(err)
+	}
 	// The old slot stops before its quiesce is released, so it never writes again.
 	if err := d.scale(ctx, from, 0); err != nil {
 		return flipBack(err)
 	}
 	if err := d.waitWhile(from+" gone", hold.Check, func() error { return d.noPods(ctx, from) }); err != nil {
+		return flipBack(err)
+	}
+	if err := hold.Check(); err != nil {
 		return flipBack(err)
 	}
 	// A release error means the quiesce had a gap or its end is unconfirmed.
@@ -260,7 +267,14 @@ func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause err
 		}
 		return d.noPods(ctx, to)
 	}
-	if err := d.waitWhile(to+" gone", hold.Held, gone); err != nil {
+	// An old slot with no pods cannot write, so then the quiesce does not matter.
+	alive := func() error {
+		if err := hold.Held(); err != nil && d.stopped(ctx, from) != nil {
+			return err
+		}
+		return nil
+	}
+	if err := d.waitWhile(to+" gone", alive, gone); err != nil {
 		stuck := errors.Join(cause, flipErr, stopErr, err)
 		// With no old pods there is nothing a lapsed quiesce could let write.
 		if d.stopped(ctx, from) == nil {

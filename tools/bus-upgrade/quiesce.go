@@ -22,11 +22,14 @@ const (
 	maxDrain = quiesceFor - reassertEach
 	// One hung renewal must leave room for another inside the grant.
 	renewTimeout = reassertEach - time.Second
+	// The server ends a session 120 s after its first quiesce. The switch is done,
+	// or the flip back has started, by this long after it (order 66047623fe77).
+	switchBy = 90 * time.Second
 )
 
 // Hold is a quiesce in force.
 type Hold struct {
-	Check   func() error // nil only while the last assert is ok and unexpired
+	Check   func() error // nil only before the switch deadline, with no gap and unexpired
 	Held    func() error // nil while a grant is unexpired, even after a gap
 	Release func() error
 }
@@ -72,6 +75,8 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			}
 			return nil
 		}
+		// Taken before the call, so never later than the server's session start.
+		deadline := d.Now().Add(switchBy)
 		first, err := assert(ctx)
 		if err != nil {
 			// The call may have taken effect even when its answer was lost.
@@ -107,7 +112,7 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 				mu.Unlock()
 			}
 		}()
-		check := func() error {
+		unbroken := func() error {
 			mu.Lock()
 			defer mu.Unlock()
 			if lost != nil {
@@ -117,6 +122,12 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 				return errors.New("quiesce lost: expired")
 			}
 			return nil
+		}
+		check := func() error {
+			if !d.Now().Before(deadline) {
+				return fmt.Errorf("switch deadline passed (%s after the quiesce)", switchBy)
+			}
+			return unbroken()
 		}
 		held := func() error {
 			mu.Lock()
@@ -132,7 +143,7 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			once.Do(func() {
 				close(stop)
 				<-done
-				released = errors.Join(check(), unquiesce())
+				released = errors.Join(unbroken(), unquiesce())
 			})
 			return released
 		}
