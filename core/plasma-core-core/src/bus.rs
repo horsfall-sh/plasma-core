@@ -990,8 +990,12 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::Verify { .. } => self.verify(&auth).await,
             Args::Call { .. } => self.call(&auth, request, now, fwd, spaces).await,
             Args::Options { .. } => self.options(&auth, request, now).await,
-            Args::Quiesce { slot, session, until } => self.quiesce(&auth, slot, *session, Some(*until), now).await,
-            Args::Unquiesce { slot, session } => self.quiesce(&auth, slot, *session, None, now).await,
+            Args::Quiesce { slot, session, until } => {
+                self.quiesce(&auth, request, slot, *session, Some(*until), now).await
+            }
+            Args::Unquiesce { slot, session } => {
+                self.quiesce(&auth, request, slot, *session, None, now).await
+            }
             _ => {
                 self.deny(&auth, "not_implemented", "subscriptions and check-ins land in M5", now)
                     .await
@@ -1231,6 +1235,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
     async fn quiesce(
         &mut self,
         auth: &Authenticated<'_>,
+        request: &[u8],
         slot: &str,
         session: [u8; 16],
         until: Option<u64>,
@@ -1253,17 +1258,48 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         };
         let who = Who { key, slot, session };
         let mut answer = Response::error("internal", "", None);
+        // the end of the window as granted (clamped); a release ends it now
+        let mut ends = now;
         let done = self
             .queue
             .quiesce_apply(slot.as_str(), &hex::encode(key), &mut |row, journal| {
                 let (write, response) = quiesce_step(row, journal, who, until, now);
                 answer = response;
+                if let RowWrite::Put(bytes) = &write.row
+                    && let Some(row) = Row::decode(bytes)
+                {
+                    ends = row.until;
+                }
                 write
             })
             .await;
-        match done {
-            Ok(()) => answer,
-            Err(e) => store_err(e),
+        if let Err(e) = done {
+            return store_err(e);
+        }
+        if !answer.ok {
+            return answer;
+        }
+        // every successful switch op is ledgered, with the signed request as its evidence
+        if let Err(e) = self.blobs.put(auth.request_hash, request.to_vec(), None).await {
+            return store_err(e);
+        }
+        let hash = auth.request_hash;
+        let op = if until.is_some() { "quiesce" } else { "unquiesce" };
+        let labels = vec![
+            op.to_string(),
+            format!("slot-{}", slot.as_str()),
+            hex::encode(session),
+            format!("until-{ends}"),
+        ];
+        match self
+            .append(now, Ev::Failover, &auth.caller, "ok", |e| {
+                e.ref_ = Some(hash);
+                e.labels = labels;
+            })
+            .await
+        {
+            Ok(_) => answer,
+            Err(r) => r,
         }
     }
 
@@ -3903,6 +3939,11 @@ mod tests {
             let r = bus.handle("quiesce", &request(&s, q, 2, T0), T0, "t").await;
             assert!(r.ok, "{r:?}");
             let held = entries(&bus).await.len();
+            let e = entries(&bus).await.pop().unwrap();
+            assert_eq!((e.ev, e.actor.as_str()), (Ev::Failover, "switch"));
+            let session = "01".repeat(16);
+            let until = format!("until-{}", T0 + 20);
+            assert_eq!(e.labels, ["quiesce", "slot-blue", session.as_str(), until.as_str()]);
 
             let summary = request(&a, Args::InboxSummary, 3, T0);
             let r = bus.handle("inbox_summary", &summary, T0, "t").await;
@@ -3917,6 +3958,8 @@ mod tests {
             };
             let r = bus.handle("unquiesce", &request(&s, release, 5, T0 + 1), T0 + 1, "t").await;
             assert!(r.ok, "{r:?}");
+            let e = entries(&bus).await.pop().unwrap();
+            assert_eq!((e.ev, e.labels[0].as_str()), (Ev::Failover, "unquiesce"));
             // the refused request left no nonce behind, so the same bytes now run
             let r = bus.handle("inbox_summary", &summary, T0 + 1, "t").await;
             assert!(r.ok, "{r:?}");
