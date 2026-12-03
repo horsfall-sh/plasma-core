@@ -256,7 +256,7 @@ fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
 fn execute(sql: &str, args: &str) -> String {
     let sql = serde_json::to_string(sql).expect("sql");
     format!(
-        r#"{{"type":"execute","stmt":{{"sql":{sql},"sql_id":null,"args":[{args}],"named_args":[],"want_rows":false,"replication_index":null}}}}"#
+        r#"{{"type":"batch","batch":{{"steps":[{{"condition":null,"stmt":{{"sql":{sql},"sql_id":null,"args":[{args}],"named_args":[],"want_rows":false,"replication_index":null}}}}],"replication_index":null}}}}"#
     )
 }
 
