@@ -14,10 +14,11 @@ Spin's sqlite host carries SQL and parameters; the token is static in runtime-co
 no per-request channel, so rev 2 asks for none: **the server decides from the token's slot and
 the row, per statement, under its write lock.**
 
-**Known and accepted (ruling 14810721469d):** there is no writer epoch. A request that began
-before blue→green→blue may still write afterwards. Blue is then the only writer, so there are
-never two; it is a late write, not a second writer. The invariant is one writer at a time. Epoch
-is used for the hand-over compare-and-set only.
+**Known and accepted, residual FENCE-R1 (rulings 14810721469d, 06452747a2fe):** there is no
+writer epoch. A request that began before blue→green→blue may still write afterwards. Blue is then
+the only writer, so there are never two; it is a late write, not a second writer. The invariant is
+one writer at a time. Epoch is used for the hand-over compare-and-set only. goldcloaks rehearses a
+fast flip-back under load in bus-shadow.
 
 ## State
 - `fence(id = 1, slot, epoch)` plus a marker `meta.fence_armed`. Marker or server flag
@@ -57,12 +58,19 @@ the build must prove that path. An unreleased row expires at `until`.
 - Driver dies after the advance, before the flip: no writer is served until a rerun or the
   operator reads the row and flips the route (or hands back). Outage, not two writers.
 - **New slot dead after the advance:** it cannot hand back. e42da80b requires the driver to start
-  a flip-back within 90 s, so it needs its own path. Proposed: a driver store token with no slot
-  and one grant, for the advance statement only (compare-and-set on epoch). It is a T2 identity
-  item: if red-keep passes it, kingsguard builds it, red-keep reviews and sauron applies, before
-  the first production switch; if not, this case is a pre-rendered break-glass step run by the
-  T2 applier. Not needed for the rc. Until one of the two exists, production switching stays
-  blocked.
+  a flip-back within 90 s, so it has its own path: the driver store token below.
+
+## Driver store token (T2, approved 06452747a2fe; red-keep conditions 2bc1b419)
+Required before the FIRST production switch; **not needed for the rc, nor to meet the 90 s
+requirement there**.
+1. Exactly one statement: the compare-and-set advance on the expected epoch.
+2. Back to the previous slot only, within 15 minutes of the last advance (server clock).
+3. Its own identity and Secret, readable by the switch Job only, with SAR rows.
+4. Every use and refusal logged; a switch record entry, plus a ledger entry by the restored slot.
+5. Refusal tests.
+
+Server acceptance and tests: knights-watch, in the same build as the fence. Secret, Job-only read
+and SAR rows: kingsguard. red-keep reviews the build; sauron applies.
 
 ## Costs accepted
 A fenced slot cannot record nonces, counters, refusals or tamper entries. Its requests fail at
