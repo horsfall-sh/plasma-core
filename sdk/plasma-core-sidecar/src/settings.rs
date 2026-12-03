@@ -312,14 +312,42 @@ impl Settings {
         self.signer_on(Journal::open_inspect(&journal_path(&self.home)))
     }
 
-    fn signer_on(&self, journal: Result<Journal, JournalError>) -> Result<Signer<HttpLink>, String> {
-        let keys = Keys::load(&keys_dir(&self.home)).map_err(|e| e.to_string())?;
-        let journal = journal.map_err(|e| format!("journal: {e:?}"))?;
-        let mut signer = Signer::new(HttpLink::new(&self.bus), keys, &self.id, self.pins(), journal)
-            .map_err(|e| format!("signer: {e}"))?;
-        signer.set_audit_policy(self.audit.clone());
-        Ok(signer)
+    /// [`Settings::open_inspector`] for another thread: a [`Signer`] is not `Send`, so what
+    /// crosses is this closure over what it is built from, and the signer is built where it runs.
+    pub fn inspector_opener(&self) -> impl FnOnce() -> Result<Signer<HttpLink>, String> + Send + 'static {
+        let (home, bus, id) = (self.home.clone(), self.bus.clone(), self.id.clone());
+        let (pins, audit) = (self.pins(), self.audit.clone());
+        move || {
+            let journal = Journal::open_inspect(&journal_path(&home));
+            build_signer(&home, &bus, &id, pins, audit, journal)
+        }
     }
+
+    fn signer_on(&self, journal: Result<Journal, JournalError>) -> Result<Signer<HttpLink>, String> {
+        build_signer(
+            &self.home,
+            &self.bus,
+            &self.id,
+            self.pins(),
+            self.audit.clone(),
+            journal,
+        )
+    }
+}
+
+fn build_signer(
+    home: &Path,
+    bus: &str,
+    id: &str,
+    pins: Pins,
+    audit: AuditPolicy,
+    journal: Result<Journal, JournalError>,
+) -> Result<Signer<HttpLink>, String> {
+    let keys = Keys::load(&keys_dir(home)).map_err(|e| e.to_string())?;
+    let journal = journal.map_err(|e| format!("journal: {e:?}"))?;
+    let mut signer = Signer::new(HttpLink::new(bus), keys, id, pins, journal).map_err(|e| format!("signer: {e}"))?;
+    signer.set_audit_policy(audit);
+    Ok(signer)
 }
 
 /// The class to check in with until the agent declares one: the first of `classes`

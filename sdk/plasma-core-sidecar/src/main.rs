@@ -378,7 +378,7 @@ const MAX_CONNS: usize = 16;
 /// has to drop [`Step7`] before [`step8`]. A `whoami` past its cap is left running: it holds
 /// only a read-only journal and its own bus connection, and the rollback's exec ends it.
 fn whoami_stage(p: &Step7) -> Result<Vec<Staged>, String> {
-    let mut probe = p.set.open_inspector()?;
+    let open_probe = p.set.inspector_opener();
     let mut service = ReadOnly::new(p.set.open_inspector()?);
     let (done, signal) = UnixStream::pair().map_err(|e| format!("socketpair: {e}"))?;
     let (answer_tx, answer_rx) = mpsc::channel();
@@ -386,7 +386,8 @@ fn whoami_stage(p: &Step7) -> Result<Vec<Staged>, String> {
     std::thread::spawn(move || {
         plasma_core_sidecar::fault::pause("whoami-delay");
         let r = plasma_core_sidecar::fault::fail("fail-whoami")
-            .and_then(|()| probe.preflight_whoami().map_err(|e| format!("{e:?}")));
+            .and_then(|()| open_probe())
+            .and_then(|mut probe| probe.preflight_whoami().map_err(|e| format!("{e:?}")));
         let _ = answer_tx.send(r);
     });
     std::thread::spawn(move || {

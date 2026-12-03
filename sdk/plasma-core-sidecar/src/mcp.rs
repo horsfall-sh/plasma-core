@@ -50,23 +50,19 @@ pub struct Service<L: BusLink> {
     pub signer: Signer<L>,
 }
 
+/// The `initialize` answer. It reads no state, so the read-only stage (a139 step 7) gives it too.
+pub(crate) fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {"tools": {"listChanged": false}},
+        "serverInfo": {"name": "plasma-core-sidecar", "version": env!("CARGO_PKG_VERSION")},
+        "instructions": INSTRUCTIONS,
+    })
+}
+
 impl<L: BusLink> Service<L> {
     pub fn new(signer: Signer<L>) -> Service<L> {
         Service { signer }
-    }
-
-    fn initialize(&self, params: &Value) -> Value {
-        let client = params
-            .get("clientInfo")
-            .and_then(|c| c.get("name"))
-            .and_then(Value::as_str);
-        let _ = client; // not trusted for anything; logged by the caller if it wants it
-        json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {"tools": {"listChanged": false}},
-            "serverInfo": {"name": "plasma-core-sidecar", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": INSTRUCTIONS,
-        })
     }
 
     /// One maintenance pass, on the signer thread (D29, D31).
@@ -142,7 +138,7 @@ impl<L: BusLink> Service<L> {
 impl<L: BusLink> Dispatch for Service<L> {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
         match method {
-            "initialize" => Ok(self.initialize(&params)),
+            "initialize" => Ok(initialize_result()),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools::list()})),
             "tools/call" => self.tools_call(&params, false),
