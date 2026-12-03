@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,8 +33,10 @@ type Driver struct {
 	// old slot again once it has been deleted.
 	TargetFile, RestoreFile string
 	Exec                    func(ctx context.Context, name string, args ...string) Read
-	Sleep                   func(time.Duration)
-	Now                     func() time.Time
+	// Get is a plain HTTP GET of a bus, from where this tool runs.
+	Get   func(ctx context.Context, url string) Read
+	Sleep func(time.Duration)
+	Now   func() time.Time
 	// Quiesce holds the live slot. A nil Quiesce stops
 	// the swap: the single-writer rule (A-139 S5) is not optional.
 	Quiesce func(ctx context.Context, slot string) (Hold, error)
@@ -81,10 +85,11 @@ func (d *Driver) LiveSlot(ctx context.Context) (string, error) {
 	return slot, nil
 }
 
-func (d *Driver) info(ctx context.Context, resource string) (BackendInfo, error) {
+// info reads /v1/info straight from the bus, so the NetworkPolicies must let
+// this tool's pod reach the slots on the bus port.
+func (d *Driver) info(ctx context.Context, resource, host string) (BackendInfo, error) {
 	var in BackendInfo
-	rd := d.Exec(ctx, "kubectl", "get", "--request-timeout=10s", "--raw",
-		fmt.Sprintf("/api/v1/namespaces/%s/%s:%d/proxy/v1/info", d.Run.Namespace, resource, d.Run.Port))
+	rd := d.Get(ctx, "http://"+net.JoinHostPort(host, strconv.Itoa(d.Run.Port))+"/v1/info")
 	if rd.Err != nil {
 		return in, fmt.Errorf("UNREADABLE info of %s: %w", resource, rd.Err)
 	}
@@ -95,6 +100,11 @@ func (d *Driver) info(ctx context.Context, resource string) (BackendInfo, error)
 		return in, fmt.Errorf("UNREADABLE info of %s: a key is missing", resource)
 	}
 	return in, nil
+}
+
+// ServiceInfo reads whatever the stable Service routes to.
+func (d *Driver) ServiceInfo(ctx context.Context) (BackendInfo, error) {
+	return d.info(ctx, "services/"+d.Run.Service, d.Run.Service+"."+d.Run.Namespace+".svc")
 }
 
 // PodInfo reads a slot through its one pod, never through the Service (S2).
@@ -108,7 +118,16 @@ func (d *Driver) PodInfo(ctx context.Context, slot string) (BackendInfo, error) 
 	if len(pods) != 1 {
 		return BackendInfo{}, fmt.Errorf("slot %s has %d pods, want 1", slot, len(pods))
 	}
-	return d.info(ctx, "pods/"+strings.TrimPrefix(pods[0], "pod/"))
+	rd = d.kubectl(ctx, "get", pods[0], "-o", "jsonpath={.status.podIP}")
+	ip := strings.TrimSpace(rd.Out)
+	if rd.Err != nil {
+		return BackendInfo{}, fmt.Errorf("UNREADABLE address of %s: %w", pods[0], rd.Err)
+	}
+	// An empty host would dial this pod itself.
+	if net.ParseIP(ip) == nil {
+		return BackendInfo{}, fmt.Errorf("%s has no pod IP", pods[0])
+	}
+	return d.info(ctx, "pods/"+strings.TrimPrefix(pods[0], "pod/"), ip)
 }
 
 // Compatible applies S2 and S3: a different wire_major or bus_id is a bus move,
@@ -167,7 +186,7 @@ func (d *Driver) flip(ctx context.Context, slot string) error {
 }
 
 func (d *Driver) servedBy(ctx context.Context, slot string) error {
-	in, err := d.info(ctx, "services/"+d.Run.Service)
+	in, err := d.ServiceInfo(ctx)
 	if err != nil {
 		return err
 	}

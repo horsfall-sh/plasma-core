@@ -51,18 +51,9 @@ func (f *fake) exec(_ context.Context, _ string, args ...string) Read {
 		}
 		return "blue"
 	}
-	info := func(s string) Read {
-		return Read{Out: fmt.Sprintf(`{"crate_version":%q,"wire_major":1,"bus_id":"id","slot":%q,"store_schema":3,"build":"b%s"}`,
-			f.version[s], s, f.version[s])}
-	}
 	switch {
-	case strings.Contains(line, "/services/"):
-		if f.serviceBroke && f.selector == "green" {
-			return Read{Err: errors.New("503")}
-		}
-		return info(f.selector)
-	case strings.Contains(line, "/pods/"):
-		return info(slotOf())
+	case strings.Contains(line, "podIP"):
+		return Read{Out: map[string]string{"blue": "192.0.2.1", "green": "192.0.2.2"}[slotOf()]}
 	case strings.Contains(line, "get pods"):
 		if f.up[slotOf()] {
 			return Read{Out: "pod/p-" + slotOf() + "\n"}
@@ -92,13 +83,34 @@ func (f *fake) exec(_ context.Context, _ string, args ...string) Read {
 	return Read{Err: errors.New("unexpected: " + line)}
 }
 
+// get answers /v1/info at the two pod IPs and at the Service name.
+func (f *fake) get(_ context.Context, url string) Read {
+	f.calls = append(f.calls, url)
+	var s string
+	switch url {
+	case "http://192.0.2.1:80/v1/info":
+		s = "blue"
+	case "http://192.0.2.2:80/v1/info":
+		s = "green"
+	case "http://bus.shadow.svc:80/v1/info":
+		if f.serviceBroke && f.selector == "green" {
+			return Read{Err: errors.New("503")}
+		}
+		s = f.selector
+	default:
+		return Read{Err: errors.New("unexpected: " + url)}
+	}
+	return Read{Out: fmt.Sprintf(`{"crate_version":%q,"wire_major":1,"bus_id":"id","slot":%q,"store_schema":3,"build":"b%s"}`,
+		f.version[s], s, f.version[s])}
+}
+
 func driver(t *testing.T, f *fake) (*Driver, *int) {
 	rf, _, err := ParseRunFile([]byte(goodRun))
 	if err != nil {
 		t.Fatal(err)
 	}
 	now, released := time.Unix(0, 0), 0
-	return &Driver{Run: rf, Exec: f.exec, TargetFile: "target-green", RestoreFile: "restore-blue",
+	return &Driver{Run: rf, Exec: f.exec, Get: f.get, TargetFile: "target-green", RestoreFile: "restore-blue",
 		Now:   func() time.Time { return now },
 		Sleep: func(d time.Duration) { now = now.Add(d) },
 		Quiesce: func(context.Context, string) (Hold, error) {

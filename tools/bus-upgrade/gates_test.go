@@ -9,8 +9,8 @@ import (
 
 const trusted = `"ledger_key_fp":"l","checkpoint_key_fp":"c","witness_key_fps":["w"],"admin_fps":["a","b"],"admin_threshold":2,"admins_seq":3,"admins_head":"h"`
 
-// gateExec answers the pod read of gate 4 and the info read of gate 6.
-func gateExec(pod string, podErr error, trust string) func(context.Context, string, ...string) Read {
+// gateExec answers the pod read of gate 4 and the pod lookup of gate 6.
+func gateExec(pod string, podErr error) func(context.Context, string, ...string) Read {
 	return func(_ context.Context, _ string, args ...string) Read {
 		line := strings.Join(args, " ")
 		switch {
@@ -20,8 +20,8 @@ func gateExec(pod string, podErr error, trust string) func(context.Context, stri
 			return Read{Out: "pod/p\n"}
 		case strings.Contains(line, "get pods"):
 			return Read{Out: "pod/p-blue\n"}
-		case strings.Contains(line, "/pods/"):
-			return Read{Out: `{"wire_major":1,"bus_id":"id","slot":"blue","store_schema":3,` + trust + `}`}
+		case strings.Contains(line, "podIP"):
+			return Read{Out: "192.0.2.1"}
 		}
 		return Read{Out: pod, Err: podErr}
 	}
@@ -67,7 +67,9 @@ func TestPreFlip(t *testing.T) {
 			Prediction: Prediction{Text: "swap under 5 s", Msg: "p1"},
 			Agents: []Agent{{Name: "a", Namespace: "n", Pod: "p", JournalPath: "/home/user/j/log",
 				AtRisk: &zero, ReportMsg: "r1"}},
-		}, Exec: gateExec(c.pod, c.err, c.trust)}
+		}, Exec: gateExec(c.pod, c.err), Get: func(context.Context, string) Read {
+			return Read{Out: `{"wire_major":1,"bus_id":"id","slot":"blue","store_schema":3,` + c.trust + `}`}
+		}}
 		if c.edit != nil {
 			c.edit(d)
 		}

@@ -79,7 +79,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	d := &Driver{Run: rf, Exec: Run, Sleep: time.Sleep, Now: time.Now,
+	d := &Driver{Run: rf, Exec: Run, Get: HTTPGet, Sleep: time.Sleep, Now: time.Now,
 		Log: func(r Result) { fmt.Println(r) }}
 	if *helper != "" {
 		tick := time.NewTicker(reassertEach)
