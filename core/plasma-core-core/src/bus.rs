@@ -4089,8 +4089,8 @@ mod tests {
                 session: [1; 16],
             };
             let u = request(&s, release, 2, T0);
-            bus.blobs.put_fails.insert(plasma_core_crypto::sha256(&q));
-            bus.blobs.put_fails.insert(plasma_core_crypto::sha256(&u));
+            bus.blobs.put_fails.push(plasma_core_crypto::sha256(&q));
+            bus.blobs.put_fails.push(plasma_core_crypto::sha256(&u));
             let r = bus.handle("quiesce", &q, T0, "t").await;
             assert_eq!(r.code().as_deref(), Some("store_unavailable"), "{r:?}");
             // the row changed all the same, so this one takes the held path
