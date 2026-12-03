@@ -37,6 +37,9 @@ type Driver struct {
 	// the swap: the single-writer rule (A-139 S5) is not optional.
 	Quiesce func(ctx context.Context, slot string) (Hold, error)
 	Log     func(Result)
+	// FailAfterOldGone makes Swap fail once the old slot is deleted, so that a
+	// rehearsal can time the flip back. main sets it for a shadow apply only.
+	FailAfterOldGone bool
 	// Say shows the operator something while the tool is still running. Nil: stderr.
 	Say func(string)
 }
@@ -244,6 +247,9 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	}
 	if err := d.waitWhile(from+" gone", hold.Check, func() error { return d.stopped(ctx, from) }); err != nil {
 		return flipBack(err)
+	}
+	if d.FailAfterOldGone {
+		return flipBack(errors.New("injected failure after the old slot was gone (--fail-after-old-gone)"))
 	}
 	if err := hold.Check(); err != nil {
 		return flipBack(err)

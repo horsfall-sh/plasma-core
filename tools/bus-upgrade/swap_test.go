@@ -147,6 +147,30 @@ func TestSwapFlipsBackWhenServiceDoesNotAnswer(t *testing.T) {
 	}
 }
 
+func TestSwapInjectedFailureAfterOldGoneFlipsBack(t *testing.T) {
+	f := newFake("2")
+	d, released := driver(t, f)
+	d.FailAfterOldGone = true
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || !strings.Contains(err.Error(), "FLIPPED BACK") || !strings.Contains(err.Error(), "injected") {
+		t.Fatalf("want an injected flip back, got %v", err)
+	}
+	if f.selector != "blue" || !f.up["blue"] || f.up["green"] || *released != 1 {
+		t.Fatalf("after injected failure: %+v released=%d", f, *released)
+	}
+}
+
+func TestInjectRefusedOutsideShadowApply(t *testing.T) {
+	for _, args := range [][]string{
+		{"apply", "run.json", "records", "--fail-after-old-gone"},
+		{"rollback", "run.json", "records", "--shadow", "--fail-after-old-gone"},
+	} {
+		if err := run(context.Background(), args); err == nil || !strings.Contains(err.Error(), "only for apply --shadow") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}
+
 func TestSwapNeedsQuiesce(t *testing.T) {
 	f := newFake("2")
 	d, _ := driver(t, f)

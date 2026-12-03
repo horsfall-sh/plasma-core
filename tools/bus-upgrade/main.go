@@ -4,6 +4,7 @@
 //	bus-upgrade apply    <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	                                            --shadow-record=<state.json> | --shadow
 //	                                            --quiesce-helper=<program> (also rollback)
+//	                                            [--fail-after-old-gone] (with --shadow only)
 //	bus-upgrade rollback <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade teardown <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade status   <run file> <records>   read only
@@ -49,6 +50,7 @@ func run(ctx context.Context, args []string) error {
 	shadow := flags.String("shadow-record", "", "state.json of the shadow rollback of this image and tool")
 	helper := flags.String("quiesce-helper", "", "program that makes the signed quiesce calls")
 	rehearsal := flags.Bool("shadow", false, "this apply is the shadow rehearsal; the namespace name must contain shadow")
+	inject := flags.Bool("fail-after-old-gone", false, "with apply --shadow only: fail once the old slot is deleted, to rehearse the flip back")
 	positional := []string{}
 	rest := args[1:]
 	for len(rest) > 0 {
@@ -58,6 +60,9 @@ func run(ctx context.Context, args []string) error {
 		if rest = flags.Args(); len(rest) > 0 {
 			positional, rest = append(positional, rest[0]), rest[1:]
 		}
+	}
+	if *inject && (phase != "apply" || !*rehearsal) {
+		return fmt.Errorf("--fail-after-old-gone is only for apply --shadow")
 	}
 	want := 2
 	if phase == "plan" {
@@ -173,6 +178,7 @@ func run(ctx context.Context, args []string) error {
 			if !strings.Contains(rf.Namespace, "shadow") {
 				return fmt.Errorf("--shadow needs a shadow namespace, not %q", rf.Namespace)
 			}
+			d.FailAfterOldGone = *inject
 		} else if err := ShadowRolledBack(*shadow, rf.Namespace, st.Image, st.Tool); err != nil {
 			return err
 		}
