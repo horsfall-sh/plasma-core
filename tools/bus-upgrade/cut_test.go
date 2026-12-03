@@ -83,7 +83,8 @@ func TestNoTrafficChangeBeforeQuiesce(t *testing.T) {
 	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
 		t.Fatal("swapped without a quiesce")
 	}
-	if len(mutations) != 1 {
+	// The only later change stops the idle slot again.
+	if len(mutations) != 2 || !strings.Contains(mutations[1], `"replicas":0`) {
 		t.Fatalf("after a failed quiesce: %q", mutations)
 	}
 }

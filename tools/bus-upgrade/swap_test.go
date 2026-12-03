@@ -87,6 +87,7 @@ func driver(t *testing.T, f *fake) (*Driver, *int) {
 		Sleep: func(d time.Duration) { now = now.Add(d) },
 		Quiesce: func(context.Context, string) (Hold, error) {
 			return Hold{Check: func() error { return nil },
+				Held:    func() error { return nil },
 				Release: func() error { released++; return nil }}, nil
 		}}, &released
 }
@@ -163,13 +164,31 @@ func TestSwapOldSlotNotStoppedFlipsBack(t *testing.T) {
 	}
 }
 
+// The grant is lost while the new slot will not stop: the tool says so and exits.
 func TestSwapNewSlotNotStoppedStaysQuiesced(t *testing.T) {
 	f := newFake("2")
 	f.serviceBroke = true
 	d, released := driver(t, f)
 	failPatch(d, "patch spinapp "+d.Run.App("green")+` --type=merge -p {"spec":{"replicas":0}}`)
+	said := ""
+	d.Say = func(s string) { said += s }
+	quiesce := d.Quiesce
+	d.Quiesce = func(ctx context.Context, slot string) (Hold, error) {
+		h, err := quiesce(ctx, slot)
+		polls := 0
+		h.Held = func() error {
+			if polls++; polls > 3 {
+				return errors.New("refused")
+			}
+			return nil
+		}
+		return h, err
+	}
 	_, err := d.Swap(context.Background(), "blue", d.Compatible)
-	if err == nil || !strings.Contains(err.Error(), "FLIP BACK FAILED") || *released != 0 {
+	if err == nil || !strings.Contains(err.Error(), "QUIESCE LOST") || *released != 0 {
 		t.Fatalf("released=%d err=%v", *released, err)
+	}
+	if !strings.Contains(said, "STILL RUNNING") {
+		t.Fatalf("said %q", said)
 	}
 }

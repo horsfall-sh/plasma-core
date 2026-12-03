@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -33,6 +34,16 @@ type Driver struct {
 	// the swap: the single-writer rule (A-139 S5) is not optional.
 	Quiesce func(ctx context.Context, slot string) (Hold, error)
 	Log     func(Result)
+	// Say shows the operator something while the tool is still running. Nil: stderr.
+	Say func(string)
+}
+
+func (d *Driver) say(s string) {
+	if d.Say != nil {
+		d.Say(s)
+		return
+	}
+	fmt.Fprintln(os.Stderr, s)
 }
 
 func (d *Driver) kubectl(ctx context.Context, args ...string) Read {
@@ -172,23 +183,27 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	if err != nil {
 		return 0, err
 	}
+	// Until the quiesce holds, a failure stops the idle slot again.
+	stopIdle := func(cause error) (time.Duration, error) {
+		return 0, errors.Join(cause, d.scale(context.WithoutCancel(ctx), to, 0))
+	}
 	if err := d.scale(ctx, to, d.Run.Replicas); err != nil {
-		return 0, err
+		return stopIdle(err)
 	}
 	if err := d.wait(to+" ready", func() error { _, err := d.PodInfo(ctx, to); return err }); err != nil {
-		return 0, err
+		return stopIdle(err)
 	}
 	idle, err := d.PodInfo(ctx, to)
 	if err != nil {
-		return 0, err
+		return stopIdle(err)
 	}
 	if err := check(live, idle, to); err != nil {
-		return 0, err
+		return stopIdle(err)
 	}
 	start := d.Now()
 	hold, err := d.Quiesce(ctx, from)
 	if err != nil {
-		return 0, fmt.Errorf("quiesce %s: %w", from, err)
+		return stopIdle(fmt.Errorf("quiesce %s: %w", from, err))
 	}
 	flipBack := func(cause error) (time.Duration, error) {
 		// A cancelled run must still be able to put things back.
@@ -220,35 +235,60 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 
 // flipBack routes to the old slot, stops the new one, then starts and unquiesces
 // the old one. The old slot is started or released only once the new one is
-// gone, so the two are never both left able to write by this path. The result is
-// never nil.
+// gone. While both still have pods it does not return: it keeps the quiesce
+// renewed and waits, until the grant can no longer be kept. The result is never
+// nil.
 func (d *Driver) flipBack(ctx context.Context, from string, hold Hold, cause error) error {
 	to := other(from)
 	// The patch may report an error and still take effect, so go on and verify.
 	flipErr := d.flip(ctx, from)
 	stopErr := d.scale(ctx, to, 0)
 	// A failed patch can still have landed: the pod list decides.
-	if err := d.wait(to+" gone", func() error { return d.noPods(ctx, to) }); err != nil {
-		return errors.Join(cause, flipErr, stopErr, err, d.manual(from))
+	gone := func() error {
+		// A failed patch with no pods listed proves nothing by itself.
+		if stopErr != nil {
+			rd := d.kubectl(ctx, "get", "spinapp", d.Run.App(to), "-o", "jsonpath={.spec.replicas}")
+			if rd.Err != nil || strings.TrimSpace(rd.Out) != "0" {
+				return fmt.Errorf("%s replicas not read as 0: %q %v", to, rd.Out, rd.Err)
+			}
+		}
+		return d.noPods(ctx, to)
+	}
+	if err := d.wait(to+" gone", gone); err != nil {
+		stuck := errors.Join(cause, flipErr, stopErr, err)
+		// With no old pods there is nothing a lapsed quiesce could let write.
+		if d.noPods(ctx, from) == nil {
+			return errors.Join(stuck, d.manual(from, "The old slot has no pods."))
+		}
+		d.say(errors.Join(stuck, d.manual(from, "This tool is STILL RUNNING and renewing the quiesce: do not stop it. It finishes by itself once step 2 shows none.")).Error())
+		for gone() != nil {
+			if err := hold.Held(); err != nil {
+				return errors.Join(stuck, d.manual(from, fmt.Sprintf("QUIESCE LOST, %s CAN WRITE AGAIN: %v.", from, err)))
+			}
+			// An operator or a later patch may be what stops it.
+			stopErr = d.scale(ctx, to, 0)
+			d.Sleep(time.Second)
+		}
 	}
 	startErr := d.scale(ctx, from, d.Run.Replicas)
 	if err := d.wait("service back on "+from, func() error { return d.servedBy(ctx, from) }); err != nil {
 		// The new slot is gone, so releasing the old one is safe.
-		return errors.Join(cause, flipErr, startErr, err, hold.Release(), d.manual(from))
+		return errors.Join(cause, flipErr, startErr, err, hold.Release(), d.manual(from, "The new slot is gone and the quiesce was released."))
 	}
 	return errors.Join(fmt.Errorf("FLIPPED BACK to %s: %w", from, cause), hold.Release())
 }
 
 // manual is the way back when flipBack could not finish. The order matters.
-func (d *Driver) manual(from string) error {
+func (d *Driver) manual(from, state string) error {
 	to, n := other(from), d.Run.Namespace
 	return fmt.Errorf(`FLIP BACK FAILED. RING orchestrator URGENT NOW (this tool does not send it).
-The quiesce of %[1]s expires within %[3]s of this exit. Run in this order:
+%[3]s
+Run in this order:
   1. kubectl -n %[4]s patch spinapp %[5]s --type=merge -p '{"spec":{"replicas":0}}'
   2. kubectl -n %[4]s get pods -l app.kubernetes.io/name=%[6]s,%[7]s=%[2]s   (wait until none)
   3. kubectl -n %[4]s patch service %[8]s --type=merge -p '{"spec":{"selector":{"%[7]s":"%[1]s"}}}'
   4. kubectl -n %[4]s patch spinapp %[9]s --type=merge -p '{"spec":{"replicas":%[10]d}}'`,
-		from, to, quiesceFor, n, d.Run.App(to), d.Run.AppLabel, slotLabel, d.Run.Service, d.Run.App(from), d.Run.Replicas)
+		from, to, state, n, d.Run.App(to), d.Run.AppLabel, slotLabel, d.Run.Service, d.Run.App(from), d.Run.Replicas)
 }
 
 func (d *Driver) noPods(ctx context.Context, slot string) error {

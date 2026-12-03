@@ -25,6 +25,7 @@ const (
 // Hold is a quiesce in force.
 type Hold struct {
 	Check   func() error // nil only while the last assert is ok and unexpired
+	Held    func() error // nil while a grant is unexpired, even after a gap
 	Release func() error
 }
 
@@ -44,7 +45,9 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			return Hold{}, err
 		}
 		session := hex.EncodeToString(id)
-		assert := func() (quiesceReply, error) {
+		// A cancelled run must still be able to renew and release.
+		kept := context.WithoutCancel(ctx)
+		assert := func(ctx context.Context) (quiesceReply, error) {
 			var r quiesceReply
 			rd := d.Exec(ctx, helper, "quiesce", "--slot", slot, "--session", session,
 				"--until", strconv.FormatInt(d.Now().Add(quiesceFor).Unix(), 10))
@@ -60,14 +63,14 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			return r, nil
 		}
 		unquiesce := func() error {
-			rd := d.Exec(ctx, helper, "unquiesce", "--slot", slot, "--session", session)
+			rd := d.Exec(kept, helper, "unquiesce", "--slot", slot, "--session", session)
 			var r quiesceReply
 			if rd.Err != nil || json.Unmarshal([]byte(rd.Out), &r) != nil || !r.OK {
 				return fmt.Errorf("unquiesce not confirmed (it expires by itself): %v %q", rd.Err, r.Error)
 			}
 			return nil
 		}
-		first, err := assert()
+		first, err := assert(ctx)
 		if err != nil {
 			// The call may have taken effect even when its answer was lost.
 			return Hold{}, errors.Join(err, unquiesce())
@@ -88,7 +91,7 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 					return
 				case <-tick:
 				}
-				r, err := assert()
+				r, err := assert(kept)
 				mu.Lock()
 				if err != nil {
 					lost = err // sticky: a gap means the old slot may have written
@@ -109,6 +112,14 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			}
 			return nil
 		}
+		held := func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if d.Now().Unix() >= until {
+				return fmt.Errorf("grant expired: %v", lost)
+			}
+			return nil
+		}
 		var once sync.Once
 		var released error
 		release := func() error {
@@ -119,6 +130,6 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			})
 			return released
 		}
-		return Hold{Check: check, Release: release}, nil
+		return Hold{Check: check, Held: held, Release: release}, nil
 	}
 }
