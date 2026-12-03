@@ -336,7 +336,10 @@ fn only_commit_follows_an_advance_in_a_transaction() {
 #[test]
 fn a_commented_begin_from_a_fenced_slot_holds_no_write_lock() {
     let (w, blue, green) = armed("fence_lock_comment");
-    for (n, sql) in ["/*x*/ BEGIN IMMEDIATE", "-- x\nBEGIN IMMEDIATE"].into_iter().enumerate() {
+    for (n, sql) in ["/*x*/ BEGIN IMMEDIATE", "-- x\nBEGIN IMMEDIATE"]
+        .into_iter()
+        .enumerate()
+    {
         let begun = run(&w, &green, None, sql, &[]);
         assert_eq!(begun.error(), None, "{sql:?}");
         let held = run(&w, &green, begun.baton.as_deref(), READ, &[]);
