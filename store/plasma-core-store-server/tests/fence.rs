@@ -331,4 +331,3 @@ fn only_commit_follows_an_advance_in_a_transaction() {
     assert_eq!(write(&w, &green, 3).code(), Some("fenced"));
     assert_eq!(write(&w, &blue, 4).error(), None);
 }
-
