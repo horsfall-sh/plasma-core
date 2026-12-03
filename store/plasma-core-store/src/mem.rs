@@ -29,6 +29,8 @@ struct Entry {
 
 #[derive(Default)]
 pub struct MemQueue {
+    /// A-167: the `meta` rows of quiesce (`row_<slot>`, `journal_<key>`).
+    quiesce: HashMap<String, Vec<u8>>,
     channels: HashMap<String, Vec<Entry>>,
     dead: HashMap<String, Vec<MsgId>>,
     /// Q3-23: the ids acked on each channel. With `dead` it is the channel's tombstone set: an
@@ -150,6 +152,31 @@ impl MemQueue {
 }
 
 impl QueueStore for MemQueue {
+    async fn quiesce_row(&self, slot: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.quiesce.get(&format!("row_{slot}")).cloned())
+    }
+
+    async fn quiesce_apply(&mut self, slot: &str, key: &str, decide: &mut QuiesceDecide<'_>) -> Result<(), StoreError> {
+        let (row, journal) = (format!("row_{slot}"), format!("journal_{key}"));
+        let w = decide(
+            self.quiesce.get(&row).map(Vec::as_slice),
+            self.quiesce.get(&journal).map(Vec::as_slice),
+        );
+        match w.row {
+            RowWrite::Keep => {}
+            RowWrite::Put(b) => {
+                self.quiesce.insert(row, b);
+            }
+            RowWrite::Delete => {
+                self.quiesce.remove(&row);
+            }
+        }
+        if let Some(b) = w.journal {
+            self.quiesce.insert(journal, b);
+        }
+        Ok(())
+    }
+
     async fn enqueue(&mut self, channel: &str, msg_id: MsgId, now: i64) -> Result<(), StoreError> {
         self.push(channel, msg_id, now, None);
         Ok(())
