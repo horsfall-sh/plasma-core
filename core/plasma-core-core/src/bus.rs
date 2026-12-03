@@ -31,8 +31,8 @@ use plasma_core_proto::validate::{self, Authenticated, IdentityStatus, RegistryV
 use plasma_core_proto::{Message, Rcp};
 use plasma_core_store::SpaceStore;
 use plasma_core_store::{
-    BlobStore, ChannelStats, ClosedCounter, CounterStore, LedgerStore, PayloadStore, QueueStore, RegistryStore,
-    QuiesceWrite, RowWrite, StepRecord, StoreError,
+    BlobStore, ChannelStats, ClosedCounter, CounterStore, LedgerStore, PayloadStore, QueueStore, QuiesceWrite,
+    RegistryStore, RowWrite, StepRecord, StoreError,
 };
 
 /// Deployment settings with the protocol defaults (§8.5, §7.2).
@@ -722,7 +722,10 @@ fn quiesce_step(
                     row: if r.delete_row { RowWrite::Delete } else { RowWrite::Keep },
                     journal: Some(r.journal.encode()),
                 };
-                (write, Response::result(Value::Map(vec![(int(1), Value::Bool(r.delete_row))])))
+                (
+                    write,
+                    Response::result(Value::Map(vec![(int(1), Value::Bool(r.delete_row))])),
+                )
             }
             Err(r) => refused(r),
         },
@@ -1002,9 +1005,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::Quiesce { slot, session, until } => {
                 self.quiesce(&auth, request, slot, *session, Some(*until), now).await
             }
-            Args::Unquiesce { slot, session } => {
-                self.quiesce(&auth, request, slot, *session, None, now).await
-            }
+            Args::Unquiesce { slot, session } => self.quiesce(&auth, request, slot, *session, None, now).await,
             _ => {
                 self.deny(&auth, "not_implemented", "subscriptions and check-ins land in M5", now)
                     .await
@@ -1236,7 +1237,11 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         };
         match Row::decode(&bytes) {
             Some(row) => Ok(quiesce::gated(Some(&row), now)),
-            None => Err(Response::error("store_unavailable", "quiesce: row does not decode", Some(1))),
+            None => Err(Response::error(
+                "store_unavailable",
+                "quiesce: row does not decode",
+                Some(1),
+            )),
         }
     }
 
@@ -1264,7 +1269,11 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             return Response::error("bad_header", "op in path differs from the signed op", None);
         }
         if auth.request.att.is_some() {
-            return Response::error("att_invalid", "per-request attestation is not verified by this bus", None);
+            return Response::error(
+                "att_invalid",
+                "per-request attestation is not verified by this bus",
+                None,
+            );
         }
         let epoch = match self.queue.nonce_epoch().await {
             Ok(e) => e,
@@ -1285,9 +1294,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::Quiesce { slot, session, until } => {
                 self.quiesce(&auth, request, slot, *session, Some(*until), now).await
             }
-            Args::Unquiesce { slot, session } => {
-                self.quiesce(&auth, request, slot, *session, None, now).await
-            }
+            Args::Unquiesce { slot, session } => self.quiesce(&auth, request, slot, *session, None, now).await,
             _ => Response::error("bad_header", "op in path differs from the signed op", None),
         }
     }
@@ -4007,7 +4014,14 @@ mod tests {
             let summary = request(&a, Args::InboxSummary, 3, T0);
             let r = bus.handle("inbox_summary", &summary, T0, "t").await;
             refused_with(&r, "store_unavailable");
-            let r = bus.handle("quiesce", &request(&a, quiesce_args("blue", 2, T0 + 20), 4, T0), T0, "t").await;
+            let r = bus
+                .handle(
+                    "quiesce",
+                    &request(&a, quiesce_args("blue", 2, T0 + 20), 4, T0),
+                    T0,
+                    "t",
+                )
+                .await;
             refused_with(&r, "acl_denied");
             assert_eq!(entries(&bus).await.len(), held, "nothing written while held");
 
@@ -4015,7 +4029,9 @@ mod tests {
                 slot: "blue".into(),
                 session: [1; 16],
             };
-            let r = bus.handle("unquiesce", &request(&s, release, 5, T0 + 1), T0 + 1, "t").await;
+            let r = bus
+                .handle("unquiesce", &request(&s, release, 5, T0 + 1), T0 + 1, "t")
+                .await;
             assert!(r.ok, "{r:?}");
             let e = entries(&bus).await.pop().unwrap();
             assert_eq!((e.ev, e.labels[0].as_str()), (Ev::Failover, "unquiesce"));
@@ -4124,14 +4140,20 @@ mod tests {
             let other = quiesce_args("green", 1, T0 + 20);
             let r = bus.handle("quiesce", &request(&s, other, 1, T0), T0, "t").await;
             assert!(r.ok, "{r:?}");
-            let r = bus.handle("inbox_summary", &request(&a, Args::InboxSummary, 2, T0), T0, "t").await;
+            let r = bus
+                .handle("inbox_summary", &request(&a, Args::InboxSummary, 2, T0), T0, "t")
+                .await;
             assert!(r.ok, "{r:?}");
 
             bus.cfg.slot = Some(Slot::Green);
-            let r = bus.handle("inbox_summary", &request(&a, Args::InboxSummary, 3, T0), T0, "t").await;
+            let r = bus
+                .handle("inbox_summary", &request(&a, Args::InboxSummary, 3, T0), T0, "t")
+                .await;
             refused_with(&r, "store_unavailable");
             let late = T0 + 21;
-            let r = bus.handle("inbox_summary", &request(&a, Args::InboxSummary, 4, late), late, "t").await;
+            let r = bus
+                .handle("inbox_summary", &request(&a, Args::InboxSummary, 4, late), late, "t")
+                .await;
             assert!(r.ok, "{r:?}");
         });
     }
@@ -6010,7 +6032,19 @@ mod tests {
             };
             // the bus verifies the admins chain with the candidate: a roster on n > 0 is refused
             let r = bus
-                .handle("admin", &request(&a, Args::Admin { entry: rot(Some([7; 32])) }, 1, T0), T0, "t")
+                .handle(
+                    "admin",
+                    &request(
+                        &a,
+                        Args::Admin {
+                            entry: rot(Some([7; 32])),
+                        },
+                        1,
+                        T0,
+                    ),
+                    T0,
+                    "t",
+                )
                 .await;
             assert_eq!(r.code().as_deref(), Some("bad_header"), "{r:?}");
             // control: the same rotation without a roster is written
@@ -6050,11 +6084,20 @@ mod tests {
                     // the direct route reaches the carry gate itself; the enrol route is
                     // refused earlier, by its own is_enrol check
                     let d = r.detail();
-                    assert_eq!(d.as_deref(), Some("carry enters only through the bootstrap file"), "{r:?}");
+                    assert_eq!(
+                        d.as_deref(),
+                        Some("carry enters only through the bootstrap file"),
+                        "{r:?}"
+                    );
                 }
             }
             let r = bus
-                .handle("inbox_summary", &request(&c, Args::InboxSummary, 3, T0 + 1), T0 + 1, "t")
+                .handle(
+                    "inbox_summary",
+                    &request(&c, Args::InboxSummary, 3, T0 + 1),
+                    T0 + 1,
+                    "t",
+                )
                 .await;
             assert_eq!(r.code().as_deref(), Some("unknown_kid"), "carol was not carried in");
         })
@@ -6530,7 +6573,9 @@ mod tests {
                 slot: "blue".into(),
                 session: [1; 16],
             };
-            let r = bus.handle("unquiesce", &request(&s, release, 2, T0 + 1), T0 + 1, "t").await;
+            let r = bus
+                .handle("unquiesce", &request(&s, release, 2, T0 + 1), T0 + 1, "t")
+                .await;
             assert_eq!(r.code().as_deref(), Some("store_unavailable"), "{r:?}");
         });
     }

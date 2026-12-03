@@ -141,12 +141,18 @@ impl Info {
         let opt = |s: Option<&str>| s.map_or(Value::Null, text);
         let mut fields = vec![
             (text("crate_version"), text(env!("CARGO_PKG_VERSION"))),
-            (text("wire_major"), Value::Integer(plasma_core_crypto::PROTOCOL_VERSION.into())),
+            (
+                text("wire_major"),
+                Value::Integer(plasma_core_crypto::PROTOCOL_VERSION.into()),
+            ),
             (text("bus_id"), text(&self.bus_id)),
             (text("slot"), opt(self.slot.as_deref())),
             (text("store_schema"), Value::Integer(plasma_core_store::sql::SCHEMA_V.into())),
             (text("quiesced"), Value::Bool(self.quiesce_until.is_some())),
-            (text("quiesce_until"), self.quiesce_until.map_or(Value::Null, |u| Value::Integer(u.into()))),
+            (
+                text("quiesce_until"),
+                self.quiesce_until.map_or(Value::Null, |u| Value::Integer(u.into())),
+            ),
             (text("build"), opt(BUILD)),
         ];
         fields.extend(self.trust_fields().into_iter().map(|(k, v)| (text(k), v)));
@@ -225,11 +231,17 @@ mod tests {
         let r = answer("bus-1", Some("green"), None, 100);
         assert!(r.ok);
         assert_eq!(status_for(&r), 200);
-        assert_eq!(field(&r, "crate_version"), &Value::Text(env!("CARGO_PKG_VERSION").into()));
+        assert_eq!(
+            field(&r, "crate_version"),
+            &Value::Text(env!("CARGO_PKG_VERSION").into())
+        );
         assert_eq!(field(&r, "wire_major"), &Value::Integer(1.into()));
         assert_eq!(field(&r, "bus_id"), &Value::Text("bus-1".into()));
         assert_eq!(field(&r, "slot"), &Value::Text("green".into()));
-        assert_eq!(field(&r, "store_schema"), &Value::Integer(plasma_core_store::sql::SCHEMA_V.into()));
+        assert_eq!(
+            field(&r, "store_schema"),
+            &Value::Integer(plasma_core_store::sql::SCHEMA_V.into())
+        );
         assert_eq!(field(&r, "quiesced"), &Value::Bool(false));
         assert_eq!(field(&r, "quiesce_until"), &Value::Null);
         let Value::Map(m) = &r.body else { unreachable!() };
@@ -274,7 +286,10 @@ mod tests {
     /// GET's JSON carries the same eight keys and values as POST's CBOR, nothing more.
     #[test]
     fn json_matches_cbor_key_for_key() {
-        for info in [Info::new("bus-1", Some("blue"), Some(9), 1), Info::new("b", None, None, 1)] {
+        for info in [
+            Info::new("bus-1", Some("blue"), Some(9), 1),
+            Info::new("b", None, None, 1),
+        ] {
             let j: serde_json::Value = serde_json::from_slice(&info.json()).unwrap();
             let obj = j.as_object().unwrap();
             let r = info.response();
