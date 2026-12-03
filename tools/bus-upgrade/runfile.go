@@ -26,6 +26,16 @@ type RunFile struct {
 	Replicas  int      `json:"replicas"`  // replicas of the serving slot
 	WaitS     int      `json:"wait_s"`    // deadline of every wait
 	Reviewers []string `json:"reviewers"`
+	// The gate inputs. apply refuses when they are missing (gates.go).
+	Declares   *Declares  `json:"declares"`
+	Prediction Prediction `json:"prediction"`
+	Agents     []Agent    `json:"agents"`
+}
+
+// Prediction is gate 2: what goldcloaks wrote before the run, and in which message.
+type Prediction struct {
+	Text string `json:"text"`
+	Msg  string `json:"msg"`
 }
 
 var (

@@ -125,6 +125,15 @@ func run(ctx context.Context, args []string) error {
 	if d.Quiesce == nil {
 		return fmt.Errorf("no quiesce client yet: %s is not available", phase)
 	}
+	if phase == "apply" {
+		results, err := d.PreFlip(ctx, *goID)
+		if err != nil {
+			return err
+		}
+		for _, r := range results {
+			st.Checks = append(st.Checks, r.String())
+		}
+	}
 	old, err := d.Record(ctx, live)
 	if err != nil {
 		return err
@@ -141,5 +150,6 @@ func run(ctx context.Context, args []string) error {
 	st.Phase = map[string]string{"apply": "applied", "rollback": "rolled-back"}[phase]
 	st.FlipMillis = took.Milliseconds()
 	fmt.Printf("%s: switch time %d ms\n", st.Phase, st.FlipMillis)
+	fmt.Printf("predicted (message %s): %s\n", rf.Prediction.Msg, rf.Prediction.Text)
 	return SaveState(records, st)
 }
