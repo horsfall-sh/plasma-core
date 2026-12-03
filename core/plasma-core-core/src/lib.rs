@@ -17,8 +17,8 @@ pub mod call;
 pub mod hooks;
 pub mod http_map;
 pub mod info;
-pub mod quiesce;
 pub mod ops;
+pub mod quiesce;
 pub mod refusals;
 pub mod space_call;
 #[cfg(target_arch = "wasm32")]
@@ -178,11 +178,7 @@ mod component {
             }
             let mut info = crate::info::Info::new(&cfg.bus_id, slot.as_deref(), until, t);
             // public values only, from what this process loaded and the chain as it is now
-            let fp = |k: &String| {
-                parse_verifier_key(k)
-                    .ok()
-                    .map(|k| crate::info::fingerprint(&k.pubkey))
-            };
+            let fp = |k: &String| parse_verifier_key(k).ok().map(|k| crate::info::fingerprint(&k.pubkey));
             let ledger_public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
             info.trust.ledger_key_fp = Some(crate::info::fingerprint(&ledger_public));
             info.trust.checkpoint_key_fp = checkpoint_key.first().and_then(fp);

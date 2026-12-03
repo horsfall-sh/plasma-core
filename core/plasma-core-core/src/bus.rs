@@ -31,8 +31,8 @@ use plasma_core_proto::validate::{self, Authenticated, IdentityStatus, RegistryV
 use plasma_core_proto::{Message, Rcp};
 use plasma_core_store::SpaceStore;
 use plasma_core_store::{
-    BlobStore, ChannelStats, ClosedCounter, CounterStore, LedgerStore, PayloadStore, QueueStore, RegistryStore,
-    QuiesceWrite, RowWrite, StepRecord, StoreError,
+    BlobStore, ChannelStats, ClosedCounter, CounterStore, LedgerStore, PayloadStore, QueueStore, QuiesceWrite,
+    RegistryStore, RowWrite, StepRecord, StoreError,
 };
 
 /// Deployment settings with the protocol defaults (§8.5, §7.2).
@@ -722,7 +722,10 @@ fn quiesce_step(
                     row: if r.delete_row { RowWrite::Delete } else { RowWrite::Keep },
                     journal: Some(r.journal.encode()),
                 };
-                (write, Response::result(Value::Map(vec![(int(1), Value::Bool(r.delete_row))])))
+                (
+                    write,
+                    Response::result(Value::Map(vec![(int(1), Value::Bool(r.delete_row))])),
+                )
             }
             Err(r) => refused(r),
         },
@@ -920,6 +923,15 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 Err(r) => return r,
             }
         }
+        // A-167 F1: a switch op on a held slot takes its own path, which writes nothing for
+        // anything but a switcher's own fresh request for this op
+        if switch_op {
+            match self.quiesced(now).await {
+                Ok(false) => {}
+                Ok(true) => return self.held_switch(op, request, now).await,
+                Err(r) => return r,
+            }
+        }
         // F13 (Q3-13): a request that step 2 refuses whatever the registry holds is refused and
         // counted before the flush, the registry rebuild and the timers, which it cannot reach
         if let Some(r) = precheck(request, &self.cfg.bus_id) {
@@ -929,10 +941,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             };
         }
         // A-167: the switch ops run no housekeeping: it writes, and the slot may be held
-        if !switch_op {
-            if let Err(r) = self.flush_summaries(now).await {
-                return r;
-            }
+        if !switch_op && let Err(r) = self.flush_summaries(now).await {
+            return r;
         }
         if let Err(r) = self.refresh_view(now).await {
             return r;
@@ -993,9 +1003,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::Quiesce { slot, session, until } => {
                 self.quiesce(&auth, request, slot, *session, Some(*until), now).await
             }
-            Args::Unquiesce { slot, session } => {
-                self.quiesce(&auth, request, slot, *session, None, now).await
-            }
+            Args::Unquiesce { slot, session } => self.quiesce(&auth, request, slot, *session, None, now).await,
             _ => {
                 self.deny(&auth, "not_implemented", "subscriptions and check-ins land in M5", now)
                     .await
@@ -1227,7 +1235,65 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         };
         match Row::decode(&bytes) {
             Some(row) => Ok(quiesce::gated(Some(&row), now)),
-            None => Err(Response::error("store_unavailable", "quiesce: row does not decode", Some(1))),
+            None => Err(Response::error(
+                "store_unavailable",
+                "quiesce: row does not decode",
+                Some(1),
+            )),
+        }
+    }
+
+    fn is_switch_identity(&self, caller: &str) -> bool {
+        !is_reserved_name(caller) && self.cfg.switchers.iter().any(|s| s == caller)
+    }
+
+    /// A-167: `quiesce`/`unquiesce` on a held slot. No counter, repair, tamper entry or deny
+    /// entry is written. The one write before the op itself is the nonce of a request that is
+    /// signed by a switcher, names the op in the path, is inside the time window and is new.
+    async fn held_switch(&mut self, op: &str, request: &[u8], now: i64) -> Response {
+        // the view is read, not reconciled: a reconcile writes
+        let view = match LogView::build(&mut self.registry, &self.cfg.bootstrap_pin, &self.cfg.bus_id).await {
+            Ok(v) => v,
+            Err(_) => return Response::error("store_unavailable", "quiesced: registry view", Some(1)),
+        };
+        let auth = match validate::authenticate_svc(request, &view, &self.cfg.bus_id, view.records.on) {
+            Ok(a) => a,
+            Err(r) => return Response::error(r.code, &r.detail, None),
+        };
+        if !self.is_switch_identity(&auth.caller) {
+            return Response::error("acl_denied", "quiesce: not a switch identity", None);
+        }
+        if auth.request.op().as_str() != op {
+            return Response::error("bad_header", "op in path differs from the signed op", None);
+        }
+        if auth.request.att.is_some() {
+            return Response::error(
+                "att_invalid",
+                "per-request attestation is not verified by this bus",
+                None,
+            );
+        }
+        let epoch = match self.queue.nonce_epoch().await {
+            Ok(e) => e,
+            Err(e) => return store_err(e),
+        };
+        if let Err(r) = validate::time_window(&auth, now, epoch) {
+            let retry = (r.code == "store_warming").then(|| validate::retry_after(now, epoch));
+            return Response::error(r.code, &r.detail, retry);
+        }
+        let ttl = self.cfg.nonce_ttl_s.max(validate::NONCE_TTL_MIN_S);
+        match self.queue.nonce_once(&auth.caller, &auth.request.nonce, now, ttl).await {
+            Ok(true) => {}
+            Ok(false) => return Response::error("nonce_reused", "nonce", None),
+            Err(e) => return store_err(e),
+        }
+        self.view = Some(view);
+        match &auth.request.args {
+            Args::Quiesce { slot, session, until } => {
+                self.quiesce(&auth, request, slot, *session, Some(*until), now).await
+            }
+            Args::Unquiesce { slot, session } => self.quiesce(&auth, request, slot, *session, None, now).await,
+            _ => Response::error("bad_header", "op in path differs from the signed op", None),
         }
     }
 
@@ -1241,17 +1307,15 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         until: Option<u64>,
         now: i64,
     ) -> Response {
-        let switcher = !is_reserved_name(&auth.caller) && self.cfg.switchers.iter().any(|s| s == &auth.caller);
-        if !switcher {
-            // while this slot is held the refusal writes nothing
-            return match self.quiesced(now).await {
-                Ok(true) => Response::error("acl_denied", "quiesce: not a switch identity", None),
-                Ok(false) => {
-                    self.deny(auth, "acl_denied", "quiesce: not a switch identity", now)
-                        .await
-                }
-                Err(r) => r,
-            };
+        // a held slot never gets here with another caller (held_switch)
+        if !self.is_switch_identity(&auth.caller) {
+            return self
+                .deny(auth, "acl_denied", "quiesce: not a switch identity", now)
+                .await;
+        }
+        // n1: a process that does not know its slot is never gated: refuse to say it is held
+        if until.is_some() && self.cfg.slot.is_none() {
+            return Response::error("store_unavailable", "quiesce: this process has no slot", None);
         }
         let (Some(slot), Some(key)) = (Slot::parse(slot), self.view().key(&auth.kid).map(|k| k.pk)) else {
             return Response::error("bad_header", "quiesce: slot or key", None);
@@ -3948,7 +4012,14 @@ mod tests {
             let summary = request(&a, Args::InboxSummary, 3, T0);
             let r = bus.handle("inbox_summary", &summary, T0, "t").await;
             refused_with(&r, "store_unavailable");
-            let r = bus.handle("quiesce", &request(&a, quiesce_args("blue", 2, T0 + 20), 4, T0), T0, "t").await;
+            let r = bus
+                .handle(
+                    "quiesce",
+                    &request(&a, quiesce_args("blue", 2, T0 + 20), 4, T0),
+                    T0,
+                    "t",
+                )
+                .await;
             refused_with(&r, "acl_denied");
             assert_eq!(entries(&bus).await.len(), held, "nothing written while held");
 
@@ -3956,13 +4027,102 @@ mod tests {
                 slot: "blue".into(),
                 session: [1; 16],
             };
-            let r = bus.handle("unquiesce", &request(&s, release, 5, T0 + 1), T0 + 1, "t").await;
+            let r = bus
+                .handle("unquiesce", &request(&s, release, 5, T0 + 1), T0 + 1, "t")
+                .await;
             assert!(r.ok, "{r:?}");
             let e = entries(&bus).await.pop().unwrap();
             assert_eq!((e.ev, e.labels[0].as_str()), (Ev::Failover, "unquiesce"));
             // the refused request left no nonce behind, so the same bytes now run
             let r = bus.handle("inbox_summary", &summary, T0 + 1, "t").await;
             assert!(r.ok, "{r:?}");
+        });
+    }
+
+    /// A-167 F1: on a held slot, a switch path given anything but a switcher's own request for
+    /// that op writes nothing: no counter, no ledger entry, no nonce.
+    #[test]
+    fn a_held_slot_writes_nothing_for_a_bad_switch_request() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let s = ident("switch", 3);
+            let mut bus = bus(&[&a, &s]).await;
+            bus.cfg.slot = Some(Slot::Blue);
+            bus.cfg.switchers = vec!["switch".into()];
+            let q = quiesce_args("blue", 1, T0 + 20);
+            let first = request(&s, q.clone(), 1, T0);
+            let r = bus.handle("quiesce", &first, T0, "t").await;
+            assert!(r.ok, "{r:?}");
+            let held = entries(&bus).await.len();
+            let rows = bus.counters.rows(T0.div_euclid(60)).await.unwrap();
+
+            // signed by a key that is not the sender's
+            let mut forger = ident("alice", 1);
+            forger.name = "switch";
+            let forged = request(&forger, q.clone(), 2, T0);
+            let signed_send = request(&a, Args::InboxSummary, 3, T0);
+            let stale = request(&s, q.clone(), 4, T0 - 3600);
+            for op in ["quiesce", "unquiesce"] {
+                for bytes in [&b"garbage"[..], &forged, &signed_send, &stale, &first] {
+                    let r = bus.handle(op, bytes, T0, "t").await;
+                    assert!(!r.ok, "{op}: {r:?}");
+                }
+            }
+            assert_eq!(entries(&bus).await.len(), held);
+            assert_eq!(bus.counters.rows(T0.div_euclid(60)).await.unwrap(), rows);
+            // no nonce was kept: the signed send runs once the slot is released
+            let release = Args::Unquiesce {
+                slot: "blue".into(),
+                session: [1; 16],
+            };
+            let r = bus.handle("unquiesce", &request(&s, release, 5, T0), T0, "t").await;
+            assert!(r.ok, "{r:?}");
+            let r = bus.handle("inbox_summary", &signed_send, T0, "t").await;
+            assert!(r.ok, "{r:?}");
+        });
+    }
+
+    /// A-167 F2: the signed request is the entry's evidence: if it cannot be stored, both
+    /// switch ops answer the error.
+    #[test]
+    fn a_switch_op_whose_evidence_cannot_be_stored_fails() {
+        block_on(async {
+            let s = ident("switch", 3);
+            let stores = (
+                MemQueue::with_epoch(T0 - 3600),
+                FaultyBlob::default(),
+                MemLedger::default(),
+                MemCounter::default(),
+            );
+            let mut bus = testkit::bus_stores(BUS, &admins(), &[&s], T0 - 3600, stores).await;
+            bus.cfg.slot = Some(Slot::Blue);
+            bus.cfg.switchers = vec!["switch".into()];
+            let q = request(&s, quiesce_args("blue", 1, T0 + 20), 1, T0);
+            let release = Args::Unquiesce {
+                slot: "blue".into(),
+                session: [1; 16],
+            };
+            let u = request(&s, release, 2, T0);
+            bus.blobs.put_fails.push(plasma_core_crypto::sha256(&q));
+            bus.blobs.put_fails.push(plasma_core_crypto::sha256(&u));
+            let r = bus.handle("quiesce", &q, T0, "t").await;
+            assert_eq!(r.code().as_deref(), Some("store_unavailable"), "{r:?}");
+            // the row changed all the same, so this one takes the held path
+            let r = bus.handle("unquiesce", &u, T0, "t").await;
+            assert_eq!(r.code().as_deref(), Some("store_unavailable"), "{r:?}");
+        });
+    }
+
+    /// A-167 n1: a process with no slot is never gated, so it refuses to quiesce.
+    #[test]
+    fn a_process_with_no_slot_refuses_quiesce() {
+        block_on(async {
+            let s = ident("switch", 3);
+            let mut bus = bus(&[&s]).await;
+            bus.cfg.switchers = vec!["switch".into()];
+            let q = quiesce_args("blue", 1, T0 + 20);
+            let r = bus.handle("quiesce", &request(&s, q, 1, T0), T0, "t").await;
+            refused_with(&r, "store_unavailable");
         });
     }
 
@@ -3978,14 +4138,20 @@ mod tests {
             let other = quiesce_args("green", 1, T0 + 20);
             let r = bus.handle("quiesce", &request(&s, other, 1, T0), T0, "t").await;
             assert!(r.ok, "{r:?}");
-            let r = bus.handle("inbox_summary", &request(&a, Args::InboxSummary, 2, T0), T0, "t").await;
+            let r = bus
+                .handle("inbox_summary", &request(&a, Args::InboxSummary, 2, T0), T0, "t")
+                .await;
             assert!(r.ok, "{r:?}");
 
             bus.cfg.slot = Some(Slot::Green);
-            let r = bus.handle("inbox_summary", &request(&a, Args::InboxSummary, 3, T0), T0, "t").await;
+            let r = bus
+                .handle("inbox_summary", &request(&a, Args::InboxSummary, 3, T0), T0, "t")
+                .await;
             refused_with(&r, "store_unavailable");
             let late = T0 + 21;
-            let r = bus.handle("inbox_summary", &request(&a, Args::InboxSummary, 4, late), late, "t").await;
+            let r = bus
+                .handle("inbox_summary", &request(&a, Args::InboxSummary, 4, late), late, "t")
+                .await;
             assert!(r.ok, "{r:?}");
         });
     }
@@ -5864,7 +6030,19 @@ mod tests {
             };
             // the bus verifies the admins chain with the candidate: a roster on n > 0 is refused
             let r = bus
-                .handle("admin", &request(&a, Args::Admin { entry: rot(Some([7; 32])) }, 1, T0), T0, "t")
+                .handle(
+                    "admin",
+                    &request(
+                        &a,
+                        Args::Admin {
+                            entry: rot(Some([7; 32])),
+                        },
+                        1,
+                        T0,
+                    ),
+                    T0,
+                    "t",
+                )
                 .await;
             assert_eq!(r.code().as_deref(), Some("bad_header"), "{r:?}");
             // control: the same rotation without a roster is written
@@ -5904,11 +6082,20 @@ mod tests {
                     // the direct route reaches the carry gate itself; the enrol route is
                     // refused earlier, by its own is_enrol check
                     let d = r.detail();
-                    assert_eq!(d.as_deref(), Some("carry enters only through the bootstrap file"), "{r:?}");
+                    assert_eq!(
+                        d.as_deref(),
+                        Some("carry enters only through the bootstrap file"),
+                        "{r:?}"
+                    );
                 }
             }
             let r = bus
-                .handle("inbox_summary", &request(&c, Args::InboxSummary, 3, T0 + 1), T0 + 1, "t")
+                .handle(
+                    "inbox_summary",
+                    &request(&c, Args::InboxSummary, 3, T0 + 1),
+                    T0 + 1,
+                    "t",
+                )
                 .await;
             assert_eq!(r.code().as_deref(), Some("unknown_kid"), "carol was not carried in");
         })
@@ -6384,7 +6571,9 @@ mod tests {
                 slot: "blue".into(),
                 session: [1; 16],
             };
-            let r = bus.handle("unquiesce", &request(&s, release, 2, T0 + 1), T0 + 1, "t").await;
+            let r = bus
+                .handle("unquiesce", &request(&s, release, 2, T0 + 1), T0 + 1, "t")
+                .await;
             assert_eq!(r.code().as_deref(), Some("store_unavailable"), "{r:?}");
         });
     }

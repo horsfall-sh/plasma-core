@@ -58,6 +58,8 @@ const NOT_YET_EXERCISED: &[&str] = &[
     "shredded",
     "unbuildable",
     "unknown_topic",
+    // quiesce (A-167): no cross-implementation vectors for the switch ops yet
+    "bad_request",
 ];
 
 fn root() -> PathBuf {
