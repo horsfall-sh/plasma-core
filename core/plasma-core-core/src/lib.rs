@@ -154,7 +154,14 @@ mod component {
         // the body read, Bus::new, any counter, nonce or bus write. GET answers JSON for the swap
         // driver; POST answers CBOR like every other op.
         if op == "info" && (parts.method == http::Method::GET || parts.method == http::Method::POST) {
-            let Deployment { cfg, slot, .. } = load_config(var).await?;
+            let Deployment {
+                cfg,
+                slot,
+                seed,
+                checkpoint_key,
+                witness_keys,
+                ..
+            } = load_config(var).await?;
             let t = now();
             let stores = SpinStores::open(t).await.map_err(|e| unavailable("store", e, 1))?;
             // read-only: this slot's quiesce row. One that does not decode is a refusal
@@ -169,7 +176,30 @@ mod component {
                     until = Some(row.until);
                 }
             }
-            let info = crate::info::Info::new(&cfg.bus_id, slot.as_deref(), until, t);
+            let mut info = crate::info::Info::new(&cfg.bus_id, slot.as_deref(), until, t);
+            // public values only, from what this process loaded and the chain as it is now
+            let fp = |k: &String| {
+                parse_verifier_key(k)
+                    .ok()
+                    .map(|k| crate::info::fingerprint(&k.pubkey))
+            };
+            let ledger_public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+            info.trust.ledger_key_fp = Some(crate::info::fingerprint(&ledger_public));
+            info.trust.checkpoint_key_fp = checkpoint_key.first().and_then(fp);
+            // all witness keys or none: a partial list would compare as a different set
+            if let Some(mut fps) = witness_keys.iter().map(fp).collect::<Option<Vec<_>>>() {
+                fps.sort();
+                info.trust.witness_key_fps = fps;
+            }
+            let chain: Vec<Vec<u8>> = stores
+                .registry
+                .entries(plasma_core_proto::registry::SUBJECT_ADMINS)
+                .await
+                .map_err(|e| unavailable("store", e, 1))?
+                .into_iter()
+                .map(|(_, bytes)| bytes)
+                .collect();
+            info.trust.admins = crate::info::AdminInfo::from_chain(&chain, &cfg.bootstrap_pin, &cfg.bus_id);
             return Ok(if parts.method == http::Method::GET {
                 http::Response::builder()
                     .status(StatusCode::OK)

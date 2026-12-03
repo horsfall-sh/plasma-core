@@ -45,3 +45,14 @@ journal, one per caller key: `{1: high_water, 2: [ {1: session bstr16, 2: start,
 4: closed bool, 5: slot tstr} ]}`.
 
 A successful `quiesce` / `unquiesce` is not ledgered in v1.2.
+
+## Info read: public trust values (ee293b40a74b)
+
+`/v1/info` (GET JSON, POST CBOR) adds, each OMITTED when unknown: `ledger_key_fp`,
+`checkpoint_key_fp`, `witness_key_fps` (sorted list), `admin_fps` (sorted list),
+`admin_threshold` (uint), `admins_seq` (uint, entries in the `admins` chain), `admins_head`
+(hex). Fingerprint = lowercase hex SHA-256 of the raw 32-byte Ed25519 public key. Checkpoint and
+witness values are the public keys this process loaded from its config.
+
+If scaling the old slot down fails after `quiesce`, the driver keeps the slot quiesced
+(re-asserts), keeps its journal and prints the rollback step.

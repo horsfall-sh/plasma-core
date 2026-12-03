@@ -23,11 +23,26 @@
 //! | `quiesce_until` | the quiesce's end (unix seconds), or null when none is in force |
 //! | `build` | the build id baked in at compile time (`PLASMA_CORE_BUILD`), or null |
 //!
+//! Public trust values (order ee293b40a74b), for the switch tool to compare between the slots.
+//! Each is present only when it is known: an unknown value is OMITTED, never defaulted. A
+//! fingerprint is the hex SHA-256 of the raw 32-byte Ed25519 public key.
+//!
+//! | key | value |
+//! |---|---|
+//! | `ledger_key_fp` | of the ledger key this process loaded |
+//! | `checkpoint_key_fp` | of the pinned checkpoint key this process loaded |
+//! | `witness_key_fps` | of the pinned witness keys this process loaded, sorted |
+//! | `admin_fps` | of the current admin set, from the `admins` chain verified at read time, sorted |
+//! | `admin_threshold` | that set's threshold |
+//! | `admins_seq` | the number of entries in the `admins` chain |
+//! | `admins_head` | hex entry hash of the chain's last entry |
+//!
 //! A null `build` is never a match: the driver's blue/green identity check fails closed on it,
 //! so the release pipeline must set `PLASMA_CORE_BUILD`.
 
 use crate::bus::Response;
 use ciborium::Value;
+use plasma_core_proto::registry;
 
 /// The ops the component answers on GET as well as POST: a Kubernetes `httpGet` probe cannot
 /// POST, and a Spin pod has no exec probe.
@@ -36,6 +51,45 @@ pub const GET_OPS: &[&str] = &["info"];
 /// The build id, when the build set `PLASMA_CORE_BUILD`.
 pub const BUILD: Option<&str> = option_env!("PLASMA_CORE_BUILD");
 
+/// The fingerprint of a public key.
+pub fn fingerprint(public: &[u8; 32]) -> String {
+    hex::encode(plasma_core_crypto::hash::sha256(public))
+}
+
+/// The current admin set, as the verified `admins` chain gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminInfo {
+    pub fps: Vec<String>,
+    pub threshold: u64,
+    pub seq: u64,
+    pub head: String,
+}
+
+impl AdminInfo {
+    /// `None` for a chain that is empty or does not verify from the pinned bootstrap entry.
+    pub fn from_chain(entries: &[Vec<u8>], pin: &[u8; 32], bus_id: &str) -> Option<AdminInfo> {
+        let sets = registry::verify_admins_chain(entries, pin, bus_id).ok()?;
+        let current = sets.last()?;
+        let mut fps: Vec<String> = current.members.iter().map(|(_, _, pk)| fingerprint(pk)).collect();
+        fps.sort();
+        Some(AdminInfo {
+            fps,
+            threshold: current.t,
+            seq: entries.len() as u64,
+            head: hex::encode(registry::entry_hash(entries.last()?)),
+        })
+    }
+}
+
+/// The public trust values of a backend; each is absent when unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Trust {
+    pub ledger_key_fp: Option<String>,
+    pub checkpoint_key_fp: Option<String>,
+    pub witness_key_fps: Vec<String>,
+    pub admins: Option<AdminInfo>,
+}
+
 /// What a backend is, as `/v1/info` reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Info {
@@ -43,6 +97,7 @@ pub struct Info {
     pub slot: Option<String>,
     /// The end of this slot's quiesce, when one is in force.
     pub quiesce_until: Option<i64>,
+    pub trust: Trust,
 }
 
 impl Info {
@@ -53,14 +108,38 @@ impl Info {
             bus_id: bus_id.to_string(),
             slot: slot.map(str::to_string),
             quiesce_until: quiesce_until.filter(|&u| u > now),
+            trust: Trust::default(),
         }
+    }
+
+    /// The trust keys that are known, in the order the table lists them.
+    fn trust_fields(&self) -> Vec<(&'static str, Value)> {
+        let t = &self.trust;
+        let texts = |l: &[String]| Value::Array(l.iter().map(|s| Value::Text(s.clone())).collect());
+        let mut out = Vec::new();
+        if let Some(fp) = &t.ledger_key_fp {
+            out.push(("ledger_key_fp", Value::Text(fp.clone())));
+        }
+        if let Some(fp) = &t.checkpoint_key_fp {
+            out.push(("checkpoint_key_fp", Value::Text(fp.clone())));
+        }
+        if !t.witness_key_fps.is_empty() {
+            out.push(("witness_key_fps", texts(&t.witness_key_fps)));
+        }
+        if let Some(a) = &t.admins {
+            out.push(("admin_fps", texts(&a.fps)));
+            out.push(("admin_threshold", Value::Integer(a.threshold.into())));
+            out.push(("admins_seq", Value::Integer(a.seq.into())));
+            out.push(("admins_head", Value::Text(a.head.clone())));
+        }
+        out
     }
 
     /// The answer as the POST (CBOR) envelope carries it.
     pub fn response(&self) -> Response {
         let text = |s: &str| Value::Text(s.into());
         let opt = |s: Option<&str>| s.map_or(Value::Null, text);
-        Response::result(Value::Map(vec![
+        let mut fields = vec![
             (text("crate_version"), text(env!("CARGO_PKG_VERSION"))),
             (text("wire_major"), Value::Integer(plasma_core_crypto::PROTOCOL_VERSION.into())),
             (text("bus_id"), text(&self.bus_id)),
@@ -69,12 +148,14 @@ impl Info {
             (text("quiesced"), Value::Bool(self.quiesce_until.is_some())),
             (text("quiesce_until"), self.quiesce_until.map_or(Value::Null, |u| Value::Integer(u.into()))),
             (text("build"), opt(BUILD)),
-        ]))
+        ];
+        fields.extend(self.trust_fields().into_iter().map(|(k, v)| (text(k), v)));
+        Response::result(Value::Map(fields))
     }
 
     /// The answer as GET carries it: the same keys and values, as one JSON object.
     pub fn json(&self) -> Vec<u8> {
-        serde_json::json!({
+        let mut out = serde_json::json!({
             "crate_version": env!("CARGO_PKG_VERSION"),
             "wire_major": plasma_core_crypto::PROTOCOL_VERSION,
             "bus_id": self.bus_id,
@@ -83,9 +164,18 @@ impl Info {
             "quiesced": self.quiesce_until.is_some(),
             "quiesce_until": self.quiesce_until,
             "build": BUILD,
-        })
-        .to_string()
-        .into_bytes()
+        });
+        // the trust values are only text, text lists and unsigned integers
+        let plain = |v: &Value| match v {
+            Value::Text(s) => serde_json::json!(s),
+            Value::Integer(i) => serde_json::json!(u64::try_from(*i).ok()),
+            Value::Array(l) => serde_json::json!(l.iter().filter_map(Value::as_text).collect::<Vec<_>>()),
+            _ => serde_json::Value::Null,
+        };
+        for (k, v) in self.trust_fields() {
+            out[k] = plain(&v);
+        }
+        out.to_string().into_bytes()
     }
 }
 
@@ -103,6 +193,30 @@ mod tests {
         let hits: Vec<_> = m.iter().filter(|(key, _)| *key == Value::Text(k.into())).collect();
         assert_eq!(hits.len(), 1, "{k} once");
         &hits[0].1
+    }
+
+    /// ee293b40a74b: a verified chain gives the admin set; a wrong pin or no chain gives nothing,
+    /// and what is unknown is not sent.
+    #[test]
+    fn trust_values_are_sent_only_when_known() {
+        let adm = crate::testkit::admins("b", 1);
+        let chain = vec![adm.bootstrap.clone()];
+        let pin = registry::entry_hash(&adm.bootstrap);
+        let admins = AdminInfo::from_chain(&chain, &pin, "b").unwrap();
+        assert_eq!((admins.fps.len(), admins.seq), (2, 1));
+        assert_eq!(admins.head, hex::encode(pin));
+        assert_eq!(AdminInfo::from_chain(&chain, &[0; 32], "b"), None);
+        assert_eq!(AdminInfo::from_chain(&[], &pin, "b"), None);
+
+        let mut info = Info::new("b", None, None, 0);
+        info.trust.ledger_key_fp = Some(fingerprint(&[7; 32]));
+        info.trust.admins = Some(admins.clone());
+        let r = info.response();
+        assert_eq!(field(&r, "admin_threshold"), &Value::Integer(admins.threshold.into()));
+        let j: serde_json::Value = serde_json::from_slice(&info.json()).unwrap();
+        assert_eq!(j["admin_fps"], serde_json::json!(admins.fps));
+        assert_eq!(j["ledger_key_fp"], serde_json::json!(fingerprint(&[7; 32])));
+        assert!(j.get("checkpoint_key_fp").is_none() && j.get("witness_key_fps").is_none());
     }
 
     /// S2: every field the driver checks is there, by name, with the right value.
