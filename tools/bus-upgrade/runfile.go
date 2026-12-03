@@ -30,6 +30,7 @@ type RunFile struct {
 	Declares   *Declares  `json:"declares"`
 	Prediction Prediction `json:"prediction"`
 	Agents     []Agent    `json:"agents"`
+	AdminsPin  AdminsPin  `json:"admins_pin"`
 }
 
 // Prediction is gate 2: what goldcloaks wrote before the run, and in which message.

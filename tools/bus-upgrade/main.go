@@ -109,7 +109,7 @@ func run(ctx context.Context, args []string) error {
 		st.Phase = "torn-down"
 		return SaveState(records, st)
 	}
-	check := d.Compatible
+	check := d.Upgrade
 	if phase == "apply" {
 		if found && st.Phase == "applied" && st.To == live {
 			fmt.Println("no-op: already applied")

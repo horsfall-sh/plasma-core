@@ -129,15 +129,17 @@ func (d *Driver) PreFlip(ctx context.Context, goID string) ([]Result, error) {
 		}
 		out = append(out, volume(a, rd), self)
 	}
-	// Gate 6: the threshold is read from the bus, never declared. No reader, a
-	// failed read or a threshold below 2 all stop the run.
-	t := Result{Name: "gate6:admin-threshold", Read: "no reader"}
-	if d.AdminThreshold != nil {
-		if n, err := d.AdminThreshold(ctx); err != nil {
-			t.Read = "not read: " + err.Error()
-		} else {
-			t.Verdict, t.Read = verdict(n >= 2), fmt.Sprintf("threshold %d", n)
-		}
+	// Gate 6: read from the live backend pod. The target is compared with it in
+	// Upgrade, once it runs and before the quiesce.
+	t := Result{Name: "gate6:admins", Verdict: Fail}
+	if slot, err := d.LiveSlot(ctx); err != nil {
+		t.Read = "not read: " + err.Error()
+	} else if in, err := d.PodInfo(ctx, slot); err != nil {
+		t.Read = "not read: " + err.Error()
+	} else if err := in.Trust.check(d.Run.AdminsPin); err != nil {
+		t.Read = err.Error()
+	} else {
+		t.Verdict, t.Read = Pass, fmt.Sprintf("threshold %d of %d, seq %d", *in.AdminThreshold, len(in.Admins), *in.AdminsSeq)
 	}
 	out = append(out, t)
 	// Gate 7.

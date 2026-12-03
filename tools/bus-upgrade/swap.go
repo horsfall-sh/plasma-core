@@ -20,6 +20,7 @@ type BackendInfo struct {
 	StoreSchema  *int    `json:"store_schema"`
 	Quiesced     *bool   `json:"quiesced"`
 	Build        *string `json:"build"`
+	Trust
 }
 
 // Driver runs the S4 swap. Exec and Sleep are fields so tests need no cluster.
@@ -31,10 +32,7 @@ type Driver struct {
 	// Quiesce holds the live slot. A nil Quiesce stops
 	// the swap: the single-writer rule (A-139 S5) is not optional.
 	Quiesce func(ctx context.Context, slot string) (Hold, error)
-	// AdminThreshold reads the admin threshold from the live bus (gate 6), from
-	// a verified chain. A nil reader fails the gate.
-	AdminThreshold func(ctx context.Context) (int, error)
-	Log            func(Result)
+	Log     func(Result)
 }
 
 func (d *Driver) kubectl(ctx context.Context, args ...string) Read {
