@@ -31,6 +31,9 @@ type Driver struct {
 	// Quiesce holds the live slot and returns its release. A nil Quiesce stops
 	// the swap: the single-writer rule (A-139 S5) is not optional.
 	Quiesce func(ctx context.Context, slot string) (release func() error, err error)
+	// AdminThreshold reads the admin threshold from the live bus (gate 6), from
+	// a verified chain. A nil reader fails the gate.
+	AdminThreshold func(ctx context.Context) (int, error)
 	Log     func(Result)
 }
 

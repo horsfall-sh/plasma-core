@@ -2,6 +2,7 @@
 //
 //	bus-upgrade plan     <run file>             read only
 //	bus-upgrade apply    <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
+//	                                            --shadow-record=<state.json> | --shadow
 //	bus-upgrade rollback <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade teardown <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade status   <run file> <records>   read only
@@ -15,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -33,6 +35,8 @@ func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet(phase, flag.ContinueOnError)
 	confirm := flags.String("yes-i-confirm", "", "the run id")
 	goID := flags.String("go", "", "bus message id of the lead's GO")
+	shadow := flags.String("shadow-record", "", "state.json of the shadow rollback of this image and tool")
+	rehearsal := flags.Bool("shadow", false, "this apply is the shadow rehearsal; the namespace name must contain shadow")
 	positional := []string{}
 	rest := args[1:]
 	for len(rest) > 0 {
@@ -107,7 +111,8 @@ func run(ctx context.Context, args []string) error {
 		if found {
 			return fmt.Errorf("state is %q: a new apply needs a new run id", st.Phase)
 		}
-		st = State{RunID: rf.RunID, RunFileSHA: sum, From: live, To: other(live)}
+		st = State{RunID: rf.RunID, RunFileSHA: sum, From: live, To: other(live),
+			Namespace: rf.Namespace, Tool: toolRevision()}
 	} else {
 		if found && st.Phase == "rolled-back" && st.From == live {
 			fmt.Println("no-op: already rolled back")
@@ -133,6 +138,19 @@ func run(ctx context.Context, args []string) error {
 		for _, r := range results {
 			st.Checks = append(st.Checks, r.String())
 		}
+		if st.Image, err = d.SameSpecs(ctx, live); err != nil {
+			return err
+		}
+		// The shadow rehearsal is what produces the record, so it cannot need one.
+		if *rehearsal {
+			if !strings.Contains(rf.Namespace, "shadow") {
+				return fmt.Errorf("--shadow needs a shadow namespace, not %q", rf.Namespace)
+			}
+		} else if err := ShadowRolledBack(*shadow, rf.Namespace, st.Image, st.Tool); err != nil {
+			return err
+		}
+	} else if st.Tool != toolRevision() {
+		st.Tool = "" // two builds: this record proves nothing for C3
 	}
 	old, err := d.Record(ctx, live)
 	if err != nil {

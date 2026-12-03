@@ -12,6 +12,9 @@ import (
 type State struct {
 	RunID      string   `json:"run_id"`
 	RunFileSHA string   `json:"run_file_sha256"`
+	Namespace  string   `json:"namespace"`
+	Image      string   `json:"image"` // the swap target's image
+	Tool       string   `json:"tool_revision"`
 	Phase      string   `json:"phase"`
 	From       string   `json:"from_slot"`
 	To         string   `json:"to_slot"`

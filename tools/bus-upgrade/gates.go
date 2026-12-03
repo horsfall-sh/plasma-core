@@ -1,8 +1,8 @@
 package main
 
-// The pre-flip gates of the A-167 cut (order dd94303abd77): A-151 §5 gates 2, 4
-// and 7. Rehearse and gates 1, 3, 5 and 6 are deferred to v1.2.1, so the tool
-// refuses any run they would cover.
+// The pre-flip gates of the A-167 cut (order dd94303abd77 and red-keep's cut
+// review): A-151 §5 gates 2, 4, 6 and 7. Rehearse and gates 1, 3 and 5 are
+// deferred to v1.2.1, so the tool refuses any run they would cover.
 
 import (
 	"context"
@@ -16,10 +16,8 @@ import (
 // Declares is the author's statement about what the run does. The driver cannot
 // verify any of it; reviewers must. Pointers, so that silence is not "no".
 type Declares struct {
-	RotatesKey     *bool `json:"rotates_key"`
-	ClonesStore    *bool `json:"clones_store"`
-	AdminKeyHeld   *bool `json:"admin_key_on_bus"`
-	AdminThreshold *int  `json:"admin_threshold"`
+	RotatesKey  *bool `json:"rotates_key"`
+	ClonesStore *bool `json:"clones_store"`
 }
 
 // Agent is one sidecar journal for gate 4.
@@ -34,16 +32,14 @@ type Agent struct {
 }
 
 func refuseDeferred(d *Declares) error {
-	if d == nil || d.RotatesKey == nil || d.ClonesStore == nil || d.AdminKeyHeld == nil || d.AdminThreshold == nil {
-		return errors.New("refused: the run file must declare rotates_key, clones_store, admin_key_on_bus and admin_threshold")
+	if d == nil || d.RotatesKey == nil || d.ClonesStore == nil {
+		return errors.New("refused: the run file must declare rotates_key and clones_store")
 	}
 	switch {
 	case *d.RotatesKey:
 		return errors.New("refused: the run rotates a key; gate 5 (drain before rotate) is deferred to v1.2.1")
 	case *d.ClonesStore:
 		return errors.New("refused: the run clones a store; rehearse and gates 1 and 3 are deferred to v1.2.1")
-	case *d.AdminKeyHeld && *d.AdminThreshold < 2:
-		return errors.New("refused: an admin key is on the target bus at threshold below 2; gate 6 is deferred to v1.2.1")
 	}
 	return nil
 }
@@ -128,6 +124,17 @@ func (d *Driver) PreFlip(ctx context.Context, goID string) ([]Result, error) {
 		}
 		out = append(out, volume(a, rd), self)
 	}
+	// Gate 6: the threshold is read from the bus, never declared. No reader, a
+	// failed read or a threshold below 2 all stop the run.
+	t := Result{Name: "gate6:admin-threshold", Read: "no reader"}
+	if d.AdminThreshold != nil {
+		if n, err := d.AdminThreshold(ctx); err != nil {
+			t.Read = "not read: " + err.Error()
+		} else {
+			t.Verdict, t.Read = verdict(n >= 2), fmt.Sprintf("threshold %d", n)
+		}
+	}
+	out = append(out, t)
 	// Gate 7.
 	g := Result{Name: "gate7:go", Verdict: verdict(goID != ""), Read: goID}
 	out = append(out, g)
