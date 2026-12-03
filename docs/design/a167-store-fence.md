@@ -1,54 +1,78 @@
-# A-167 store fence: one active writer slot (design note, PROPOSED)
+# A-167 store fence: one active writer slot (design note, PROPOSED, rev 2)
 
-Ruling 5a05c2e69433. Needed before the first production switch. Nothing here is built.
+Ruling 5a05c2e69433. Needed before the first production switch. Nothing here is built or run;
+statements about code are from reading it.
 
 ## Goal and limit
-The store server refuses a write from any slot or epoch other than the active one, whether or not
-quiesce has lapsed. It stops stale or surviving processes. It does not defend against a
-compromised bus process, which holds a valid token and can advance the fence. It covers store
-writes only: an effect already forwarded outside the store (a `call` past the gate) is not undone.
+The store server refuses writes from any slot other than the active one, whether or not quiesce
+has lapsed. It stops stale or surviving processes, not a compromised bus (which holds a valid
+token). It covers this database only. The one outbound effect found in `plasma-core-core` is the
+`call` door (`spin_sdk::http::send`), which the fence does not undo.
+
+## What the guest can send, and so what the design uses
+Spin's sqlite host carries SQL and parameters; the token is static in runtime-config. There is
+no per-request channel, so rev 2 asks for none: **the server decides from the token's slot and
+the row, per statement, under its write lock.**
+
+**Deviation to rule on:** the ruling says "slot or epoch". Rev 2 has no writer epoch. A request
+that began before blue→green→blue may still write afterwards. Blue is then the only writer, so
+there are never two; it is a late write, not a second writer. Epoch is kept for the hand-over
+compare-and-set only.
 
 ## State
-One row in the store database: `fence(id = 1, slot 'blue'|'green', epoch integer)`.
-No row = unarmed: behaviour as today (single box). Once armed there is no disarm statement in
-the bus allowlist; disarming is an operator action on the database.
-
-## Who is writing
-- Slot: a new token claim `slot`, one token and Secret per slot. The server takes the slot from
-  the verified token only, never from the request body. Armed, a token without `slot` cannot write.
-- Epoch: the bus reads the row at the start of each bus request and sends that epoch with every
-  write of that request. A request that straddles a flip is refused, including blue→green→blue.
+- `fence(id = 1, slot, epoch)` plus a marker `meta.fence_armed`. Marker or server flag
+  `--require-fence` present with no readable row: every write refused. Neither: unarmed, as today.
+- Arm and disarm are operator tool actions, not in the bus allowlist. A re-arm takes an epoch
+  higher than any used before; it never restarts at 1.
+- Token claim `slot`, one token and Secret per slot, even if both slots share `sub`. Streams
+  (batons) are owned by (identity, slot).
 
 ## Server rule
-Inside the write transaction (the server already holds one write lock at a time, so the row cannot
-change under it), before commit:
-- allow if the caller's slot and sent epoch equal the row as it was when the transaction began;
-- allow if the transaction itself advances the row to the caller's own slot, epoch + 1;
-- otherwise roll back all of it and answer a new code `fenced`.
-Autocommit writes and every statement of a batch or stream follow the same rule. Reads are not
-fenced. A missing or unreadable row after arming refuses (fail closed).
+A **write** is any allowlisted template that needs a `<table>:write` grant. At each write
+statement the server reads the row (the statement holds the write lock) and refuses with
+`fenced` unless token slot = row slot. An open write transaction holds that lock, so the row
+cannot change under it.
 
-## Advance
-Only two statements touch the row: arm (insert, epoch 1) and advance (compare-and-set on the old
-epoch, epoch + 1). The switch op runs advance in the same transaction as its ledger entry. The
-second allow rule is what lets the old slot serve a flip-back while the new one is active.
+Allowed for a non-active slot, so it can open and be probed: reads, BEGIN/COMMIT/ROLLBACK, the
+`SCHEMA` statements (all `IF NOT EXISTS`), and the two `INSERT OR IGNORE` meta stamps
+(`nonce_epoch`, `schema_v`) that `SpinStores::open` can send. A newer slot may therefore add
+tables before it is active; changes to existing data are refused.
 
-Driver order: quiesce old → start new → **advance to new** → flip route → stop old → unquiesce.
-Flip-back: **advance to old** → route old → stop new → unquiesce. The route cannot change
-atomically with the store; advancing first means the gap has no writer rather than two.
+## Hand-over
+**Only the active slot hands over.** The switch op, served by the active slot, appends its
+ledger entry and then, as the **last write of the same transaction**, advances the row: set
+slot to the other one, epoch + 1, where epoch = the value in the signed op arguments (never read
+fresh by the bus). A failed ledger write rolls both back. No exception to the server rule is
+needed. The op is permitted under quiesce. The server cannot check the admin signature.
 
-## To settle in review
-1. A fenced slot still records nonces and journal for switch ops (quiesce renewals). Before the
-   advance the old slot is active, so those pass. After it, renewals for the old slot are refused:
-   they must be served by the new slot, or dropped because the fence replaces them. Proposed: the
-   driver stops renewing once the advance succeeds.
-2. A fenced slot cannot write even its refusal records. Proposed: accept; log only.
-3. Any bus state written outside this database (blobs or other backends) is not fenced; the build
-   must list them or show there are none.
-4. Callers of `fenced`: the bus maps it to `store_unavailable`, retry_after 1.
+Forward: quiesce old → start new (probe with `info` only: authenticated ops write a nonce and are
+refused) → ask **old** to advance → flip route → stop old → unquiesce.
+Flip-back: ask **new** (active) to advance to old → route old → stop new → unquiesce.
+Quiesce renewals stop after the advance. Unquiesce goes to the active slot, naming the held slot;
+the build must prove that path. An unreleased row expires at `until`.
+
+## Recovery
+- `info` also reports the fence slot and epoch. **The route follows the row.**
+- Advance answer lost: read the row. Never assume; a resend with the old epoch changes nothing.
+- Driver dies after the advance, before the flip: no writer is served until a rerun or the
+  operator reads the row and flips the route (or hands back). Outage, not two writers.
+- **New slot dead after the advance:** it cannot hand back. e42da80b requires the driver to start
+  a flip-back within 90 s, so it needs its own path. Proposed: a driver store token with no slot
+  and one grant, for the advance statement only (compare-and-set on epoch). This is a new
+  credential and needs a ruling. Without it, this case is a manual operator step.
+
+## Costs accepted
+A fenced slot cannot record nonces, counters, refusals or tamper entries. Its requests fail at
+the nonce write (fail closed, so no replay is admitted), but those latches and records are lost;
+only the log remains. `fenced` reaches the bus as an error string and maps to `store_unavailable`,
+retry_after 1, like any store error; matching the string affects logging only.
 
 ## Evidence required
-Server tests: stale slot, stale epoch, no `slot` claim, forged slot in body, batch with one bad
-step (nothing written), open stream across an advance, A→B→A, unarmed unchanged. Build-service
-rows green. goldcloaks rehearses "driver dies after the flip" in bus-shadow and shows the old
-slot's write refused.
+Server tests: non-active slot, no `slot` claim, slot in body ignored, each allowed open statement,
+batch and stream with a refused write, baton resumed by the other slot, stale-epoch advance,
+armed with row missing, re-arm epoch, unarmed unchanged. End to end through Spin, in the build
+service: new slot starts and answers `info` before the advance; its write is refused; forward;
+flip-back with the old slot fenced; lost advance answer; failed ledger write; `fenced` as the
+guest sees it. goldcloaks rehearses "driver dies after the flip" in bus-shadow.
+
+This note does not unblock production switching.
