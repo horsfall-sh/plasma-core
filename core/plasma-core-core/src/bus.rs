@@ -6343,6 +6343,52 @@ mod tests {
         });
     }
 
+    /// A-167: a switch op whose ledger entry cannot be written fails the call.
+    #[test]
+    fn a_switch_op_that_cannot_be_ledgered_fails() {
+        block_on(async {
+            let adm = admins();
+            let s = ident("switch", 3);
+            let mut reg = MemRegistry::default();
+            reg.append_entry(
+                registry::SUBJECT_ADMINS,
+                registry::entry_hash(&adm.bootstrap),
+                adm.bootstrap.clone(),
+                None,
+            )
+            .await
+            .unwrap();
+            let e = testkit::enrol_entry(BUS, &adm, &s, T0 - 3600);
+            reg.append_entry(s.name, registry::entry_hash(&e), e, None)
+                .await
+                .unwrap();
+            let mut bus = Bus::new(
+                Config::new(BUS, registry::entry_hash(&adm.bootstrap)),
+                SigningKey::from_bytes(&[0xee; 32]),
+                (
+                    plasma_core_store::mem::MemQueue::with_epoch(T0 - 3600),
+                    plasma_core_store::mem::MemBlob::default(),
+                    plasma_core_store::mem::MemPayload::default(),
+                    DownLedger::default(),
+                    MemCounter::default(),
+                    reg,
+                ),
+            );
+            bus.cfg.slot = Some(Slot::Blue);
+            bus.cfg.switchers = vec!["switch".into()];
+            bus.ledger.down = true;
+            let q = quiesce_args("blue", 1, T0 + 20);
+            let r = bus.handle("quiesce", &request(&s, q, 1, T0), T0, "t").await;
+            assert_eq!(r.code().as_deref(), Some("store_unavailable"), "{r:?}");
+            let release = Args::Unquiesce {
+                slot: "blue".into(),
+                session: [1; 16],
+            };
+            let r = bus.handle("unquiesce", &request(&s, release, 2, T0 + 1), T0 + 1, "t").await;
+            assert_eq!(r.code().as_deref(), Some("store_unavailable"), "{r:?}");
+        });
+    }
+
     /// F-166 (security MED): a tamper refusal is the same whether or not the ledger took its
     /// security entry, so a caller never learns that the tamper went unrecorded.
     #[test]
