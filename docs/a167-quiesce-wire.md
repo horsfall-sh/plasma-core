@@ -91,4 +91,9 @@ are gone, the grant lapses within 30 s and the old backend can write while the n
 while new pods remain, the only path is the manual steps. No switch runs on the production bus
 until a store-side fence exists (the store records the active slot as an epoch, the switch
 advances it with the route flip, and writes from any other slot or epoch are refused whether or
-not the quiesce has lapsed). Shadow rehearsals may run before then.
+not the quiesce has lapsed). Shadow rehearsals may run before then. The quiesce also does not
+stop a call already past its gate: such a call can still write up to 30 s later (goldcloaks QA).
+
+**Rollback needs the trust fields.** `rollback` refuses a target that lacks any trust value, has an
+admin threshold under 2, or differs from the live backend. A backend built without those fields
+cannot be rolled back to with this tool.

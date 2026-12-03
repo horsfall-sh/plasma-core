@@ -257,8 +257,10 @@ func TestSwapStuckThenGoneFinishesFlipBack(t *testing.T) {
 
 func TestRollbackChecksTheTarget(t *testing.T) {
 	d, _ := driver(t, newFake("2"))
-	wire, schema, slot, other := 1, 3, "blue", 4
-	live := BackendInfo{BusID: "id", WireMajor: &wire, StoreSchema: &schema, Slot: &slot}
+	wire, schema, slot, other, two, one, seq := 1, 3, "blue", 4, 2, 1, 1
+	live := BackendInfo{BusID: "id", WireMajor: &wire, StoreSchema: &schema, Slot: &slot,
+		Trust: Trust{LedgerKey: "l", CheckpointKey: "c", WitnessKeys: []string{"w"},
+			Admins: []string{"a", "b", "c", "d"}, AdminThreshold: &two, AdminsSeq: &seq, AdminsHead: "h"}}
 	if err := d.Return(live, live, "blue"); err != nil {
 		t.Fatalf("same backend: %v", err)
 	}
@@ -272,6 +274,17 @@ func TestRollbackChecksTheTarget(t *testing.T) {
 		change(&back)
 		if err := d.Return(live, back, "blue"); err == nil {
 			t.Errorf("%s differs: accepted", name)
+		}
+	}
+	// Equal on both sides is not enough: absent or weak values are refused.
+	for name, trust := range map[string]Trust{
+		"empty":       {},
+		"threshold 1": func() Trust { w := live.Trust; w.AdminThreshold = &one; return w }(),
+	} {
+		weak := live
+		weak.Trust = trust
+		if err := d.Return(weak, weak, "blue"); err == nil {
+			t.Errorf("both %s: accepted", name)
 		}
 	}
 }

@@ -30,7 +30,8 @@ type AdminsPin struct {
 	Head string `json:"head"`
 }
 
-func (t Trust) check(pin AdminsPin) error {
+// complete refuses missing values and a threshold under 2.
+func (t Trust) complete() error {
 	switch {
 	case t.LedgerKey == "" || t.CheckpointKey == "" || len(t.WitnessKeys) == 0:
 		return errors.New("a loaded-key fingerprint is missing")
@@ -38,6 +39,15 @@ func (t Trust) check(pin AdminsPin) error {
 		return errors.New("an admin value is missing")
 	case *t.AdminThreshold < 2 || *t.AdminThreshold > len(t.Admins):
 		return fmt.Errorf("threshold %d of %d admins: want at least 2 and no more than the admins", *t.AdminThreshold, len(t.Admins))
+	}
+	return nil
+}
+
+func (t Trust) check(pin AdminsPin) error {
+	if err := t.complete(); err != nil {
+		return err
+	}
+	switch {
 	case pin.Seq < 1 || pin.Head == "":
 		return errors.New("the run file has no admins_pin")
 	case *t.AdminsSeq != pin.Seq || t.AdminsHead != pin.Head:
@@ -63,7 +73,7 @@ func (d *Driver) Upgrade(live, idle BackendInfo, slot string) error {
 
 // Return is the rollback check of the target. The run file's version, build and
 // pin describe the new backend, so the old one is held to the live one instead:
-// same bus, wire, store schema and trust values.
+// same bus, wire, store schema and trust values, which both must have in full.
 func (d *Driver) Return(live, back BackendInfo, to string) error {
 	for _, c := range []struct{ name, want, got string }{
 		{"back:wire_major", fmt.Sprint(*live.WireMajor), fmt.Sprint(*back.WireMajor)},
@@ -76,7 +86,9 @@ func (d *Driver) Return(live, back BackendInfo, to string) error {
 		}
 	}
 	res := Result{Name: "back:trust", Verdict: Pass, Read: "equal to live"}
-	if !reflect.DeepEqual(live.Trust, back.Trust) {
+	if err := errors.Join(live.Trust.complete(), back.Trust.complete()); err != nil {
+		res.Verdict, res.Read = Fail, err.Error()
+	} else if !reflect.DeepEqual(live.Trust, back.Trust) {
 		res.Verdict, res.Read = Fail, "keys or admin set differ from the live backend"
 	}
 	return d.check(res)
