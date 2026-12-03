@@ -558,8 +558,14 @@ mod tests {
         )
         .unwrap();
         let s = Settings::resolve_with(home.clone(), &Flags::default(), false).unwrap();
-        assert_eq!((s.migration, s.buses.len(), s.send_on.as_str()), (Migration::Skipped, 1, "bid"));
-        assert!(!std::fs::read_to_string(config_path(&home)).unwrap().contains("schema"), "untouched");
+        assert_eq!(
+            (s.migration, s.buses.len(), s.send_on.as_str()),
+            (Migration::Skipped, 1, "bid")
+        );
+        assert!(
+            !std::fs::read_to_string(config_path(&home)).unwrap().contains("schema"),
+            "untouched"
+        );
         assert!(!home.join("config.lock").exists());
         let s = Settings::resolve(home.clone(), &Flags::default()).unwrap();
         assert!(matches!(s.migration, Migration::Migrated { .. }), "{:?}", s.migration);
@@ -567,7 +573,10 @@ mod tests {
         assert_eq!(s.buses[0].state, BusState::Dual);
         let s = Settings::resolve(home.clone(), &Flags::default()).unwrap();
         assert_eq!(s.migration, Migration::Current);
-        let f = Flags { bus_id: Some("other".into()), ..Flags::default() };
+        let f = Flags {
+            bus_id: Some("other".into()),
+            ..Flags::default()
+        };
         let e = Settings::resolve(home.clone(), &f).err().unwrap();
         assert!(e.contains("schema 2"), "{e}");
         let _ = std::fs::remove_dir_all(&home);

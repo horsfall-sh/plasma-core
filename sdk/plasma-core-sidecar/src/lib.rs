@@ -21,6 +21,8 @@ pub mod config;
 pub mod fault;
 pub mod mcp;
 pub mod quiesce;
+pub mod readback;
+pub mod readonly;
 pub mod render;
 pub mod rpc;
 pub mod selfcheck;
@@ -28,8 +30,6 @@ pub mod selfupdate;
 pub mod settings;
 pub mod socket;
 pub mod tools;
-pub mod readback;
-pub mod readonly;
 pub mod update;
 
 pub use config::Config;

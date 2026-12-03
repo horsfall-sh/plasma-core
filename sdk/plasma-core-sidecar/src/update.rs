@@ -37,8 +37,8 @@ use rustix::fs::{MemfdFlags, SealFlags};
 use crate::quiesce::{Deferred, Gate, Plan};
 use crate::selfcheck::{MCP_RESUME_FLAG, OK_PREFIX};
 use crate::selfupdate::{
-    self, compare_versions, handover_env, install, keep_bak, restore_name, ExecPlan, FileId, HeldBinary, McpResume, UpdateError,
-    CARRY_MAX, ENV_MCP_RESUME, ENV_UPGRADE_FROM,
+    self, CARRY_MAX, ENV_MCP_RESUME, ENV_UPGRADE_FROM, ExecPlan, FileId, HeldBinary, McpResume, UpdateError,
+    compare_versions, handover_env, install, keep_bak, restore_name,
 };
 
 /// Step 2's cap.
@@ -324,7 +324,8 @@ pub fn client(
         if n > 0 {
             std::thread::sleep(wait);
         }
-        let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("connect {}: {e}", socket.display()))?;
+        let stream = std::os::unix::net::UnixStream::connect(socket)
+            .map_err(|e| format!("connect {}: {e}", socket.display()))?;
         let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": METHOD, "params": params});
         (&stream)
             .write_all(format!("{req}\n").as_bytes())

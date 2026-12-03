@@ -138,9 +138,19 @@ fn an_upgrade_runs_steps_one_to_six_and_hands_over() {
         |held, plan| {
             // The exec sees the verified bytes and the original argv; this stand-in fails it.
             assert_eq!(held.sha256(), sha);
-            assert_eq!(fs::read(&exe).unwrap(), fs::read(env!("CARGO_BIN_EXE_plasma-core-sidecar")).unwrap());
+            assert_eq!(
+                fs::read(&exe).unwrap(),
+                fs::read(env!("CARGO_BIN_EXE_plasma-core-sidecar")).unwrap()
+            );
             let keys: Vec<_> = plan.env.iter().map(|(k, _)| k.to_str().unwrap().to_string()).collect();
-            for k in [ENV_LISTEN_FD, ENV_LOCK_FD, ENV_STDIN_CARRY, ENV_MCP_RESUME, ENV_UPGRADE_FROM, "KEEP"] {
+            for k in [
+                ENV_LISTEN_FD,
+                ENV_LOCK_FD,
+                ENV_STDIN_CARRY,
+                ENV_MCP_RESUME,
+                ENV_UPGRADE_FROM,
+                "KEEP",
+            ] {
                 assert!(keys.iter().any(|x| x == k), "{k} missing from {keys:?}");
             }
             assert_eq!(plan.argv, vec![OsString::from("x-sidecar"), OsString::from("run")]);
@@ -157,13 +167,18 @@ fn an_upgrade_runs_steps_one_to_six_and_hands_over() {
     let seen = seen.expect("exec reached");
     let up = seen.env.iter().find(|(k, _)| k == ENV_UPGRADE_FROM).unwrap();
     let bak = d.0.join("x-sidecar.0.0.1.bak");
-    assert_eq!(std::path::Path::new(&up.1), bak, "step 7 reads this as the absolute .bak path");
+    assert_eq!(
+        std::path::Path::new(&up.1),
+        bak,
+        "step 7 reads this as the absolute .bak path"
+    );
     assert!(std::path::Path::new(&up.1).is_absolute());
     // The exec failed: the name is the old bytes again, so is the .bak, and the gate is open.
     assert_eq!(fs::read(&exe).unwrap(), old_bytes);
     assert_eq!(fs::read(d.0.join("x-sidecar.0.0.1.bak")).unwrap(), old_bytes);
     assert!(!new.exists(), "the .new was renamed over the name");
-    gate.quiesce(&Plan::default(), || true).expect("the gate was resumed, so it can quiesce again");
+    gate.quiesce(&Plan::default(), || true)
+        .expect("the gate was resumed, so it can quiesce again");
 }
 
 #[test]
@@ -175,17 +190,30 @@ fn a_downgrade_is_refused_unless_it_is_a_rollback() {
     let f = fds(&d);
     let h = host(&exe, "999.0.0", &f);
     let gate = Gate::new(None);
-    let r = drive(&req(&new, sha, NEW, false), &h, &gate, &Plan::default(), || true, |_, _| {
-        panic!("no exec on a refused downgrade")
-    });
+    let r = drive(
+        &req(&new, sha, NEW, false),
+        &h,
+        &gate,
+        &Plan::default(),
+        || true,
+        |_, _| panic!("no exec on a refused downgrade"),
+    );
     assert!(matches!(r, Refused::Downgrade { .. }), "{r}");
     assert_eq!(fs::read(&exe).unwrap(), before, "nothing installed");
-    assert!(!d.0.join("x-sidecar.999.0.0.bak").exists(), "no .bak for a refused update");
+    assert!(
+        !d.0.join("x-sidecar.999.0.0.bak").exists(),
+        "no .bak for a refused update"
+    );
     assert!(new.exists());
     // The same request as a rollback goes through to the exec.
-    let r = drive(&req(&new, sha, NEW, true), &h, &gate, &Plan::default(), || true, |_, _| {
-        UpdateError::Exec(std::io::Error::other("stand-in"))
-    });
+    let r = drive(
+        &req(&new, sha, NEW, true),
+        &h,
+        &gate,
+        &Plan::default(),
+        || true,
+        |_, _| UpdateError::Exec(std::io::Error::other("stand-in")),
+    );
     assert!(matches!(r, Refused::Update(UpdateError::Exec(_))), "{r}");
 }
 
@@ -198,13 +226,24 @@ fn installing_from_a_bak_keeps_that_bak() {
     fs::rename(&new, &from).unwrap();
     let f = fds(&d);
     let h = host(&exe, "999.0.0", &f);
-    let r = drive(&req(&from, sha, NEW, true), &h, &Gate::new(None), &Plan::default(), || true, |_, _| {
-        assert!(from.exists(), "the .bak survives the install");
-        UpdateError::Exec(std::io::Error::other("stand-in"))
-    });
+    let r = drive(
+        &req(&from, sha, NEW, true),
+        &h,
+        &Gate::new(None),
+        &Plan::default(),
+        || true,
+        |_, _| {
+            assert!(from.exists(), "the .bak survives the install");
+            UpdateError::Exec(std::io::Error::other("stand-in"))
+        },
+    );
     assert!(matches!(r, Refused::Update(UpdateError::Exec(_))), "{r}");
     assert!(from.exists());
-    assert_eq!(fs::read(&exe).unwrap(), fs::read("/bin/sh").unwrap(), "the name is restored");
+    assert_eq!(
+        fs::read(&exe).unwrap(),
+        fs::read("/bin/sh").unwrap(),
+        "the name is restored"
+    );
 }
 
 #[test]
@@ -215,9 +254,14 @@ fn a_binary_that_reports_another_version_is_refused_before_anything_changes() {
     let (new, sha) = new_bin(&d);
     let f = fds(&d);
     let h = host(&exe, "0.0.1", &f);
-    let r = drive(&req(&new, sha, "3.0.0", false), &h, &Gate::new(None), &Plan::default(), || true, |_, _| {
-        panic!("no exec")
-    });
+    let r = drive(
+        &req(&new, sha, "3.0.0", false),
+        &h,
+        &Gate::new(None),
+        &Plan::default(),
+        || true,
+        |_, _| panic!("no exec"),
+    );
     assert!(matches!(r, Refused::VersionMismatch { .. }), "{r}");
     assert_eq!(fs::read(&exe).unwrap(), before);
     assert!(!d.0.join("x-sidecar.0.0.1.bak").exists());
@@ -231,9 +275,14 @@ fn a_wrong_sha_never_reaches_selfcheck() {
     sha[0] ^= 1;
     let f = fds(&d);
     let h = host(&exe, "0.0.1", &f);
-    let r = drive(&req(&new, sha, NEW, false), &h, &Gate::new(None), &Plan::default(), || true, |_, _| {
-        panic!("no exec")
-    });
+    let r = drive(
+        &req(&new, sha, NEW, false),
+        &h,
+        &Gate::new(None),
+        &Plan::default(),
+        || true,
+        |_, _| panic!("no exec"),
+    );
     assert!(matches!(r, Refused::Update(UpdateError::Sha256Mismatch { .. })), "{r}");
 }
 
@@ -245,11 +294,20 @@ fn an_open_journal_defers_without_installing_and_reopens() {
     let f = fds(&d);
     let h = host(&exe, "0.0.1", &f);
     let gate = Gate::new(None);
-    let r = drive(&req(&new, sha, NEW, false), &h, &gate, &Plan::default(), || false, |_, _| {
-        panic!("no exec while a journal transaction is open")
-    });
+    let r = drive(
+        &req(&new, sha, NEW, false),
+        &h,
+        &gate,
+        &Plan::default(),
+        || false,
+        |_, _| panic!("no exec while a journal transaction is open"),
+    );
     assert!(matches!(r, Refused::Deferred(_)), "{r}");
-    assert_eq!(fs::read(&exe).unwrap(), fs::read("/bin/sh").unwrap(), "nothing installed");
+    assert_eq!(
+        fs::read(&exe).unwrap(),
+        fs::read("/bin/sh").unwrap(),
+        "nothing installed"
+    );
     assert!(new.exists(), "a retry finds the .new");
     gate.quiesce(&Plan::default(), || true).expect("serving again");
 }
@@ -267,7 +325,10 @@ mod request_and_client {
         let exe = Path::new("/opt/w/x-sidecar");
         let ok = serde_json::json!({"file": "/opt/w/x-sidecar.new", "sha256": SHA, "version": "1.2.3"});
         let r = request_from_params(&ok, exe).unwrap();
-        assert_eq!((r.version.as_str(), r.rollback, r.sha256[0], r.sha256[31]), ("1.2.3", false, 0x00, 0xff));
+        assert_eq!(
+            (r.version.as_str(), r.rollback, r.sha256[0], r.sha256[31]),
+            ("1.2.3", false, 0x00, 0xff)
+        );
         let with = |k: &str, v: serde_json::Value| {
             let mut p = ok.clone();
             p[k] = v;
@@ -347,7 +408,15 @@ mod readback {
         assert!(v["started_unix"].as_u64().unwrap() > 1_700_000_000);
         use plasma_core_sidecar::readback::parse_previous;
         assert_eq!(parse_previous("/opt/w/x-sidecar.1.2.3.bak").unwrap().0, "1.2.3");
-        for bad in ["x-sidecar.1.bak", "/opt/w/x-sidecar.bak", "/opt/w/x-sidecar..bak", "/opt/w/x-sidecar.1/../2.bak", "/opt/w/.1.bak", "/opt/w/x-sidecar.1.2", ""] {
+        for bad in [
+            "x-sidecar.1.bak",
+            "/opt/w/x-sidecar.bak",
+            "/opt/w/x-sidecar..bak",
+            "/opt/w/x-sidecar.1/../2.bak",
+            "/opt/w/.1.bak",
+            "/opt/w/x-sidecar.1.2",
+            "",
+        ] {
             assert!(parse_previous(bad).is_none(), "{bad}");
         }
         let m = plasma_core_sidecar::readback::message("UPDATED");
@@ -366,9 +435,14 @@ fn the_selfcheck_child_checks_the_hosts_home_not_the_ambient_one() {
     let f = fds(&d);
     let mut h = host(&exe, "0.0.1", &f);
     h.home = d.0.join("no-such-home");
-    let r = drive(&req(&new, sha, NEW, false), &h, &Gate::new(None), &Plan::default(), || true, |_, _| {
-        panic!("no exec")
-    });
+    let r = drive(
+        &req(&new, sha, NEW, false),
+        &h,
+        &Gate::new(None),
+        &Plan::default(),
+        || true,
+        |_, _| panic!("no exec"),
+    );
     assert!(matches!(r, Refused::Update(UpdateError::Selfcheck(_))), "{r}");
     assert_eq!(fs::read(&exe).unwrap(), before);
 }
