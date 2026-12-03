@@ -209,13 +209,13 @@ impl Dispatch for Proxy {
             .rx
             .recv()
             .map_err(|_| RpcError::new(INTERNAL_ERROR, "sidecar is shutting down"))?;
-        if let (true, Some(slot), Ok(v)) = (is_init, &self.session, &answer) {
-            if let Ok(mut g) = slot.lock() {
-                *g = Some(McpResume {
-                    protocol_version: plasma_core_sidecar::mcp::PROTOCOL_VERSION.to_string(),
-                    capabilities: v.get("capabilities").cloned().unwrap_or(serde_json::json!({})),
-                });
-            }
+        if let (true, Some(slot), Ok(v)) = (is_init, &self.session, &answer)
+            && let Ok(mut g) = slot.lock()
+        {
+            *g = Some(McpResume {
+                protocol_version: plasma_core_sidecar::mcp::PROTOCOL_VERSION.to_string(),
+                capabilities: v.get("capabilities").cloned().unwrap_or(serde_json::json!({})),
+            });
         }
         answer
     }
