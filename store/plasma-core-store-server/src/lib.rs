@@ -36,9 +36,9 @@ pub mod streams;
 use auth::{Authenticated, Identity, Keys};
 use protocol::{
     Batch, BatchResult, Col, Cond, CursorEntry, CursorHead, CursorReq, Error, PipelineReq, PipelineResp, Stmt,
-    StreamReq, StreamResp, StreamResult,
+    StreamReq, StreamResp, StreamResult, Value,
 };
-use sql::{Allowlist, Grant};
+use sql::{Allowlist, FenceClass, Grant};
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -104,9 +104,12 @@ pub struct Config {
     pub identities: Identities,
     pub database_name: String,
     pub max_streams: usize,
+    /// A-167: arm the fence regardless of the database, so a lost marker cannot disarm it.
+    pub require_fence: bool,
 }
 
 pub struct Server {
+    require_fence: bool,
     db: turso::Database,
     allow: Allowlist,
     /// Swapped wholesale by `SIGHUP`, so revoking an identity costs a signal rather than a
@@ -170,7 +173,60 @@ impl Server {
             identities_path,
             streams: Mutex::new(Streams::new(cfg.max_streams)),
             database_name: cfg.database_name,
+            require_fence: cfg.require_fence,
         })
+    }
+
+    /// Operator path (never on the wire): make `slot` the active writer and set the marker.
+    /// `epoch` must be higher than any this database has used.
+    pub fn fence_arm(&self, slot: &str, epoch: i64) -> Result<(), Error> {
+        if slot != "blue" && slot != "green" {
+            return Err(Error::new("fenced", "slot must be blue or green"));
+        }
+        let conn = self.db.connect().map_err(|e| exec::engine_error(&e))?;
+        control(
+            &conn,
+            "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL)",
+        )?;
+        control(&conn, "BEGIN IMMEDIATE")?;
+        let done = (|| {
+            let used = first(
+                &conn,
+                "SELECT MAX(epoch) FROM (SELECT epoch FROM fence UNION ALL SELECT value FROM meta WHERE key = 'fence_epoch')",
+                &[],
+            )?;
+            if matches!(used, Some(Value::Integer(used)) if used >= epoch) {
+                return Err(Error::new("fenced", "epoch already used"));
+            }
+            let args = [Value::Text { value: slot.into() }, Value::Integer(epoch)];
+            exec::run(
+                &conn,
+                "INSERT OR REPLACE INTO fence(id, slot, epoch) VALUES (1, ?1, ?2)",
+                &args,
+                false,
+            )?;
+            control(
+                &conn,
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('fence_armed', 1)",
+            )
+        })();
+        control(&conn, if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        done
+    }
+
+    /// Operator path: remove the marker and the row, keeping the highest epoch used.
+    pub fn fence_disarm(&self) -> Result<(), Error> {
+        let conn = self.db.connect().map_err(|e| exec::engine_error(&e))?;
+        control(&conn, "BEGIN IMMEDIATE")?;
+        let done = [
+            "INSERT OR REPLACE INTO meta(key, value) SELECT 'fence_epoch', epoch FROM fence WHERE id = 1",
+            "DELETE FROM fence",
+            "DELETE FROM meta WHERE key = 'fence_armed'",
+        ]
+        .iter()
+        .try_for_each(|sql| control(&conn, sql));
+        control(&conn, if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        done
     }
 
     /// The audience every token presented to this server must carry.
@@ -254,7 +310,7 @@ impl Server {
     }
 
     /// A new connection for a new stream, with the pragmas and the busy timeout set.
-    fn new_stream(&self, identity: &Identity) -> Result<Stream, Error> {
+    fn new_stream(&self, identity: &Identity, slot: Option<&str>) -> Result<Stream, Error> {
         if self.streams.lock().expect("stream table").is_full() {
             return Err(Error::new("PLASMA_CORE_REFUSED", BatonError::TooMany.message()));
         }
@@ -265,6 +321,8 @@ impl Server {
         Ok(Stream {
             conn,
             identity: identity.clone(),
+            slot: slot.map(str::to_string),
+            fenced: Default::default(),
             last_used: Instant::now(),
         })
     }
@@ -300,7 +358,7 @@ impl Server {
             return http::Response::text(403, &format!("not permitted: {grant}"));
         }
 
-        let stream = match self.resume(req.baton.as_deref(), &who.identity) {
+        let stream = match self.resume(req.baton.as_deref(), who) {
             Ok(s) => s,
             Err(e) => return self.one_error(e),
         };
@@ -401,7 +459,7 @@ impl Server {
         if let Some(grant) = self.permission_gap(req.batch.steps.iter().map(|s| &s.stmt), who) {
             return http::Response::text(403, &format!("not permitted: {grant}"));
         }
-        let stream = match self.resume(req.baton.as_deref(), &who.identity) {
+        let stream = match self.resume(req.baton.as_deref(), who) {
             Ok(s) => s,
             Err(e) => return self.cursor_body(None, vec![CursorEntry::Error { error: e.message }]),
         };
@@ -514,15 +572,16 @@ impl Server {
     }
 
     /// Resume the stream a baton names, or open a new one when there is no baton.
-    fn resume(&self, baton: Option<&str>, who: &Identity) -> Result<Stream, Error> {
+    fn resume(&self, baton: Option<&str>, who: &Authenticated) -> Result<Stream, Error> {
+        let slot = who.slot.as_deref();
         match baton {
             Some(baton) => {
                 let mut table = self.streams.lock().expect("stream table");
                 table
-                    .take(baton, who)
+                    .take(baton, &who.identity, slot)
                     .map_err(|e: BatonError| Error::new("PLASMA_CORE_NO_STREAM", e.message()))
             }
-            None => self.new_stream(who),
+            None => self.new_stream(&who.identity, slot),
         }
     }
 
@@ -580,7 +639,64 @@ impl Server {
             return Err(Error::new("PLASMA_CORE_REFUSED", refused.0));
         }
         let want_rows = stmt.want_rows.unwrap_or(true);
-        exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows)
+        self.run_fenced(stream, stmt, want_rows)
+    }
+
+    /// A-167 store fence. Unarmed (no `meta.fence_armed` and no `fence` row) runs as before.
+    /// Armed, a write needs the stream's slot to be the row's slot, decided under the write lock:
+    /// an open transaction holds it (`BEGIN IMMEDIATE`), an autocommit write is wrapped in one.
+    fn run_fenced(&self, stream: &Stream, stmt: &Stmt, want_rows: bool) -> Result<exec::Executed, Error> {
+        let run = || exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows);
+        // a rollback is always allowed
+        if stmt
+            .sql
+            .trim_start()
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("ROLLBACK"))
+        {
+            return run();
+        }
+        if stream.fenced.get() {
+            return Err(Error::new(
+                "fenced",
+                "fenced: an earlier statement on this stream was refused",
+            ));
+        }
+        let class = self.allow.fence_class(&stmt.sql);
+        if class == FenceClass::Free || !(self.require_fence || fence_armed(&stream.conn)?) {
+            return run();
+        }
+        let own_tx = stream.conn.is_autocommit().map_err(|e| exec::engine_error(&e))?;
+        if own_tx {
+            control(&stream.conn, "BEGIN IMMEDIATE")?;
+        }
+        let allowed = match &class {
+            FenceClass::Index(name) => index_exists(&stream.conn, name),
+            _ => Ok(false),
+        }
+        .and_then(|noop| Ok(noop || (stream.slot.is_some() && active_slot(&stream.conn)? == stream.slot)));
+        let out = match allowed {
+            Ok(true) => run(),
+            Ok(false) => {
+                stream.fenced.set(true);
+                Err(Error::new("fenced", "fenced: this slot is not the active writer"))
+            }
+            // unreadable fence state refuses
+            Err(e) => {
+                stream.fenced.set(true);
+                Err(e)
+            }
+        };
+        if stream.fenced.get() {
+            // nothing of a refused transaction is committed
+            control(&stream.conn, "ROLLBACK")?;
+        } else if own_tx {
+            let end = control(&stream.conn, if out.is_ok() { "COMMIT" } else { "ROLLBACK" });
+            if out.is_ok() {
+                end?;
+            }
+        }
+        out
     }
 
     fn one_error(&self, error: Error) -> http::Response {
@@ -604,6 +720,48 @@ impl Server {
 }
 
 // ---- small shared helpers ------------------------------------------------------------------
+
+fn control(conn: &turso::Connection, sql: &str) -> Result<(), Error> {
+    exec::run(conn, sql, &[], false).map(|_| ())
+}
+
+fn first(conn: &turso::Connection, sql: &str, args: &[Value]) -> Result<Option<Value>, Error> {
+    let done = exec::run(conn, sql, args, true)?;
+    Ok(done.rows.into_iter().next().and_then(|r| r.into_iter().next()))
+}
+
+fn schema_has(conn: &turso::Connection, kind: &str, name: &str) -> Result<bool, Error> {
+    let sql = "SELECT 1 FROM sqlite_schema WHERE type = ?1 AND name = ?2";
+    let args = [Value::Text { value: kind.into() }, Value::Text { value: name.into() }];
+    Ok(first(conn, sql, &args)?.is_some())
+}
+
+fn table_exists(conn: &turso::Connection, name: &str) -> Result<bool, Error> {
+    schema_has(conn, "table", name)
+}
+
+fn index_exists(conn: &turso::Connection, name: &str) -> Result<bool, Error> {
+    schema_has(conn, "index", name)
+}
+
+/// The row's slot; `None` when there is no readable row.
+fn active_slot(conn: &turso::Connection) -> Result<Option<String>, Error> {
+    if !table_exists(conn, "fence")? {
+        return Ok(None);
+    }
+    Ok(match first(conn, "SELECT slot FROM fence WHERE id = 1", &[])? {
+        Some(Value::Text { value }) => Some(value),
+        _ => None,
+    })
+}
+
+/// Armed when the marker or the row is there: a marker with no row refuses every write.
+fn fence_armed(conn: &turso::Connection) -> Result<bool, Error> {
+    if table_exists(conn, "meta")? && first(conn, "SELECT 1 FROM meta WHERE key = 'fence_armed'", &[])?.is_some() {
+        return Ok(true);
+    }
+    Ok(active_slot(conn)?.is_some())
+}
 
 /// Seconds since the Unix epoch. A clock that is before the epoch is a broken clock, and token
 /// checks would be meaningless, so it is treated as 0 and every token then looks expired.

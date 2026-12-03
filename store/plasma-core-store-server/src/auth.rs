@@ -86,6 +86,8 @@ pub struct Authenticated {
     pub identity: Identity,
     /// The `cap` claim, parsed. Never empty — an empty `cap` refuses the token.
     pub grants: Vec<Grant>,
+    /// The `slot` claim: `blue` or `green`. A-167 store fence (docs/design/a167-store-fence.md).
+    pub slot: Option<String>,
 }
 
 impl Authenticated {
@@ -193,6 +195,8 @@ impl Keys {
             nbf: Option<i64>,
             #[serde(default)]
             iat: Option<i64>,
+            #[serde(default)]
+            slot: Option<String>,
         }
 
         let mut parts = token.split('.');
@@ -250,9 +254,14 @@ impl Keys {
             // as a slip of the keyboard.
             grants.push(Grant::parse(entry).ok_or(AuthError::NoCapabilities)?);
         }
+        // a slot we cannot read refuses the token, as a grant we cannot read does
+        if claims.slot.as_deref().is_some_and(|s| s != "blue" && s != "green") {
+            return Err(AuthError::Malformed);
+        }
         Ok(Authenticated {
             identity: Identity(claims.sub),
             grants,
+            slot: claims.slot,
         })
     }
 }

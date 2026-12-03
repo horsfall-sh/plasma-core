@@ -122,6 +122,7 @@ fn spawn(name: &str, max_streams: usize, on_disk: bool) -> World {
             },
             database_name: DATABASE.to_string(),
             max_streams,
+            require_fence: false,
         })
         .expect("the server opens"),
     );

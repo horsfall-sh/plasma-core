@@ -79,6 +79,15 @@ retry_after 1, like any store error; matching the string affects logging only.
 - A refused write inside a batch or stream leaves nothing committed.
 - The unquiesce-via-active path is proven.
 
+## Slice 1 as built (store server)
+
+- The flag is `PLASMA_CORE_STORE_REQUIRE_FENCE=1` (the server is configured by environment only).
+- Condition (c): `CREATE INDEX IF NOT EXISTS` runs for a non-active slot only when that index
+  already exists, so it is a no-op there; otherwise it is refused `fenced`.
+- A refusal rolls the stream's transaction back and nothing but ROLLBACK runs on it afterwards.
+- `Server::fence_arm` / `fence_disarm` are the operator path; the tool that calls them is slice 2,
+  as are the advance statement and the `info` fields.
+
 ## Evidence required
 Server tests: non-active slot, no `slot` claim, slot in body ignored, each allowed open statement,
 batch and stream with a refused write, baton resumed by the other slot, stale-epoch advance,

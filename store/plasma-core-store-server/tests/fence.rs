@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! A-167 store fence (docs/design/a167-store-fence.md): only the slot the fence row names writes.
+
+mod rig;
+
+use rig::{Arg, Cursor, IDENTITY, World, now, world};
+
+const WRITE: &str =
+    "INSERT INTO meta(key, value) VALUES ('checkpoint', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+const READ: &str = "SELECT value FROM meta WHERE key = 'checkpoint'";
+
+fn token(w: &World, slot: Option<&str>) -> String {
+    let cap = serde_json::to_string(&World::bus_caps()).expect("caps");
+    let slot = slot.map(|s| format!(r#","slot":"{s}""#)).unwrap_or_default();
+    let claims = format!(
+        r#"{{"sub":"{IDENTITY}","aud":"{}","exp":{},"cap":{cap}{slot}}}"#,
+        w.audience(),
+        now() + 3600
+    );
+    w.raw_jwt(&w.signer, r#"{"alg":"EdDSA","typ":"JWT"}"#, &claims)
+}
+
+fn run(w: &World, token: &str, baton: Option<&str>, sql: &str, args: &[Arg]) -> Cursor {
+    w.cursor_as(token, baton, sql, args)
+}
+
+fn write(w: &World, token: &str, value: i64) -> Cursor {
+    run(w, token, None, WRITE, &[Arg::Int(value)])
+}
+
+fn stored(w: &World, token: &str) -> i64 {
+    run(w, token, None, READ, &[]).one_int()
+}
+
+fn armed(name: &str) -> (World, String, String) {
+    let w = world(name);
+    w.apply_schema();
+    let blue = token(&w, Some("blue"));
+    let green = token(&w, Some("green"));
+    assert_eq!(write(&w, &blue, 1).error(), None);
+    w.server.fence_arm("blue", 1).expect("arm");
+    (w, blue, green)
+}
+
+#[test]
+fn unarmed_writes_are_unchanged() {
+    let w = world("fence_unarmed");
+    w.apply_schema();
+    let plain = token(&w, None);
+    assert_eq!(write(&w, &plain, 7).error(), None);
+    assert_eq!(stored(&w, &plain), 7);
+}
+
+#[test]
+fn only_the_row_slot_writes() {
+    let (w, blue, green) = armed("fence_row_slot");
+    assert_eq!(write(&w, &blue, 2).error(), None);
+    assert_eq!(write(&w, &green, 3).code(), Some("fenced"));
+    assert_eq!(write(&w, &token(&w, None), 4).code(), Some("fenced"));
+    assert_eq!(stored(&w, &green), 2);
+}
+
+#[test]
+fn a_fenced_slot_still_opens_and_reads() {
+    let (w, _, green) = armed("fence_open");
+    for sql in plasma_core_store::sql::SCHEMA {
+        assert_eq!(run(&w, &green, None, sql, &[]).error(), None, "{sql}");
+    }
+    let stamp = "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_v', 53)";
+    assert_eq!(run(&w, &green, None, stamp, &[]).error(), None);
+    let stamp = "INSERT OR IGNORE INTO meta(key, value) VALUES ('nonce_epoch', ?1)";
+    assert_eq!(run(&w, &green, None, stamp, &[Arg::Int(1)]).error(), None);
+    let begun = run(&w, &green, None, "BEGIN IMMEDIATE", &[]);
+    assert_eq!(begun.error(), None);
+    let baton = begun.baton.expect("baton");
+    assert_eq!(run(&w, &green, Some(&baton), "COMMIT", &[]).error(), None);
+}
+
+#[test]
+fn a_refused_write_leaves_the_transaction_uncommitted() {
+    let (w, _, green) = armed("fence_tx");
+    let begun = run(&w, &green, None, "BEGIN IMMEDIATE", &[]);
+    let refused = run(&w, &green, begun.baton.as_deref(), WRITE, &[Arg::Int(9)]);
+    assert_eq!(refused.code(), Some("fenced"));
+    if let Some(baton) = refused.baton {
+        assert!(run(&w, &green, Some(&baton), "COMMIT", &[]).error().is_some());
+    }
+    assert_eq!(stored(&w, &green), 1);
+}
+
+#[test]
+fn the_row_is_read_at_each_write() {
+    let (w, blue, green) = armed("fence_flip");
+    w.server.fence_arm("green", 2).expect("flip");
+    assert_eq!(write(&w, &blue, 5).code(), Some("fenced"));
+    assert_eq!(write(&w, &green, 6).error(), None);
+}
+
+#[test]
+fn a_baton_belongs_to_its_slot() {
+    let (w, blue, green) = armed("fence_baton");
+    let begun = run(&w, &blue, None, "BEGIN IMMEDIATE", &[]);
+    let body = rig::cursor_body(begun.baton.as_deref(), "COMMIT", &[]);
+    let (status, _) = w.post("/v3/cursor", Some(&green), &body);
+    assert_ne!(status, 200);
+}
+
+#[test]
+fn an_epoch_is_never_reused() {
+    let (w, blue, _) = armed("fence_epoch");
+    assert!(w.server.fence_arm("green", 1).is_err());
+    w.server.fence_disarm().expect("disarm");
+    assert_eq!(write(&w, &token(&w, None), 8).error(), None);
+    assert!(w.server.fence_arm("blue", 1).is_err());
+    w.server.fence_arm("blue", 2).expect("re-arm");
+    assert_eq!(write(&w, &blue, 9).error(), None);
+}
+
+#[test]
+fn an_unknown_slot_claim_is_no_token() {
+    let w = world("fence_bad_slot");
+    let body = rig::cursor_body(None, READ, &[]);
+    let (status, _) = w.post("/v3/cursor", Some(&token(&w, Some("red"))), &body);
+    assert_eq!(status, 401);
+}
