@@ -3,6 +3,7 @@
 //	bus-upgrade plan     <run file>             read only
 //	bus-upgrade apply    <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	                                            --shadow-record=<state.json> | --shadow
+//	                                            --quiesce-helper=<program> (also rollback)
 //	bus-upgrade rollback <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade teardown <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade status   <run file> <records>   read only
@@ -36,6 +37,7 @@ func run(ctx context.Context, args []string) error {
 	confirm := flags.String("yes-i-confirm", "", "the run id")
 	goID := flags.String("go", "", "bus message id of the lead's GO")
 	shadow := flags.String("shadow-record", "", "state.json of the shadow rollback of this image and tool")
+	helper := flags.String("quiesce-helper", "", "program that makes the signed quiesce calls")
 	rehearsal := flags.Bool("shadow", false, "this apply is the shadow rehearsal; the namespace name must contain shadow")
 	positional := []string{}
 	rest := args[1:]
@@ -64,6 +66,11 @@ func run(ctx context.Context, args []string) error {
 	}
 	d := &Driver{Run: rf, Exec: Run, Sleep: time.Sleep, Now: time.Now,
 		Log: func(r Result) { fmt.Println(r) }}
+	if *helper != "" {
+		tick := time.NewTicker(reassertEach)
+		defer tick.Stop()
+		d.Quiesce = helperQuiesce(d, *helper, tick.C)
+	}
 	live, err := d.LiveSlot(ctx)
 	if err != nil {
 		return err

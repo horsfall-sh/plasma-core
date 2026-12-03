@@ -1,0 +1,119 @@
+package main
+
+// The driver's half of quiesce wire format v1 (A-139 S5). A helper program makes
+// each signed call; this file keeps the session.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"time"
+)
+
+const (
+	quiesceFor   = 30 * time.Second
+	reassertEach = 10 * time.Second
+)
+
+// Hold is a quiesce in force.
+type Hold struct {
+	Check   func() error // nil only while the last assert is ok and unexpired
+	Release func() error
+}
+
+type quiesceReply struct {
+	OK      bool   `json:"ok"`
+	Until   int64  `json:"until"`
+	DrainMs int64  `json:"drain_ms"`
+	Error   string `json:"error"`
+}
+
+// helperQuiesce returns a Driver.Quiesce that calls `helper quiesce|unquiesce`.
+// Anything but an ok answer means "not quiesced".
+func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context.Context, string) (Hold, error) {
+	return func(ctx context.Context, slot string) (Hold, error) {
+		id := make([]byte, 16)
+		if _, err := rand.Read(id); err != nil {
+			return Hold{}, err
+		}
+		session := hex.EncodeToString(id)
+		assert := func() (quiesceReply, error) {
+			var r quiesceReply
+			rd := d.Exec(ctx, helper, "quiesce", "--slot", slot, "--session", session,
+				"--until", strconv.FormatInt(d.Now().Add(quiesceFor).Unix(), 10))
+			if rd.Err != nil {
+				return r, fmt.Errorf("quiesce call: %w", rd.Err)
+			}
+			if err := json.Unmarshal([]byte(rd.Out), &r); err != nil {
+				return r, fmt.Errorf("quiesce answer not parsed: %w", err)
+			}
+			if !r.OK || r.Until <= d.Now().Unix() {
+				return r, fmt.Errorf("not quiesced: %q until %d", r.Error, r.Until)
+			}
+			return r, nil
+		}
+		unquiesce := func() error {
+			rd := d.Exec(ctx, helper, "unquiesce", "--slot", slot, "--session", session)
+			var r quiesceReply
+			if rd.Err != nil || json.Unmarshal([]byte(rd.Out), &r) != nil || !r.OK {
+				return fmt.Errorf("unquiesce not confirmed (it expires by itself): %v %q", rd.Err, r.Error)
+			}
+			return nil
+		}
+		first, err := assert()
+		if err != nil {
+			// The call may have taken effect even when its answer was lost.
+			return Hold{}, errors.Join(err, unquiesce())
+		}
+		d.Sleep(time.Duration(first.DrainMs) * time.Millisecond)
+
+		var mu sync.Mutex
+		until, lost := first.Until, error(nil)
+		stop, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-stop:
+					return
+				case <-tick:
+				}
+				r, err := assert()
+				mu.Lock()
+				if err != nil {
+					lost = err // sticky: a gap means the old slot may have written
+				} else {
+					until = r.Until
+				}
+				mu.Unlock()
+			}
+		}()
+		check := func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if lost != nil {
+				return fmt.Errorf("quiesce lost: %w", lost)
+			}
+			if d.Now().Unix() >= until {
+				return errors.New("quiesce lost: expired")
+			}
+			return nil
+		}
+		var once sync.Once
+		var released error
+		release := func() error {
+			once.Do(func() {
+				close(stop)
+				<-done
+				released = errors.Join(check(), unquiesce())
+			})
+			return released
+		}
+		return Hold{Check: check, Release: release}, nil
+	}
+}

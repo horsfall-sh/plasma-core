@@ -28,9 +28,9 @@ type Driver struct {
 	Exec  func(ctx context.Context, name string, args ...string) Read
 	Sleep func(time.Duration)
 	Now   func() time.Time
-	// Quiesce holds the live slot and returns its release. A nil Quiesce stops
+	// Quiesce holds the live slot. A nil Quiesce stops
 	// the swap: the single-writer rule (A-139 S5) is not optional.
-	Quiesce func(ctx context.Context, slot string) (release func() error, err error)
+	Quiesce func(ctx context.Context, slot string) (Hold, error)
 	// AdminThreshold reads the admin threshold from the live bus (gate 6), from
 	// a verified chain. A nil reader fails the gate.
 	AdminThreshold func(ctx context.Context) (int, error)
@@ -188,7 +188,7 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 		return 0, err
 	}
 	start := d.Now()
-	release, err := d.Quiesce(ctx, from)
+	hold, err := d.Quiesce(ctx, from)
 	if err != nil {
 		return 0, fmt.Errorf("quiesce %s: %w", from, err)
 	}
@@ -198,7 +198,10 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 			return 0, errors.Join(cause, fmt.Errorf("FLIP BACK FAILED, the operator must act: %w", err))
 		}
 		back := d.wait("service back on "+from, func() error { return d.servedBy(ctx, from) })
-		return 0, errors.Join(cause, back, release())
+		return 0, errors.Join(cause, back, hold.Release())
+	}
+	if err := hold.Check(); err != nil {
+		return 0, errors.Join(err, hold.Release())
 	}
 	if err := d.flip(ctx, to); err != nil {
 		return flipBack(err)
@@ -209,12 +212,12 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	took := d.Now().Sub(start)
 	// The old slot stops before its quiesce is released, so it never writes again.
 	if err := d.scale(ctx, from, 0); err != nil {
-		return took, err
+		return took, errors.Join(err, hold.Release())
 	}
 	if err := d.wait(from+" gone", func() error { return d.noPods(ctx, from) }); err != nil {
-		return took, err
+		return took, errors.Join(err, hold.Release())
 	}
-	return took, release()
+	return took, hold.Release()
 }
 
 func (d *Driver) noPods(ctx context.Context, slot string) error {

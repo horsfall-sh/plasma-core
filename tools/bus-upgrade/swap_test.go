@@ -85,8 +85,9 @@ func driver(t *testing.T, f *fake) (*Driver, *int) {
 	return &Driver{Run: rf, Exec: f.exec,
 		Now:   func() time.Time { return now },
 		Sleep: func(d time.Duration) { now = now.Add(d) },
-		Quiesce: func(context.Context, string) (func() error, error) {
-			return func() error { released++; return nil }, nil
+		Quiesce: func(context.Context, string) (Hold, error) {
+			return Hold{Check: func() error { return nil },
+				Release: func() error { released++; return nil }}, nil
 		}}, &released
 }
 

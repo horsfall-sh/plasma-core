@@ -74,11 +74,11 @@ func TestNoTrafficChangeBeforeQuiesce(t *testing.T) {
 		}
 		return inner(ctx, name, args...)
 	}
-	d.Quiesce = func(context.Context, string) (func() error, error) {
+	d.Quiesce = func(context.Context, string) (Hold, error) {
 		if len(mutations) != 1 || !strings.Contains(mutations[0], "spinapp") {
 			t.Fatalf("before the quiesce: %q", mutations)
 		}
-		return nil, errors.New("refused")
+		return Hold{}, errors.New("refused")
 	}
 	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
 		t.Fatal("swapped without a quiesce")
