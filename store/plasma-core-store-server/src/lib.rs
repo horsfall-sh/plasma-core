@@ -198,7 +198,7 @@ impl Server {
             if matches!(used, Some(Value::Integer(used)) if used >= epoch) {
                 return Err(Error::new("fenced", "epoch already used"));
             }
-            let args = [Value::Text { value: slot.into() }, Value::Integer(epoch)];
+            let args = [Value::Text(slot.into()), Value::Integer(epoch)];
             exec::run(
                 &conn,
                 "INSERT OR REPLACE INTO fence(id, slot, epoch) VALUES (1, ?1, ?2)",
@@ -732,7 +732,7 @@ fn first(conn: &turso::Connection, sql: &str, args: &[Value]) -> Result<Option<V
 
 fn schema_has(conn: &turso::Connection, kind: &str, name: &str) -> Result<bool, Error> {
     let sql = "SELECT 1 FROM sqlite_schema WHERE type = ?1 AND name = ?2";
-    let args = [Value::Text { value: kind.into() }, Value::Text { value: name.into() }];
+    let args = [Value::Text(kind.into()), Value::Text(name.into())];
     Ok(first(conn, sql, &args)?.is_some())
 }
 
@@ -750,7 +750,7 @@ fn active_slot(conn: &turso::Connection) -> Result<Option<String>, Error> {
         return Ok(None);
     }
     Ok(match first(conn, "SELECT slot FROM fence WHERE id = 1", &[])? {
-        Some(Value::Text { value }) => Some(value),
+        Some(Value::Text(value)) => Some(value),
         _ => None,
     })
 }
