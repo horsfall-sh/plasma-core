@@ -714,14 +714,14 @@ impl Fold {
     }
 
     fn state(&mut self, msg: Option<&str>, what: &str, at: Option<i64>) {
-        if let Some(r) = msg.and_then(|m| self.records.get_mut(m)) {
-            // A repeated entry (a redelivery, a second notice) is one state, dated by the first.
-            if !r.states.iter().any(|s| s.what == what) {
-                r.states.push(State {
-                    what: what.to_owned(),
-                    at,
-                });
-            }
+        // A repeated entry (a redelivery, a second notice) is one state, dated by the first.
+        if let Some(r) = msg.and_then(|m| self.records.get_mut(m))
+            && !r.states.iter().any(|s| s.what == what)
+        {
+            r.states.push(State {
+                what: what.to_owned(),
+                at,
+            });
         }
     }
 

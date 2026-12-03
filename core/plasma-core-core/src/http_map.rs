@@ -28,6 +28,7 @@ pub const VARS: &[&str] = &[
     "ledger_key",
     "bootstrap_entries",
     "auditors",
+    "switchers",
     "hook_pinned",
     "checkpoint_key",
     "witness_keys",
@@ -129,6 +130,8 @@ where
     cfg.bootstrap_exempt = crate::view::entry_hashes(&bootstrap);
     // §10.3: who may read the ledger and submit checkpoints
     cfg.auditors = list(&optional("auditors", read("auditors").await)?);
+    // A-167: who may quiesce a slot; unset admits nobody
+    cfg.switchers = list(&optional("switchers", read("switchers").await)?);
     // A-135 M5: senders the sender check and the freeze never stop, besides the admins
     cfg.hook_pinned = list(&optional("hook_pinned", read("hook_pinned").await)?);
     if let Some(name) = cfg.reserved_auditor() {
@@ -203,6 +206,7 @@ where
         s @ ("blue" | "green") => Some(s.to_string()),
         other => return Err(config_invalid("slot", format!("{other:?} is not blue or green"))),
     };
+    cfg.slot = slot.as_deref().and_then(crate::quiesce::Slot::parse);
     Ok(Deployment {
         cfg,
         seed,
@@ -254,6 +258,7 @@ mod tests {
         ("ledger_key", HEX),
         ("bootstrap_entries", "a1b2, c3d4"),
         ("auditors", "carol, dave"),
+        ("switchers", "switch"),
         ("hook_pinned", "hook-owner"),
         ("checkpoint_key", "ck+0000+key"),
         ("witness_keys", "w1+0000+key, w2+0000+key"),
@@ -319,6 +324,7 @@ mod tests {
         assert_eq!(c.bootstrap_exempt, crate::view::entry_hashes(&d.bootstrap));
         assert_eq!(c.bootstrap_exempt.len(), 2);
         assert_eq!(c.auditors, ["carol", "dave"]);
+        assert_eq!(c.switchers, ["switch"]);
         assert_eq!(c.hook_pinned, ["hook-owner"]);
         assert_eq!(d.checkpoint_key, ["ck+0000+key"]);
         assert_eq!(d.witness_keys, ["w1+0000+key", "w2+0000+key"]);

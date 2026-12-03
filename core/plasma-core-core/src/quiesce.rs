@@ -55,7 +55,7 @@ pub const DRAIN_MS: u64 = 2000;
 /// A session id, chosen by the driver.
 pub type SessionId = [u8; 16];
 
-/// The caller's key: the fingerprint of its current signing key, as the bus computed it at
+/// The caller's key: the raw Ed25519 public key it signed with, as the bus resolved it at
 /// admit. Never taken from the request body.
 pub type KeyId = [u8; 32];
 
@@ -220,7 +220,12 @@ fn pruned(j: &Journal, now: i64) -> Journal {
     let from = now - WINDOW_S;
     Journal {
         high_water: now,
-        sessions: j.sessions.iter().copied().filter(|s| s.end > from || s.start > from).collect(),
+        sessions: j
+            .sessions
+            .iter()
+            .copied()
+            .filter(|s| s.end > from || s.start > from)
+            .collect(),
     }
 }
 
@@ -230,7 +235,10 @@ fn clock(j: &Journal, now: i64) -> i64 {
 }
 
 fn refuse<T>(j: &Journal, now: i64, why: Refusal) -> Result<T, Refused> {
-    let journal = (now > j.high_water).then(|| Journal { high_water: now, ..j.clone() });
+    let journal = (now > j.high_water).then(|| Journal {
+        high_water: now,
+        ..j.clone()
+    });
     Err(Refused { why, journal })
 }
 
@@ -276,7 +284,10 @@ fn decide_quiesce(row: Option<&Row>, journal: &Journal, who: Who, until: i64, no
         }
     };
     let left = BUDGET_S - spent(&j, now);
-    let end = until.min(now + CLAMP_S).min(start + SESSION_MAX_S).min(prior_end + left);
+    let end = until
+        .min(now + CLAMP_S)
+        .min(start + SESSION_MAX_S)
+        .min(prior_end + left);
     if started && end <= now {
         return Err(Refusal::Budget);
     }
@@ -284,10 +295,26 @@ fn decide_quiesce(row: Option<&Row>, journal: &Journal, who: Who, until: i64, no
     let end = end.max(prior_end);
     match j.sessions.iter_mut().find(|s| s.id == who.session) {
         Some(s) => s.end = end,
-        None => j.sessions.push(Session { id: who.session, slot: who.slot, start, end, closed: false }),
+        None => j.sessions.push(Session {
+            id: who.session,
+            slot: who.slot,
+            start,
+            end,
+            closed: false,
+        }),
     }
-    let row = Row { slot: who.slot, session: who.session, key: who.key, start, until: end };
-    Ok(Grant { row, journal: j, started })
+    let row = Row {
+        slot: who.slot,
+        session: who.session,
+        key: who.key,
+        start,
+        until: end,
+    };
+    Ok(Grant {
+        row,
+        journal: j,
+        started,
+    })
 }
 
 /// What a granted unquiesce writes back.
@@ -313,7 +340,11 @@ pub fn unquiesce(row: Option<&Row>, journal: &Journal, who: Who, now: i64) -> Re
 fn decide_unquiesce(row: Option<&Row>, journal: &Journal, who: Who, now: i64) -> Result<Release, Refusal> {
     let row = row_for(row, who.slot)?;
     let mut j = pruned(journal, now);
-    let s = j.sessions.iter_mut().find(|s| s.id == who.session).ok_or(Refusal::NotHolder)?;
+    let s = j
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == who.session)
+        .ok_or(Refusal::NotHolder)?;
     if s.slot != who.slot {
         return Err(Refusal::SlotMismatch);
     }
@@ -331,16 +362,20 @@ fn int(i: i64) -> Value {
     Value::Integer(i.into())
 }
 
-fn get<'a>(m: &'a [(Value, Value)], k: i64) -> Option<&'a Value> {
+fn get(m: &[(Value, Value)], k: i64) -> Option<&Value> {
     m.iter().find(|(key, _)| *key == int(k)).map(|(_, v)| v)
 }
 
 fn get_int(m: &[(Value, Value)], k: i64) -> Option<i64> {
-    get(m, k).and_then(|v| v.as_integer()).and_then(|i| i64::try_from(i).ok())
+    get(m, k)
+        .and_then(|v| v.as_integer())
+        .and_then(|i| i64::try_from(i).ok())
 }
 
 fn get_arr<const N: usize>(m: &[(Value, Value)], k: i64) -> Option<[u8; N]> {
-    get(m, k).and_then(|v| v.as_bytes()).and_then(|b| <[u8; N]>::try_from(b.as_slice()).ok())
+    get(m, k)
+        .and_then(|v| v.as_bytes())
+        .and_then(|b| <[u8; N]>::try_from(b.as_slice()).ok())
 }
 
 fn get_slot(m: &[(Value, Value)], k: i64) -> Option<Slot> {
@@ -405,7 +440,10 @@ impl Journal {
                 ])
             })
             .collect();
-        to_bytes(&Value::Map(vec![(int(1), int(self.high_water)), (int(2), Value::Array(sessions))]))
+        to_bytes(&Value::Map(vec![
+            (int(1), int(self.high_water)),
+            (int(2), Value::Array(sessions)),
+        ]))
     }
 
     /// `None` when the bytes are not a journal: the caller fails closed.
@@ -445,11 +483,19 @@ mod tests {
     }
 
     fn blue(session: SessionId) -> Who {
-        Who { key: K, slot: Slot::Blue, session }
+        Who {
+            key: K,
+            slot: Slot::Blue,
+            session,
+        }
     }
 
     fn green(session: SessionId) -> Who {
-        Who { key: K, slot: Slot::Green, session }
+        Who {
+            key: K,
+            slot: Slot::Green,
+            session,
+        }
     }
 
     fn why<T: std::fmt::Debug>(r: Result<T, Refused>) -> Refusal {
@@ -500,7 +546,16 @@ mod tests {
     #[test]
     fn a_grant_binds_slot_session_and_key() {
         let g = quiesce(None, &j0(), green(A), 130, 100).unwrap();
-        assert_eq!(g.row, Row { slot: Slot::Green, session: A, key: K, start: 100, until: 130 });
+        assert_eq!(
+            g.row,
+            Row {
+                slot: Slot::Green,
+                session: A,
+                key: K,
+                start: 100,
+                until: 130
+            }
+        );
         assert_eq!(g.journal.sessions[0].slot, Slot::Green);
         assert_eq!(g.journal.high_water, 100);
     }
@@ -527,8 +582,14 @@ mod tests {
     #[test]
     fn a_lapsed_session_never_reopens() {
         let g = quiesce(None, &j0(), blue(A), 130, 100).unwrap();
-        assert_eq!(why(quiesce(Some(&g.row), &g.journal, blue(A), 160, 130)), Refusal::SessionEnded);
-        assert_eq!(why(quiesce(Some(&g.row), &g.journal, blue(A), 170, 140)), Refusal::SessionEnded);
+        assert_eq!(
+            why(quiesce(Some(&g.row), &g.journal, blue(A), 160, 130)),
+            Refusal::SessionEnded
+        );
+        assert_eq!(
+            why(quiesce(Some(&g.row), &g.journal, blue(A), 170, 140)),
+            Refusal::SessionEnded
+        );
     }
 
     /// ended: an unquiesced session never reopens, and the slot is open.
@@ -541,8 +602,11 @@ mod tests {
         assert_eq!(j.sessions[0].end, 105);
         assert_eq!(why(quiesce(None, &j, blue(A), 130, 106)), Refusal::SessionEnded);
         let again = unquiesce(None, &j, blue(A), 107).unwrap();
-        assert_eq!(again.delete_row, false, "asked again: nothing to open");
-        assert_eq!(again.journal.sessions, j.sessions, "asked again: the session is unchanged");
+        assert!(!again.delete_row, "asked again: nothing to open");
+        assert_eq!(
+            again.journal.sessions, j.sessions,
+            "asked again: the session is unchanged"
+        );
     }
 
     /// A closed session stays closed even if the bus clock steps back before the unquiesce.
@@ -572,8 +636,15 @@ mod tests {
     /// A grant behind the key's clock runs at the clock: an until behind it is refused.
     #[test]
     fn decisions_run_at_the_high_water_clock() {
-        let j = Journal { high_water: 500, sessions: vec![] };
-        assert_eq!(why(quiesce(None, &j, blue(A), 450, 400)), Refusal::BadUntil, "450 is after 400 but not after 500");
+        let j = Journal {
+            high_water: 500,
+            sessions: vec![],
+        };
+        assert_eq!(
+            why(quiesce(None, &j, blue(A), 450, 400)),
+            Refusal::BadUntil,
+            "450 is after 400 but not after 500"
+        );
         let g = quiesce(None, &j, blue(A), 10_000, 400).unwrap();
         assert_eq!((g.row.start, g.row.until), (500, 530));
     }
@@ -583,7 +654,10 @@ mod tests {
     #[test]
     fn a_session_is_bound_to_its_slot() {
         let g = quiesce(None, &j0(), blue(A), 130, 100).unwrap();
-        assert_eq!(why(quiesce(None, &g.journal, green(A), 140, 110)), Refusal::SlotMismatch);
+        assert_eq!(
+            why(quiesce(None, &g.journal, green(A), 140, 110)),
+            Refusal::SlotMismatch
+        );
         assert_eq!(why(unquiesce(None, &g.journal, green(A), 110)), Refusal::SlotMismatch);
     }
 
@@ -634,8 +708,14 @@ mod tests {
     #[test]
     fn a_row_for_the_other_slot_fails_closed() {
         let g = quiesce(None, &j0(), green(A), 130, 100).unwrap();
-        assert_eq!(why(quiesce(Some(&g.row), &g.journal, blue(B), 140, 101)), Refusal::CorruptRow);
-        assert_eq!(why(unquiesce(Some(&g.row), &g.journal, blue(A), 101)), Refusal::CorruptRow);
+        assert_eq!(
+            why(quiesce(Some(&g.row), &g.journal, blue(B), 140, 101)),
+            Refusal::CorruptRow
+        );
+        assert_eq!(
+            why(unquiesce(Some(&g.row), &g.journal, blue(A), 101)),
+            Refusal::CorruptRow
+        );
         assert_eq!(Refusal::CorruptRow.code().0, "store_unavailable");
     }
 
@@ -643,7 +723,10 @@ mod tests {
     #[test]
     fn unquiesce_of_a_stranger_is_refused() {
         let g = quiesce(None, &j0(), blue(A), 130, 100).unwrap();
-        assert_eq!(why(unquiesce(Some(&g.row), &g.journal, blue(B), 101)), Refusal::NotHolder);
+        assert_eq!(
+            why(unquiesce(Some(&g.row), &g.journal, blue(B), 101)),
+            Refusal::NotHolder
+        );
     }
 
     /// An old session's unquiesce closes it but never opens a slot another session holds.
@@ -669,7 +752,10 @@ mod tests {
         let g = quiesce(None, &j0(), blue(A), 130, 100).unwrap();
         let k2 = Who { key: K2, ..blue(B) };
         assert_eq!(why(quiesce(Some(&g.row), &j0(), k2, 140, 110)), Refusal::Busy(130));
-        assert!(quiesce(Some(&g.row), &j0(), k2, 160, 130).is_ok(), "open once A expires");
+        assert!(
+            quiesce(Some(&g.row), &j0(), k2, 160, 130).is_ok(),
+            "open once A expires"
+        );
     }
 
     /// sessions: four short sessions start in 10 min; the fifth is refused; the window rolls.
@@ -683,9 +769,15 @@ mod tests {
             row = Some(g.row);
             j = g.journal;
         }
-        assert_eq!(why(quiesce(row.as_ref(), &j, blue(sid(9)), 300, 295)), Refusal::SessionCap);
+        assert_eq!(
+            why(quiesce(row.as_ref(), &j, blue(sid(9)), 300, 295)),
+            Refusal::SessionCap
+        );
         // the first started at 100: once it is outside the window a new one may start
-        assert_eq!(why(quiesce(row.as_ref(), &j, blue(sid(9)), 705, 699)), Refusal::SessionCap);
+        assert_eq!(
+            why(quiesce(row.as_ref(), &j, blue(sid(9)), 705, 699)),
+            Refusal::SessionCap
+        );
         assert!(quiesce(row.as_ref(), &j, blue(sid(9)), 705, 700).is_ok());
     }
 
@@ -747,7 +839,10 @@ mod tests {
         }
         assert_eq!(j.sessions.len(), 4);
         assert_eq!(j.high_water, 220);
-        assert_eq!(why(quiesce(row.as_ref(), &j, green(sid(9)), 300, 295)), Refusal::SessionCap);
+        assert_eq!(
+            why(quiesce(row.as_ref(), &j, green(sid(9)), 300, 295)),
+            Refusal::SessionCap
+        );
     }
 
     /// Bytes that are not a row or a journal decode to None, so the bus fails closed.
@@ -756,7 +851,13 @@ mod tests {
         assert_eq!(Row::decode(b"\x01"), None);
         assert_eq!(Journal::decode(b"\xa0"), None);
         assert_eq!(Journal::decode(b"\x80"), None, "the r1 array shape is not a journal");
-        let row = Row { slot: Slot::Blue, session: A, key: K, start: 1, until: 2 };
+        let row = Row {
+            slot: Slot::Blue,
+            session: A,
+            key: K,
+            start: 1,
+            until: 2,
+        };
         let mut short = row.encode();
         short.truncate(short.len() - 1);
         assert_eq!(Row::decode(&short), None);
@@ -767,17 +868,31 @@ mod tests {
             (int(4), Value::Bytes(K.to_vec())),
             (int(5), Value::Text("red".into())),
         ];
-        assert_eq!(Row::decode(&to_bytes(&Value::Map(m.clone()))), None, "an unknown slot is not a row");
+        assert_eq!(
+            Row::decode(&to_bytes(&Value::Map(m.clone()))),
+            None,
+            "an unknown slot is not a row"
+        );
         m[4].1 = Value::Text("blue".into());
         assert_eq!(Row::decode(&to_bytes(&Value::Map(m.clone()))), Some(row));
         m.push((int(6), int(0)));
-        assert_eq!(Row::decode(&to_bytes(&Value::Map(m))), None, "an unknown key is not a row");
+        assert_eq!(
+            Row::decode(&to_bytes(&Value::Map(m))),
+            None,
+            "an unknown key is not a row"
+        );
     }
 
     /// RED (review P4): a record followed by any further byte is not a record.
     #[test]
     fn trailing_bytes_do_not_decode() {
-        let row = Row { slot: Slot::Green, session: A, key: K, start: 1, until: 2 };
+        let row = Row {
+            slot: Slot::Green,
+            session: A,
+            key: K,
+            start: 1,
+            until: 2,
+        };
         let mut b = row.encode();
         assert_eq!(Row::decode(&b), Some(row));
         b.push(0x00);

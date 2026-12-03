@@ -404,6 +404,68 @@ impl SpinQueue {
 }
 
 impl QueueStore for SpinQueue {
+    async fn quiesce_row(&self, slot: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let r = one(
+            &self.0,
+            "SELECT value FROM meta WHERE key = 'quiesce_row_' || ?1",
+            vec![Value::Text(slot.into())],
+        )
+        .await?;
+        r.map(|r| blob(&r, 0)).transpose()
+    }
+
+    async fn quiesce_apply(&mut self, slot: &str, key: &str, decide: &mut QuiesceDecide<'_>) -> Result<(), StoreError> {
+        let tx = Tx::begin(&self.0).await?;
+        let done = async {
+            let row = self.quiesce_row(slot).await?;
+            let journal = one(
+                &self.0,
+                "SELECT value FROM meta WHERE key = 'quiesce_journal_' || ?1",
+                vec![Value::Text(key.into())],
+            )
+            .await?
+            .map(|r| blob(&r, 0))
+            .transpose()?;
+            let w = decide(row.as_deref(), journal.as_deref());
+            match w.row {
+                RowWrite::Keep => {}
+                RowWrite::Put(b) => {
+                    exec(
+                        &self.0,
+                        "INSERT INTO meta(key, value) VALUES ('quiesce_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        vec![Value::Text(slot.into()), Value::Blob(b)],
+                    )
+                    .await?;
+                }
+                RowWrite::Delete => {
+                    exec(
+                        &self.0,
+                        "DELETE FROM meta WHERE key = 'quiesce_row_' || ?1",
+                        vec![Value::Text(slot.into())],
+                    )
+                    .await?;
+                }
+            }
+            if let Some(b) = w.journal {
+                exec(
+                    &self.0,
+                    "INSERT INTO meta(key, value) VALUES ('quiesce_journal_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    vec![Value::Text(key.into()), Value::Blob(b)],
+                )
+                .await?;
+            }
+            Ok::<(), StoreError>(())
+        }
+        .await;
+        match done {
+            Ok(()) => tx.commit().await,
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
     async fn enqueue(&mut self, channel: &str, msg_id: MsgId, now: i64) -> Result<(), StoreError> {
         let tx = Tx::begin(&self.0).await?;
         match tombstoned(&self.0, channel, &msg_id).await {
