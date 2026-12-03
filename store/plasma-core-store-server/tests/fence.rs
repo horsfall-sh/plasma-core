@@ -272,18 +272,18 @@ fn a_fenced_slot_does_not_block_the_active_writer() {
     assert_eq!(write(&w, &blue, 2).error(), None);
 }
 
-/// (d) after ROLLBACK, a stream whose slot has become the active one writes again.
+/// (d) refuted: a refused transaction leaves no stream, so no latched baton outlives it.
 #[test]
-fn a_rolled_back_stream_writes_once_its_slot_is_active() {
+fn a_refused_stream_is_not_kept() {
     let (w, _, green) = armed("fence_latch");
     let five = r#"{"type":"integer","value":"5"}"#;
-    let first = w.pipeline_as(&green, None, &format!("[{}]", execute(WRITE, five)));
-    assert!(first.to_string().contains("not the active writer"), "{first}");
-    let baton = first["baton"].as_str().expect("the stream stays open").to_string();
+    let begun = w.pipeline_as(&green, None, &format!("[{}]", execute("BEGIN IMMEDIATE", "")));
+    let baton = begun["baton"].as_str().expect("an open transaction is kept").to_string();
+    let refused = w.pipeline_as(&green, Some(&baton), &format!("[{}]", execute(WRITE, five)));
+    assert!(refused.to_string().contains("not the active writer"), "{refused}");
+    assert!(refused["baton"].is_null(), "{refused}");
     w.server.fence_arm("green", 2).expect("flip");
-    let requests = format!("[{},{}]", execute("ROLLBACK", ""), execute(WRITE, five));
-    let second = w.pipeline_as(&green, Some(&baton), &requests).to_string();
-    assert!(!second.contains("an earlier statement on this stream"), "{second}");
+    assert_eq!(write(&w, &green, 5).error(), None);
     assert_eq!(stored(&w, &green), 5);
 }
 
