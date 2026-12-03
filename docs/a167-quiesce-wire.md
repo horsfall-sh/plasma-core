@@ -81,4 +81,14 @@ A grant cannot be held for ever: the server caps a
 session at 120 s (budget 180 s, 4 sessions per 10 min per key). If the grant ends while the new slot
 still has pods, the driver prints the manual steps, saying the old slot can write, and exits non-zero. The driver does not alert: it exits non-zero,
 and whoever applied the Job watches it and rings urgent. If the driver dies, grants lapse in
-30 s (accepted for v1.2).
+30 s.
+
+**OPEN RISK, BLOCKS PRODUCTION SWITCHING: two writable backends (ruling 3c1b29923a99).** The
+quiesce does not fence. If the driver dies after the traffic flip and before the old slot's pods
+are gone, the grant lapses within 30 s and the old backend can write while the new one serves.
+"Never two writable" is a requirement and this is NOT accepted; the earlier acceptance of the
+30 s lapse covered only the old slot resuming alone. If the driver is alive but loses the grant
+while new pods remain, the only path is the manual steps. No switch runs on the production bus
+until a store-side fence exists (the store records the active slot as an epoch, the switch
+advances it with the route flip, and writes from any other slot or epoch are refused whether or
+not the quiesce has lapsed). Shadow rehearsals may run before then.
