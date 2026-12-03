@@ -401,7 +401,11 @@ fn rollback_runs_the_bak_with_the_original_argv_and_no_handover_env() {
     assert_eq!(f[2], "kept", "the plan's env: {line}");
     assert_eq!(f[3], "scrubbed", "no handover env: {line}");
     let name = fs::canonicalize(&exe).unwrap();
-    assert_eq!(f[4], name.to_str().unwrap(), "current_exe is the name, not the .bak: {line}");
+    assert_eq!(
+        f[4],
+        name.to_str().unwrap(),
+        "current_exe is the name, not the .bak: {line}"
+    );
     assert_eq!(id(&exe), bak_id, "the name is the .bak again");
     assert_eq!(id(&bak), bak_id, "the .bak stays");
 }
@@ -472,15 +476,33 @@ fn step7_refuses_a_bad_upgrade_from() {
     let foreign = other.path("x-sidecar.1.2.3.bak");
     sh_at(&foreign);
     let at = |v: &str| env(&[(ENV_UPGRADE_FROM, v.to_string())]);
-    assert_eq!(selfupdate::check_upgrade_from(&at(good.to_str().unwrap()), &exe).unwrap(), "1.2.3");
+    assert_eq!(
+        selfupdate::check_upgrade_from(&at(good.to_str().unwrap()), &exe).unwrap(),
+        "1.2.3"
+    );
     let bad = [
         ("relative", "x-sidecar.1.2.3.bak".to_string()),
-        ("dotdot version", d.path("x-sidecar...bak").to_str().unwrap().to_string()),
-        ("separator in version", d.path("x-sidecar.1/2.bak").to_str().unwrap().to_string()),
+        (
+            "dotdot version",
+            d.path("x-sidecar...bak").to_str().unwrap().to_string(),
+        ),
+        (
+            "separator in version",
+            d.path("x-sidecar.1/2.bak").to_str().unwrap().to_string(),
+        ),
         ("foreign dir", foreign.to_str().unwrap().to_string()),
-        ("wrong name", d.path("y-sidecar.1.2.3.bak").to_str().unwrap().to_string()),
-        ("no .bak suffix", d.path("x-sidecar.1.2.3").to_str().unwrap().to_string()),
-        ("missing file", d.path("x-sidecar.9.9.9.bak").to_str().unwrap().to_string()),
+        (
+            "wrong name",
+            d.path("y-sidecar.1.2.3.bak").to_str().unwrap().to_string(),
+        ),
+        (
+            "no .bak suffix",
+            d.path("x-sidecar.1.2.3").to_str().unwrap().to_string(),
+        ),
+        (
+            "missing file",
+            d.path("x-sidecar.9.9.9.bak").to_str().unwrap().to_string(),
+        ),
     ];
     for (what, v) in bad {
         match selfupdate::check_upgrade_from(&at(&v), &exe) {
