@@ -75,7 +75,23 @@ witness values are the public keys this process loaded from its config.
 
 The driver is a one-shot Job; it renews the 30 s grant while it runs. On any failure after
 `quiesce` it flips back: route to the old slot, stop the new one, and **only once the new slot is
-confirmed stopped** `unquiesce` the old one. If the new slot cannot be stopped, the old slot stays
-quiesced and the driver prints the manual steps. The driver does not alert: it exits non-zero,
-and whoever applied the Job watches it and rings urgent. If the driver dies, grants lapse in
-30 s (accepted for v1.2).
+confirmed stopped** `unquiesce` the old one. The driver does not alert: it exits non-zero, and
+whoever applied the Job watches it and rings urgent.
+
+## OPEN risk: two writable slots (blocks production switching)
+
+"Never two writable" is a requirement for any switch on the production bus. This change does not
+meet it and has not verified it. The risks below are **open, not accepted** (ruling 5a05c2e69433).
+
+1. **Two-writer window.** If the driver dies with the new slot routed and not yet stopped (or,
+   flipping back, with the new slot not stopped), both old and new can write once the 30 s grant
+   lapses. Separately, a request already past the gate, such as a `call` forward (up to 30 s), can
+   still write after `drain_ms`.
+2. **A live driver loses the grant while new pods are up** (QUIESCE LOST). The old slot cannot be
+   held past the 120 s session or the 180 s budget, and nothing else holds it. The only path is
+   the manual steps the driver prints.
+
+Before the first production switch a store-side fence is required: the store records the active
+slot and epoch, the switch op advances it with the route flip, and the store refuses writes from
+any other slot or epoch whether or not quiesce has lapsed. Shadow rehearsals may run before it.
+The store server must ship with the bus.
