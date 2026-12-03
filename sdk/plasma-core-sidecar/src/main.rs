@@ -28,8 +28,8 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use plasma_core_client::bus::HttpLink;
 use plasma_core_client::health::{TASK_CLASS_NONE, TICK_PERIOD_S};
@@ -304,7 +304,9 @@ fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<Step7, String> {
         .socket
         .as_ref()
         .ok_or("step 6 handed over a listening socket, but this run has no --socket")?;
-    let at = listen.local_addr().map_err(|e| format!("the handed-over socket: {e}"))?;
+    let at = listen
+        .local_addr()
+        .map_err(|e| format!("the handed-over socket: {e}"))?;
     if at.as_pathname() != Some(want.as_path()) {
         return Err(format!(
             "the handed-over socket is bound at {:?}, not at --socket {}",
@@ -581,7 +583,12 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
                 let _ = reply.send(answer);
             }
             Job::JournalIdle { reply } => {
-                let idle = service.signer.journal().open_txns().map(|v| v.is_empty()).unwrap_or(false);
+                let idle = service
+                    .signer
+                    .journal()
+                    .open_txns()
+                    .map(|v| v.is_empty())
+                    .unwrap_or(false);
                 let _ = reply.send(idle);
             }
             Job::Tick => said = report(service.tick(), said),
@@ -712,7 +719,11 @@ fn dispatch(cmd: &str, args: Vec<String>, succ: Option<Successor>) -> Result<(),
         }
         "self-update" => {
             let a = split(args, &["socket", "file", "sha256", "version"], &["rollback"])?;
-            only(&a, 0, "self-update --socket PATH --file NEW --sha256 HEX --version V [--rollback]")?;
+            only(
+                &a,
+                0,
+                "self-update --socket PATH --file NEW --sha256 HEX --version V [--rollback]",
+            )?;
             let need = |k: &str| a.flag(k).ok_or_else(|| Fail::Usage(format!("self-update needs --{k}")));
             let params = serde_json::json!({
                 "file": need("file")?, "sha256": need("sha256")?, "version": need("version")?,
@@ -755,7 +766,10 @@ fn main() {
         if !set.is_empty() {
             // Only `run` is a successor start; anything else ignores the handover. Say so, so
             // a supervisor that execs the wrong subcommand does not look like a silent pass.
-            eprintln!("plasma-core-sidecar: warning: {cmd:?} is not `run`; ignoring {}", set.join(", "));
+            eprintln!(
+                "plasma-core-sidecar: warning: {cmd:?} is not `run`; ignoring {}",
+                set.join(", ")
+            );
         }
         None
     };
