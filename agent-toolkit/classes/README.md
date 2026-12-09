@@ -1,4 +1,4 @@
-# Contract classes (v1, W-17; APPROVED red-keep 53d01483 on text @53a6eec1; any edit voids it)
+# Contract classes (v1, W-17; APPROVED red-keep c293c8ec on text @d94f318f; any edit voids it)
 
 An order names a class (`--class <name>`). The class pre-authorizes every step below, for the owner named by role, under the order's id until the order expires. Each step owner hands straight to the next one, quoting the order id (FLEET S6). No the lead hop is needed between steps.
 
