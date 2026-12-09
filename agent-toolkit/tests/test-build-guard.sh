@@ -29,7 +29,7 @@ make
 gcc -o a a.c
 CASES
 while IFS= read -r c; do
-  denied "$c" && { echo "FAIL: wrongly denied: $c"; fail=1; }
+  denied "$c" && { echo "FAIL: wrongly denied: $c :: $(run "$c" | head -c 200)"; fail=1; }
 done <<'CASES'
 grep cargo build notes.md
 echo "cargo build is banned"
