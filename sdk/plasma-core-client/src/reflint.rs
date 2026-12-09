@@ -27,8 +27,28 @@ impl Refused {
     }
 }
 
+/// A-243 P0b follow-up: the entry as the drift lint sees it, key and value joined by a space
+/// as well as each alone, so `acct` + `12345` is refused though neither half is.
+pub fn check_pair(k: &str, v: &str) -> Result<(), Refused> {
+    check(k)?;
+    check(v)?;
+    check(&format!("{k} {v}"))
+}
+
+/// Not printable, in the sense of Python's `str.isprintable`: control, format (zero-width,
+/// bidi, soft hyphen, BOM, tags), private-use and any whitespace other than the plain space.
+fn unprintable(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(c,
+            '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{180e}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}' | '\u{e000}'..='\u{f8ff}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}' | '\u{f0000}'..='\u{10ffff}')
+}
+
 pub fn check(s: &str) -> Result<(), Refused> {
-    if s.chars().any(|c| c.is_control()) {
+    if s.chars().any(unprintable) {
         return Err(Refused::NotPrintable);
     }
     let c: Vec<char> = s.chars().map(|c| c.to_ascii_lowercase()).collect();
@@ -219,5 +239,29 @@ mod tests {
             assert_eq!(check(s), Ok(()), "{s}");
         }
         assert_eq!(check("a\nb"), Err(Refused::NotPrintable));
+    }
+
+    #[test]
+    fn zero_width_bidi_and_odd_space_are_not_printable() {
+        for s in [
+            "a\u{200b}b",
+            "a\u{202e}b",
+            "a\u{2066}b",
+            "\u{feff}T-7",
+            "a\u{a0}b",
+            "a\u{ad}b",
+            "a\u{e0041}b",
+        ] {
+            assert_eq!(check(s), Err(Refused::NotPrintable), "{s:?}");
+        }
+        assert_eq!(check("T 7 é"), Ok(()));
+    }
+
+    #[test]
+    fn a_pair_is_refused_when_only_key_and_value_together_look_like_an_account() {
+        assert_eq!(check("acct"), Ok(()));
+        assert_eq!(check("12345"), Ok(()));
+        assert_eq!(check_pair("acct", "12345"), Err(Refused::MarketShaped));
+        assert_eq!(check_pair("task", "T-7"), Ok(()));
     }
 }

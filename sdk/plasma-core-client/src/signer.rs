@@ -1076,10 +1076,15 @@ impl<L: BusLink> Signer<L> {
         opts.txn = Some(txn);
         opts.reply_to = Some(to_msg);
         // A-243 P0b: the parent's `task` ref travels on the reply, so the ledger sees one task
-        // across the exchange. A `task` the caller wrote wins; no room left means none is copied.
+        // across the exchange. A `task` the caller wrote wins; no room left means none is copied; a parent's `task`
+        // that fails the ref lint is not copied (it was never linted on the way in).
         if !opts.refs.iter().any(|(k, _)| k == "task")
             && opts.refs.len() < MAX_REF_ENTRIES
-            && let Some(t) = self.journal.inbox_refs(&to_msg)?.into_iter().find(|(k, _)| k == "task")
+            && let Some(t) = self
+                .journal
+                .inbox_refs(&to_msg)?
+                .into_iter()
+                .find(|(k, v)| k == "task" && crate::reflint::check_pair(k, v).is_ok())
         {
             opts.refs.push(t);
         }

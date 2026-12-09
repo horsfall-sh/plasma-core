@@ -186,7 +186,7 @@ fn s_send() -> Value {
             "due": {"type": "integer", "description": "absolute unix seconds; the deadline of a handoff"},
             "ref": {
                 "type": "object",
-                "description": "signed reference pairs, e.g. type, review, sha; own/until/re are reserved for ownership moves",
+                "description": "signed reference pairs, e.g. type, review, sha; own/until/re are reserved for ownership moves; a key or value that is unprintable, secret-shaped or ticker/account-shaped (including any run of 9 or more digits) is refused",
                 "maxProperties": MAX_REF_ENTRIES,
                 "additionalProperties": {"type": "string", "maxLength": MAX_REF_VALUE}
             },
@@ -206,7 +206,7 @@ fn s_reply() -> Value {
             "content_type": {"type": "string"},
             "ref": {
                 "type": "object",
-                "description": "signed reference pairs, e.g. task; the parent's task ref is copied when you give none; own/until/re are reserved for ownership moves",
+                "description": "signed reference pairs, e.g. task; the parent's task ref is copied when you give none; own/until/re are reserved for ownership moves; a key or value that is unprintable, secret-shaped or ticker/account-shaped (including any run of 9 or more digits) is refused",
                 "maxProperties": MAX_REF_ENTRIES,
                 "additionalProperties": {"type": "string", "maxLength": MAX_REF_VALUE}
             },
@@ -557,10 +557,8 @@ fn refs_of(m: &serde_json::Map<String, Value>) -> Result<Vec<(String, String)>, 
         if matches!(k.as_str(), "own" | "until" | "re") {
             return Err(RpcError::params(format!("ref.{k}: reserved for ownership moves")));
         }
-        for text in [k.as_str(), v.as_str()] {
-            if let Err(e) = crate::reflint::check(text) {
-                return Err(RpcError::params(format!("ref.{k}: {}", e.why())));
-            }
+        if let Err(e) = crate::reflint::check_pair(k, v) {
+            return Err(RpcError::params(format!("ref.{k}: {}", e.why())));
         }
         out.push((k.clone(), v.clone()));
     }
@@ -936,6 +934,22 @@ mod tests {
         }
         let ok = serde_json::json!({ "ref": { "task": "T-7" } });
         assert!(refs_of(ok.as_object().unwrap()).is_ok());
+    }
+    #[test]
+    fn a_ref_is_refused_when_key_and_value_together_look_like_an_account_or_are_invisible() {
+        // A-243 P0b follow-up, notes 2 and 3: joined text, and zero-width or bidi characters.
+        for (k, v) in [("acct", "12345"), ("task", "T-7\u{200b}"), ("task", "\u{202e}T-7")] {
+            let m = serde_json::json!({ "ref": { k: v } });
+            assert!(refs_of(m.as_object().unwrap()).is_err(), "{k} {v:?}");
+        }
+    }
+    #[test]
+    fn both_ref_descriptions_say_that_nine_or_more_digits_are_refused() {
+        // A-243 P0b follow-up, note 5.
+        for schema in [s_send(), s_reply()] {
+            let d = schema["properties"]["ref"]["description"].as_str().unwrap();
+            assert!(d.contains("9 or more digits"), "{d}");
+        }
     }
     #[test]
     fn bus_reply_takes_the_same_bounded_ref_as_bus_send() {

@@ -538,15 +538,19 @@ fn reply_is_the_next_step_of_the_held_message_s_transaction() {
 /// `task` the caller gives wins, and a parent without one adds nothing.
 #[test]
 fn reply_copies_the_parent_s_task_ref_and_keeps_the_txn() {
-    for (caller, want) in [
-        (vec![], Some("T-7")),
-        (vec![("task".to_string(), "T-9".to_string())], Some("T-9")),
+    // A parent's `task` that fails the ref lint (ticker-shaped, zero-width) is never copied.
+    for (parent, caller, want) in [
+        ("T-7", vec![], Some("T-7")),
+        ("T-7", vec![("task".to_string(), "T-9".to_string())], Some("T-9")),
+        ("$ABC", vec![], None),
+        ("T-7\u{200b}", vec![], None),
+        ("123456789", vec![], None),
     ] {
         let w = world("reply-task");
         let mut alice = signer(&w, "alice", 1);
         let txn = alice.txn_open(Some("ask"), &["alice", "bob"]).unwrap();
         let mut o = request_opts(Some(txn), T0 + 3600);
-        o.refs = vec![("task".to_string(), "T-7".to_string())];
+        o.refs = vec![("task".to_string(), parent.to_string())];
         let asked = alice.send("bob", Kind::Request, b"a question", o).unwrap();
         let mut bob = signer(&w, "bob", 2);
         let envelope = stored_envelope(&w, &asked.msg_id).unwrap();

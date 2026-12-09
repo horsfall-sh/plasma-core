@@ -12,6 +12,7 @@ pub mod health;
 pub mod inspect;
 pub mod journal;
 pub mod keys;
+pub mod reflint;
 pub mod registry_view;
 pub mod signer;
 pub mod summary;

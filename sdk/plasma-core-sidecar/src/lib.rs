@@ -23,7 +23,7 @@ pub mod mcp;
 pub mod quiesce;
 pub mod readback;
 pub mod readonly;
-pub mod reflint;
+pub use plasma_core_client::reflint;
 pub mod render;
 pub mod rpc;
 pub mod selfcheck;
