@@ -1,0 +1,35 @@
+# ADR template (fleet standard v1, W-19). Copy to docs/adr/NNNN-00-slug.yaml and fill in (a change to an existing ADR is a sub-ADR: see 0000-01-sub-template.yaml).
+# Rules: the status block (id .. date) comes FIRST, then context, in this order; 2-space indents;
+# full-line comments only; quote any value that contains ": " or " #". See docs/adr/README.md.
+id: ADR-example-0000-00
+title: One line saying what was decided
+status: proposed
+superseded_by: null
+supersedes: []
+implementation:
+  status: not-implemented
+  evidence: []
+date: 2026-01-01
+context:
+  scope:
+    system: The whole system this belongs to
+    component: The part this ADR governs
+    in_scope: [what this component owns]
+    out_of_scope: [what neighbouring parts own instead]
+    interfaces: ["component -> component: what crosses"]
+  purpose: |
+    Why this component exists: the problem it solves, in 2-4 sentences. Not a restatement of the decision.
+  backstory: |
+    How it came to be: the ask, the incident or ruling that drove it, what came before.
+deciders: [operator, the lead]
+sources: [W-1, "ruling or order id", "kb/path/to/filed-note.md"]
+decision: |
+  What was decided, in plain words.
+spec:
+  - The component MUST do the thing a builder can implement and a tester can check.
+  - The component MUST NOT do the thing that is ruled out.
+consequences:
+  - What gets easier, what gets harder, what must now be maintained.
+alternatives:
+  - option: The option that was not chosen
+    why: Why it was rejected
