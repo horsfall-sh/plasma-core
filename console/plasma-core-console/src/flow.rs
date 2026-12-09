@@ -44,6 +44,13 @@ const INTERVALS_MAX: usize = 4096;
 pub const IDLE_S: i64 = 900;
 /// Rows served of the task table.
 const TASK_ROWS: usize = 200;
+/// Agents whose last event is remembered for presence. Past it a new agent is counted in
+/// `Excluded::presence_over` and has no row.
+const PRESENCE_MAX: usize = 4096;
+/// Presence (A-243 P2a): an agent with an event less than this ago is LIVE.
+pub const LIVE_S: i64 = 30 * 60;
+/// Presence: an agent whose last event is at most this old (and not LIVE) is QUIET; older is SILENT.
+pub const QUIET_S: i64 = 4 * 3600;
 
 const WAITING: &str = "waiting";
 const PICKED: &str = "picked";
@@ -63,6 +70,8 @@ pub struct Excluded {
     pub msgs_over: u64,
     /// A sample past a series cap.
     pub samples_over: u64,
+    /// A new agent past the presence cap.
+    pub presence_over: u64,
 }
 
 #[derive(Default)]
@@ -125,6 +134,8 @@ fn pct(samples: &[i64], p: u64) -> Option<i64> {
 struct OpenMsg {
     task: usize,
     to: String,
+    /// When it was sent, for the ack lag of its recipient.
+    sent: i64,
 }
 
 #[derive(Default)]
@@ -153,6 +164,8 @@ pub struct Flow {
     by_key: HashMap<String, usize>,
     msgs: HashMap<String, OpenMsg>,
     agents: BTreeMap<String, AgentFlow>,
+    /// The newest ledger event of each agent, of ANY kind (P2a presence).
+    seen: BTreeMap<String, i64>,
     handoffs: BTreeMap<(String, String), Series>,
     asks: BTreeMap<String, AskFlow>,
     excluded: Excluded,
@@ -193,12 +206,22 @@ impl Flow {
     /// Fold one verified entry, in ledger order.
     pub fn entry(&mut self, e: &EntryView) {
         let ev = e.ev.as_deref().unwrap_or("");
-        if !matches!(ev, "send" | "deliver" | "ack" | "nack" | "dead" | "lease_expired") {
-            return;
-        }
         let Some(ts) = e.ts else { return };
         let actor = e.actor.as_deref().map(identity).unwrap_or("");
         if actor.is_empty() || actor == "unauthenticated" {
+            return;
+        }
+        // Presence counts any event the agent made, whatever its kind.
+        if !is_smoke(actor) {
+            if let Some(t) = self.seen.get_mut(actor) {
+                *t = (*t).max(ts);
+            } else if self.seen.len() < PRESENCE_MAX {
+                self.seen.insert(actor.to_string(), ts);
+            } else {
+                self.excluded.presence_over += 1;
+            }
+        }
+        if !matches!(ev, "send" | "deliver" | "ack" | "nack" | "dead" | "lease_expired") {
             return;
         }
         let peer = e.peer.as_deref().map(identity).unwrap_or("");
@@ -323,6 +346,7 @@ impl Flow {
                             OpenMsg {
                                 task: idx,
                                 to: to.to_string(),
+                                sent: ts,
                             },
                         );
                         self.agents.entry(to.to_string()).or_default().queue += 1;
@@ -451,6 +475,7 @@ impl Flow {
                 }
             })
             .collect();
+        let presence = self.presence(now);
         let handoffs = self
             .handoffs
             .iter()
@@ -469,10 +494,50 @@ impl Flow {
             tasks_open,
             tasks: rows,
             agents,
+            presence,
             handoffs,
             asks,
             excluded: self.excluded.clone(),
         }
+    }
+
+    /// One presence row per agent seen, from the ledger alone.
+    fn presence(&self, now: i64) -> Vec<PresenceRow> {
+        // Oldest unacked message to each agent, and orders to it still without a reply.
+        let mut oldest: BTreeMap<&str, i64> = BTreeMap::new();
+        for m in self.msgs.values() {
+            let o = oldest.entry(m.to.as_str()).or_insert(m.sent);
+            *o = (*o).min(m.sent);
+        }
+        let mut orders: BTreeMap<&str, u64> = BTreeMap::new();
+        for t in self.tasks.iter().filter(|t| !t.terminal) {
+            if let Some((_, to, _)) = t.pending.as_ref() {
+                *orders.entry(to.as_str()).or_default() += 1;
+            }
+        }
+        let mut names: Vec<&str> = self.seen.keys().map(String::as_str).collect();
+        names.extend(
+            self.agents
+                .keys()
+                .map(String::as_str)
+                .filter(|n| !self.seen.contains_key(*n)),
+        );
+        names.retain(|n| !n.starts_with('('));
+        names
+            .into_iter()
+            .map(|name| {
+                let age = self.seen.get(name).map(|t| (now - t).max(0));
+                PresenceRow {
+                    agent: name.to_string(),
+                    state: presence_state(age),
+                    last_event_age_s: age,
+                    ack_lag_s: oldest.get(name).map(|t| (now - t).max(0)),
+                    open_orders: orders.get(name).copied().unwrap_or(0),
+                    pane: PANE_UNKNOWN,
+                    source: "ledger",
+                }
+            })
+            .collect()
     }
 
     fn row(&self, t: &Task, now: i64) -> TaskRow {
@@ -496,6 +561,21 @@ impl Flow {
             sends: t.sends,
             dwell_s: dwell,
         }
+    }
+}
+
+/// What the console cannot read: the agent-doctor's pane states (at-prompt, quota, logged-out).
+/// No status of the agent-doctor is readable by the console, so they are said as UNKNOWN.
+const PANE_UNKNOWN: &str = "UNKNOWN";
+
+/// LIVE under 30 min since the last event; QUIET from 30 min to 4 h inclusive; SILENT over 4 h;
+/// UNSEEN when the ledger shows no event by the agent (not measured, never LIVE).
+pub fn presence_state(age_s: Option<i64>) -> &'static str {
+    match age_s {
+        None => "UNSEEN",
+        Some(a) if a < LIVE_S => "LIVE",
+        Some(a) if a <= QUIET_S => "QUIET",
+        Some(_) => "SILENT",
     }
 }
 
@@ -590,6 +670,23 @@ pub struct AgentRow {
     pub claim_to_done: BTreeMap<String, SeriesView>,
 }
 
+/// Presence of one agent, derived from the ledger alone (A-243 P2a).
+#[derive(Serialize)]
+pub struct PresenceRow {
+    pub agent: String,
+    /// LIVE, QUIET, SILENT or UNSEEN.
+    pub state: &'static str,
+    /// Seconds since the agent's newest ledger event of any kind; null when none was seen.
+    pub last_event_age_s: Option<i64>,
+    /// Seconds the oldest message to the agent has waited unacked; null when none is waiting.
+    pub ack_lag_s: Option<i64>,
+    /// Open tasks whose latest send to the agent has had no reply from it.
+    pub open_orders: u64,
+    /// at-prompt, quota or logged-out: not readable by the console, so always UNKNOWN.
+    pub pane: &'static str,
+    pub source: &'static str,
+}
+
 #[derive(Serialize)]
 pub struct HandoffRow {
     pub from: String,
@@ -622,6 +719,7 @@ pub struct FlowView {
     pub tasks_open: u64,
     pub tasks: Vec<TaskRow>,
     pub agents: Vec<AgentRow>,
+    pub presence: Vec<PresenceRow>,
     pub handoffs: Vec<HandoffRow>,
     pub asks: Vec<AskRow>,
     pub excluded: Excluded,
@@ -664,6 +762,17 @@ impl FlowView {
                 opt(a.idle_s),
                 if a.idle_with_work { " IDLE-WITH-WORK" } else { "" },
                 cd.join(", ")
+            ));
+        }
+        o.push_str("\nPRESENCE (state, last event age, ack lag, open orders; pane states UNKNOWN: no agent-doctor status is readable here)\n");
+        for p in &self.presence {
+            o.push_str(&format!(
+                "  {:<14} {:<6} last {:>9} ack-lag {:>6} orders {:>3}\n",
+                p.agent,
+                p.state,
+                p.last_event_age_s.map_or("-".to_string(), |s| format!("{}m", s / 60)),
+                p.ack_lag_s.map_or("-".to_string(), |s| format!("{}m", s / 60)),
+                p.open_orders
             ));
         }
         o.push_str("\nHAND-OFFS (sender -> recipient first action; p50/p90/max)\n");
@@ -829,6 +938,70 @@ mod tests {
         let v = f.view(1);
         assert_eq!(v.tasks_total, 0);
         assert_eq!(v.excluded.unattributed, 1);
+    }
+
+    fn presence_of<'a>(v: &'a FlowView, name: &str) -> &'a PresenceRow {
+        v.presence.iter().find(|p| p.agent == name).expect("presence row")
+    }
+
+    #[test]
+    fn presence_state_boundaries() {
+        assert_eq!(presence_state(None), "UNSEEN");
+        assert_eq!(presence_state(Some(0)), "LIVE");
+        assert_eq!(presence_state(Some(LIVE_S - 1)), "LIVE");
+        assert_eq!(presence_state(Some(LIVE_S)), "QUIET", "exactly 30 min is QUIET");
+        assert_eq!(presence_state(Some(QUIET_S)), "QUIET", "exactly 4 h is QUIET");
+        assert_eq!(presence_state(Some(QUIET_S + 1)), "SILENT");
+    }
+
+    #[test]
+    fn presence_uses_any_event_and_the_view_clock() {
+        let mut f = Flow::default();
+        f.entry(&ent(0, "register", 100, "b", "", None, "", &[]));
+        for (now, want) in [
+            (100 + LIVE_S - 1, "LIVE"),
+            (100 + LIVE_S, "QUIET"),
+            (100 + QUIET_S, "QUIET"),
+            (100 + QUIET_S + 1, "SILENT"),
+        ] {
+            let v = f.view(now);
+            assert_eq!(presence_of(&v, "b").state, want, "now {now}");
+            assert_eq!(presence_of(&v, "b").last_event_age_s, Some(now - 100));
+        }
+        let p = presence_of(&f.view(200), "b");
+        assert_eq!(
+            (p.pane, p.source, p.open_orders, p.ack_lag_s),
+            ("UNKNOWN", "ledger", 0, None)
+        );
+    }
+
+    #[test]
+    fn ack_lag_and_open_orders_count_until_the_recipient_acts() {
+        let mut f = Flow::default();
+        f.entry(&ent(0, "send", 0, "a", "inbox:b", Some("t1"), "m1", &[]));
+        f.entry(&ent(1, "send", 60, "a", "inbox:b", Some("t2"), "m2", &[]));
+        let v = f.view(600);
+        let b = presence_of(&v, "b");
+        assert_eq!(b.state, "UNSEEN", "b has done nothing");
+        assert_eq!(b.last_event_age_s, None);
+        assert_eq!(b.ack_lag_s, Some(600), "the oldest unacked message");
+        assert_eq!(b.open_orders, 2);
+        f.entry(&ent(2, "ack", 700, "b", "inbox:b", Some("t1"), "m1", &[]));
+        let v = f.view(800);
+        let b = presence_of(&v, "b");
+        assert_eq!(b.ack_lag_s, Some(740), "m2 is now the oldest");
+        assert_eq!(b.open_orders, 1);
+        assert_eq!(b.state, "LIVE");
+    }
+
+    #[test]
+    fn a_closed_task_is_no_open_order_and_smoke_has_no_row() {
+        let mut f = chain();
+        f.entry(&ent(9, "send", 11 * H, "smoke-x", "inbox:a", None, "m9", &[]));
+        let v = f.view(12 * H);
+        assert_eq!(presence_of(&v, "a").open_orders, 0);
+        assert!(v.presence.iter().all(|p| !p.agent.starts_with("smoke-")));
+        assert!(v.text().contains("PRESENCE"));
     }
 
     #[test]
