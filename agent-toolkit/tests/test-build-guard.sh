@@ -27,6 +27,13 @@ go test ./...
 rustc main.rs
 make
 gcc -o a a.c
+if true; then cargo build; fi
+for x in a; do cargo build; done
+if cargo build; then echo ok; fi
+while true; do cargo test; done
+sudo -u bob cargo build
+env -u FOO cargo build
+timeout -s KILL 10 cargo build
 CASES
 while IFS= read -r c; do
   denied "$c" && { echo "FAIL: wrongly denied: $c :: $(run "$c" | head -c 200)"; fail=1; }
@@ -38,6 +45,10 @@ rustfmt --check a.rs
 shellcheck x.sh
 git commit -m "cargo build fix"
 ls /usr/bin
+cargo-fmt --check
+ls cc
+echo then cargo build
+sudo -u bob ls
 CASES
 [ $fail -eq 0 ] && echo "build-guard: all checks passed"
 exit $fail
