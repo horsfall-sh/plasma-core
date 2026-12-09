@@ -5,7 +5,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 G="$HERE/../hooks/build-guard.sh"
 fail=0
 run() { jq -nc --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}' | bash "$G"; }
-denied() { run "$1" | jq -e '.hookSpecificOutput.permissionDecision=="deny"' >/dev/null 2>&1; }
+denied() { local o; o=$(run "$1"); [ -n "$o" ] && printf "%s" "$o" | jq -e '.hookSpecificOutput.permissionDecision=="deny"' >/dev/null 2>&1; }
 while IFS= read -r c; do
   denied "$c" || { echo "FAIL: not denied: $c"; fail=1; }
 done <<'CASES'
