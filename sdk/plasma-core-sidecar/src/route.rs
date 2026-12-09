@@ -349,6 +349,19 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
     if def.reserved {
         return Decision::refuse(label, "reserved", gate, backup, vec![]);
     }
+    // Fail closed: a role token whose input is absent would exclude nobody, so
+    // the author could be picked as their own reviewer. Refuse instead.
+    for e in def.exclude.iter().chain(labels.default_exclude.iter()) {
+        let missing = match e.as_str() {
+            "author-of(parent)" => i.parent_author.is_none(),
+            "builder-of(rc)" => i.builder_of_rc.is_none(),
+            "qa-of(rc)" => i.qa_of_rc.is_none(),
+            _ => false,
+        };
+        if missing {
+            return Decision::refuse(label, &format!("no_role_input:{e}"), gate, backup, vec![]);
+        }
+    }
     let mut table = vec![];
     let mut elig: Vec<String> = vec![];
     let mut note_unknown = false;
@@ -516,6 +529,10 @@ mod tests {
     fn inp(rows: &[(&str, u64, u64, i64, i64)]) -> Inputs {
         let mut i = Inputs {
             target_s: Some(3600),
+            // neutral role inputs: nobody in the fixture holds these roles
+            parent_author: Some("nobody".into()),
+            builder_of_rc: Some("nobody".into()),
+            qa_of_rc: Some("nobody".into()),
             ..Default::default()
         };
         for (n, o, q, idle, p50) in rows {
@@ -546,6 +563,32 @@ mod tests {
         assert_eq!(resolve(&lab(), "gated", &i).chosen(), Some("b"));
         i.qa_of_rc = Some("b".into());
         assert_eq!(resolve(&lab(), "gated", &i).outcome, Outcome::Offered);
+    }
+
+    #[test]
+    fn r20_missing_role_input_fails_closed() {
+        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]);
+        i.parent_author = None;
+        assert_eq!(
+            resolve(&lab(), "gated", &i).outcome,
+            Outcome::Refuse("no_role_input:author-of(parent)".into())
+        );
+        assert_eq!(
+            resolve(&lab(), "builder", &i).outcome,
+            Outcome::Refuse("no_role_input:author-of(parent)".into())
+        );
+        i.parent_author = Some("nobody".into());
+        i.qa_of_rc = None;
+        assert_eq!(
+            resolve(&lab(), "gated", &i).outcome,
+            Outcome::Refuse("no_role_input:qa-of(rc)".into())
+        );
+        // a label with no role token still resolves with every role input None
+        let mut j = inp(&[("agent-x", 0, 0, 0, 0)]);
+        j.parent_author = None;
+        j.builder_of_rc = None;
+        j.qa_of_rc = None;
+        assert_eq!(resolve(&lab(), "solo", &j).outcome, Outcome::Offered);
     }
 
     #[test]
