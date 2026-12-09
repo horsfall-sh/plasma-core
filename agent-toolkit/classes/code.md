@@ -1,0 +1,10 @@
+# Class: code (v1 draft)
+Pre-authorizes this chain under one order id:
+1. BUILD (builder named in the order). Work on a feature branch; push it (S2); submit to the build service. Evidence: sha + green build-job line.
+2. PEER REVIEW (a non-author builder, W-16). Read the delta at that sha. Evidence: REVIEW id naming the sha (APPROVE or findings; findings go back to step 1).
+3. SECURITY SET (red-keep). Mandatory when the delta touches crypto, auth, Secrets, identity, NetworkPolicy, VAP, the build-service ALLOWLIST, stop-file/release/key-intake code, hooks or settings, or exposure. The step 2 reviewer may also escalate. If unsure, send it to red-keep. Evidence: PASS id naming the sha.
+4. MERGE (builder, S3). Merge to integration/<lane>. A lane that feeds a signed release or the live gate still needs red-keep's PASS on the exact sha before deploy or signing.
+5. QA (goldcloaks). Run on the batch RC sha. Evidence: QA accept id naming the RC sha.
+6. FILE (builder, S1). Send a FILE to maesters with what changed, why, and the sha. Evidence: FILE receipt.
+CLOSED by the builder: RC sha, REVIEW/PASS/QA ids, FILE receipt.
+Not covered: promotion to main, any apply, anything in FLEET rule 4.
