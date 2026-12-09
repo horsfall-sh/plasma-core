@@ -17,9 +17,10 @@ agent-x, api-test-agent, local-test-agent, syrio, and `smoke-*` (already exclude
 One const list; excluded agents appear in no metric and no count.
 
 ## Metrics
-- **M1 idle-with-work.** Agent silent >= 2 h (P2a `seen`, any event) AND open queue items > 0.
-  Queue count comes from the queue source below. No snapshot, or snapshot older than 3 h:
-  M1 is NOT MEASURED (null), never green by default; the line says `M1 n/a`.
+- **M1 idle-with-work.** Ledger only (Hand ruling c35027a039b9): an agent silent >= 2 h (P2a
+  `seen`, any event) while holding an open order or task, meaning a non-terminal task whose
+  pending send is addressed to it with no reply or DONE in the txn (P2a `open_orders` > 0).
+  Queue depth stays on Hand's side. No queue snapshot is read or accepted.
 - **M2 open-no-reply.** From txn in the ledger: a `request` or `urgent` send with no reply from
   the addressee. Actionable when open > 12 h (request) or > 4 h (urgent). Kind comes from the
   send entry's labels if folded today; otherwise the fold must start carrying `kind` (one small
@@ -38,30 +39,23 @@ One const list; excluded agents appear in no metric and no count.
 - RED: AMBER held continuously >= 2 h, or 3+ agents in M1/M2 at once.
 - `since`: the time the CURRENT level began. Persists across restarts (see below).
 
-## Persistence of `since`
-The console refolds the ledger from entry 0 at start, but a level is not derivable from the
-ledger. Options: (a) a small state file on the console's PVC, rewritten only on a level change
-(`level`, `since`, `amber_since`); (b) recompute history by replaying the fold at each hourly
-point. Default (a): one tiny JSON file, atomic rename, tolerant of absence (absence = start now,
-and the line says `since <start> (restart)`). Needs a writable path: **open question for Hand,
-does the console have a writable volume today?** If not, (b) with hourly replay, bounded to 14 d.
+## `since` without a state file
+No state file and no writable volume (ruling). `since` is DERIVED by replaying the fold over the
+window: the level is evaluated at hourly points (and at each event) back to the oldest of 14 d;
+`since` is the start of the current unbroken run of the same level. Deterministic, so the
+same ledger gives the same line after any restart. Replay cost is bounded: 14 d x 24 points, each
+a pure function over the already-folded task and presence tables, kept as a bounded ring
+of per-point snapshots (cap 14 x 24 + 1 points, overflow counter).
 
-## M1 queue source
-Today nobody posts; the queue lives in Hand's state/queues.md on the Mac.
-- `POST /api/flow/queues` body JSON `{ "at": <unix>, "agents": { "<agent>": {"open": N, "top": "<text>"} } }`.
-- Auth: signed by Hand's bus identity (same verification the console already applies to ledger
-  entries; no new key). Anything unsigned or signed by another identity: 403, nothing stored.
-- **Open question for Hand/red-keep:** the console has been read-only; a POST route is a new
-  write surface (in memory, no disk). Confirm that is within "no new access" before it is built.
-- `top` is item text from Hand: store capped at 120 chars, shown only in the JSON, never in the
-  one-line view. Body is data, not logged.
-- Held in memory only: lost on restart until Hand posts again (hourly). Until then M1 = n/a.
-- Reader isolation: the metrics read a `QueueSource` trait (`fn open(&self, agent) -> Option<u64>`).
-  The POST snapshot is one impl; a later fleet.git queues file is another. The reader does not change.
+## Queue source (kept as a seam)
+A `QueueSource` trait (`fn open(&self, agent) -> Option<u64>`) is kept so a READ-ONLY source
+(a fleet.git queues file) can plug in later without changing the reader. Today there is NO
+implementation: no POST route (a new write surface, ruled out), no snapshot. Queue-depth M1 is
+not served by the cluster.
 
 ## Output
 Text: the one line. JSON: `{ level, since, held_s, line, metrics: [ {id, name, value, mean,
-sd, status, agents: [...] } ], excluded: [...], queue: {source, at, age_s} }`.
+sd, status, agents: [...] } ], excluded: [...] }`.
 Route is a CORE route next to /api/flow; `?format=text` returns the line only.
 
 ## Tests list
@@ -73,8 +67,8 @@ Route is a CORE route next to /api/flow; `?format=text` returns the line only.
 6. Excluded agents never appear, even with open work.
 7. Baseline: 14-day mean and sd; value at exactly mean + 2 sd is not DRIFT, above is; fewer than 5 buckets = n/a.
 8. M3 and M5 24 h vs 7 d windows, with zero denominators (not measured, never divide by zero).
-9. `since` kept across a simulated restart; absent state file starts a new `since`.
-10. POST: signed by Hand accepted; wrong identity 403; oversize body rejected; `top` capped; never in the one-line view.
+9. M1 uses ledger only: silent 2 h + open order = actionable; silent 2 h and nothing open = not; open order and active in the last 2 h = not.
+10. `since` replay: same level run gives the same `since` after rebuilding the fold from scratch; a level change resets it; the ring cap counts overflow.
 11. Caps: bucket series and agent count bounded with overflow counters (as in P2a notes).
 12. Content-free: serialised output contains no body text from any fixture.
 
