@@ -57,7 +57,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME\"/tools/mail-wait/mail-wait-hook.sh",
+            "command": "bash \"$HOME\"/fleet/hooks/mail-wait.sh",
             "timeout": 21600,
             "asyncRewake": true
           }
@@ -113,7 +113,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME\"/tools/mail-wait/mail-wait-hook.sh",
+            "command": "bash \"$HOME\"/fleet/hooks/mail-wait.sh",
             "timeout": 21600,
             "asyncRewake": true
           }

@@ -1,0 +1,8 @@
+{
+  "theme": "dark",
+  "skipDangerousModePermissionPrompt": true,
+  "inputNeededNotifEnabled": false,
+  "agentPushNotifEnabled": false,
+  "taskCompleteNotifEnabled": false,
+  "autoUpdatesChannel": "stable"
+}

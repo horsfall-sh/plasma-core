@@ -58,10 +58,11 @@ else
   # objects merge recursively; arrays concatenate without duplicates; overlay scalars win
   jq -s '
     def m(a; b):
-      if (a|type)=="object" and (b|type)=="object" then
-        reduce (b|keys_unsorted[]) as $k (a; .[$k] = (if has($k) then m(.[$k]; b[$k]) else b[$k] end))
-      elif (a|type)=="array" and (b|type)=="array" then (reduce b[] as $x (a; if index([$x]) != null then . else . + [$x] end))
-      else b end;
+      a as $a | b as $b |
+      if ($a|type)=="object" and ($b|type)=="object" then
+        reduce ($b|keys_unsorted[]) as $k ($a; .[$k] = (if has($k) then m(.[$k]; $b[$k]) else $b[$k] end))
+      elif ($a|type)=="array" and ($b|type)=="array" then (reduce $b[] as $x ($a; if index([$x]) != null then . else . + [$x] end))
+      else $b end;
     m(.[0]; .[1])' "$fleet/settings/base.json" "$overlay" >"$tmp/settings.json" || fail "settings merge failed"
 fi
 jq -e . "$tmp/settings.json" >/dev/null || fail "rendered settings.json invalid"
