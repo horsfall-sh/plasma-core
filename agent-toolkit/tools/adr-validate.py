@@ -33,7 +33,7 @@ IMPL = ["implemented", "partial", "not-implemented"]
 ID_RE = re.compile(r"^ADR-[a-z0-9][a-z0-9-]*-([0-9]{4})-([0-9]{2})$")
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 FILE_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([a-z0-9][a-z0-9-]*)\.yaml$")
-EVID_RE = re.compile(r"(@[0-9a-f]{7,40}\b|\bjob[= ]\S+|\bPASS\b)")
+EVID_RE = re.compile(r"(@[0-9a-f]{7,40}\b|\bjob[= ]\S+|\bPASS [0-9A-Za-z]{6,}\b)")
 BAD_START = set("{&*!|>%@`")
 
 
@@ -441,9 +441,11 @@ def load_dir(path):
         except (ParseError, UnicodeDecodeError) as e:
             finds.append((p, "parse: %s" % e))
             continue
-        for m in check_adr(d, name):
+        own = check_adr(d, name)
+        for m in own:
             finds.append((p, m))
-        docs[name] = d
+        if not own:  # a doc with missing or bad fields stays out of cross/index, so they never see a half-built doc
+            docs[name] = d
     return docs, finds
 
 
@@ -544,7 +546,8 @@ def show(docs, num):
         if k["status"] in ("rejected", "deprecated"):
             out += ["", "sub %s [%s] %s: not in force, skipped" % (k["sub"], k["status"], k["change_kind"])]
             continue
-        out += ["", "sub %s [%s] %s: %s" % (k["sub"], k["status"], k["change_kind"], k["title"]),
+        note = " (proposed: not yet in force)" if k["status"] == "proposed" else ""
+        out += ["", "sub %s [%s] %s%s: %s" % (k["sub"], k["status"], k["change_kind"], note, k["title"]),
                 "  changes: " + " ".join(str(k["what_changes"]).split())]
         out += ["  - " + s for s in k["spec"]]
     return "\n".join(out) + "\n"
@@ -624,7 +627,8 @@ def main(argv):
         sys.stdout.write(index_text(docs))
         return 0
     finds += cross(docs)
-    finds += check_index(path, docs)
+    if not finds:  # the index is only meaningful over a clean set; the real findings come first
+        finds += check_index(path, docs)
     for p, m in finds:
         print("%s: %s" % (p, m))
     if not finds:

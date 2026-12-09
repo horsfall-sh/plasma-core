@@ -127,5 +127,27 @@ d="$T/stale"; mkdir -p "$d"; cp "$D"/*.yaml "$d/"; IDX "$d"; echo "  - id: ADR-p
 python3 "$V" "$d" >/dev/null 2>&1; bad $? "stale index"
 d="$T/noindex"; mkdir -p "$d"; cp "$D"/*.yaml "$d/"; rm -f "$d/INDEX.yaml"
 python3 "$V" "$d" >/dev/null 2>&1; bad $? "missing index"
+# a malformed ADR with an INDEX.yaml present: the real finding is printed, never a traceback (ravens #1)
+for k in "superseded_by" "title"; do
+  d="$T/miss-$k"; mkdir -p "$d"; cp "$D"/*.yaml "$d/"; IDX "$d"; sed -i "/^$k: /d" "$d/0001-00-first.yaml"
+  out="$(python3 "$V" "$d" 2>&1)"; rc=$?
+  bad $rc "missing $k with index present"
+  printf '%s' "$out" | grep -q 'missing key' && ! printf '%s' "$out" | grep -q Traceback; ok $? "missing $k: finding printed, no traceback"
+done
+d="$T/miss-ck"; mkdir -p "$d"; cp "$D"/*.yaml "$d/"; IDX "$d"; sed -i '/^change_kind: /d' "$d/0002-01-tweak.yaml"
+out="$(python3 "$V" "$d" 2>&1)"; rc=$?; bad $rc "missing change_kind with index present"
+printf '%s' "$out" | grep -q 'missing key' && ! printf '%s' "$out" | grep -q Traceback; ok $? "missing change_kind: finding printed, no traceback"
+# a proposed sub is labelled in show (ravens #2)
+printf '%s' "$SH" | grep -q 'proposed: not yet in force'; ok $? "show labels a proposed sub"
+# evidence needs a PASS id, not the bare word (ravens #3)
+case_bad pass-word-only "sed -i 's/^  evidence: .*/  evidence: [no PASS here]/' \$d/0002-00-second.yaml"
+# the shipped JSON-Schemas carry the validator's evidence pattern (ravens #4)
+python3 -I - "$HERE/../tools" "$HERE/../docs/adr" <<'PY'; ok $? "schema evidence pattern matches the validator"
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("v", sys.argv[1] + "/adr-validate.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+a = json.load(open(sys.argv[2] + "/schema.json"))["properties"]["implementation"]["properties"]["evidence"]["items"]["pattern"]
+assert a == m.EVID_RE.pattern, (a, m.EVID_RE.pattern)
+PY
 [ $fail -eq 0 ] && echo "adr-validate: all checks passed"
 exit $fail

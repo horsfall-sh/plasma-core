@@ -3,7 +3,7 @@
 An ADR is the written spec of a decision. Whoever builds, tests or reviews reads the ADR to learn what was meant; they do not have to read the code. Files are YAML, one per decision, in the project repo:
 
 - `docs/adr/NNNN-00-slug.yaml` is the parent ADR; `NNNN-01-slug.yaml`, `NNNN-02-...` are its sub-ADRs (ids `ADR-<project>-NNNN-NN`; the file name's NNNN-NN matches the id). A plain `ls` sorts a parent and then its subs. `docs/adr/INDEX.yaml` lists each parent with its subs.
-- `0000-00-template.yaml` and `0000-01-sub-template.yaml` are the templates; `schema.json` (parent) and `schema-sub.json` (sub) are the JSON-Schemas of the parsed files.
+- `0000-00-template.yaml` and `0000-01-sub-template.yaml` are the templates; `schema.json` (parent) and `schema-sub.json` (sub) are the JSON-Schemas of the parsed files. They are documentation for other tools: `tools/adr-validate.py` does not read them, and `tests/test-adr-validate.sh` only checks that they are JSON and that their evidence pattern matches the validator's.
 - `tools/adr-validate.py` checks them (Python 3 standard library only). It runs on the build service, never in a pod (FLEET rule 2): `adr-validate.py docs/adr`, and `adr-validate.py --index docs/adr > docs/adr/INDEX.yaml` regenerates the index.
 
 ## Sub-ADRs
