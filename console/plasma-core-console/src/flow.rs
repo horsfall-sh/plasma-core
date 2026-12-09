@@ -968,7 +968,8 @@ mod tests {
             assert_eq!(presence_of(&v, "b").state, want, "now {now}");
             assert_eq!(presence_of(&v, "b").last_event_age_s, Some(now - 100));
         }
-        let p = presence_of(&f.view(200), "b");
+        let v = f.view(200);
+        let p = presence_of(&v, "b");
         assert_eq!(
             (p.pane, p.source, p.open_orders, p.ack_lag_s),
             ("UNKNOWN", "ledger", 0, None)
