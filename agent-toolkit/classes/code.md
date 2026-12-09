@@ -6,5 +6,5 @@ Pre-authorizes this chain under one order id:
 4. MERGE (builder, S3). Merge to integration/<lane>. A lane that feeds a signed release or the live gate still needs red-keep's PASS on the exact sha before deploy or signing.
 5. QA (goldcloaks). Run on the batch RC sha. Evidence: QA accept id naming the RC sha.
 6. FILE (builder, S1). Send a FILE to maesters with what changed, why, and the sha. Evidence: FILE receipt.
-CLOSED by the builder: RC sha, REVIEW/PASS/QA ids, FILE receipt, and `python3 tools/adr-validate.py --cites` passing for the ADR the order names (none: no check).
+CLOSED by the builder: RC sha, REVIEW/PASS/QA ids, FILE receipt, and the order text run through `python3 tools/adr-validate.py --cites <order-file>` with no warning (a `none: <why>` line needs no id).
 Not covered: promotion to main, any apply, anything in FLEET rule 4.
