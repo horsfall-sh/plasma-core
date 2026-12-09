@@ -25,6 +25,7 @@ pub mod readback;
 pub mod readonly;
 pub use plasma_core_client::reflint;
 pub mod render;
+pub mod route;
 pub mod rpc;
 pub mod selfcheck;
 pub mod selfupdate;

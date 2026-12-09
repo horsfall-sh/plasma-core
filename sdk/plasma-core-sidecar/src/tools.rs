@@ -253,6 +253,22 @@ fn s_flush() -> Value {
     json!({"type": "object", "properties": {}, "additionalProperties": false})
 }
 
+fn s_route() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "label": {"type": "string", "description": "a role label from labels.yaml; or give done_line"},
+            "done_line": {"type": "string", "description": "a DONE line ending 'next: label:<name>'; exactly one label token"},
+            "labels_path": {"type": "string", "description": "path of labels.yaml (fleet.git)"},
+            "flow": {
+                "type": "object",
+                "description": "snapshot from /api/flow: agents{name:{open_claims,queued,idle_s,p50_s,areas[]}}, presence{name:present|absent|logged_out|at_quota}, target_s, areas[], parent_author, builder_of_rc, qa_of_rc"
+            }
+        },
+        "required": ["labels_path", "flow"],
+        "additionalProperties": false
+    })
+}
 /// The table `tools/list` advertises, in the order client-api §2 introduces them.
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -315,6 +331,14 @@ pub const TOOLS: &[Tool] = &[
                       transaction sent to several peers makes their answers race and all but \
                       one are refused (step_taken).",
         schema: s_txn_open,
+    },
+    Tool {
+        name: "bus_route",
+        description: "Resolve a role label to ONE named executor (A-243 P3b). Sends nothing and signs nothing: \
+                      it returns the decision and its `routed:` log line; send the message to the chosen \
+                      agent yourself, as an ordinary AUTHORITY v1 to that one name. Reserved labels are \
+                      refused; missing flow data fails closed.",
+        schema: s_route,
     },
     Tool {
         name: "bus_flush",
@@ -588,10 +612,15 @@ fn work_refs(
             return Err(RpcError::params(format!("{k}: 1 to {MAX_REF_VALUE} bytes")));
         }
         // A-243 P0b (red-keep F1): `ask` and `reply` are free strings and get the same content
-        // lint as a `ref` entry. `due` is a unix time (10 digits), so the 9+ digit rule skips it.
-        if k != "due"
-            && let Err(e) = crate::reflint::check_pair(k, &v)
-        {
+        // lint as a `ref` entry. `due` is a unix time: ten digits in a sane range (2020 to 2099,
+        // A-201), so the 9+ digit rule skips it only then; anything else is refused.
+        if k == "due" {
+            if !due_in_range(&v) {
+                return Err(RpcError::params(
+                    "due: a ten-digit unix time between 1600000000 and 4100000000",
+                ));
+            }
+        } else if let Err(e) = crate::reflint::check_pair(k, &v) {
             return Err(RpcError::params(format!("{k}: {}", e.why())));
         }
         refs.push((k.to_string(), v));
@@ -604,6 +633,14 @@ fn work_refs(
         return Err(RpcError::params(format!("ref: at most {MAX_REF_ENTRIES} entries")));
     }
     Ok(refs)
+}
+
+/// A-201: `due` is exempt from the 9+ digit rule only as a ten-digit unix time in range.
+fn due_in_range(v: &str) -> bool {
+    v.len() == 10
+        && v.bytes().all(|b| b.is_ascii_digit())
+        && v.parse::<u64>()
+            .is_ok_and(|n| (1_600_000_000..=4_100_000_000).contains(&n))
 }
 
 fn is_work(kind: Kind) -> bool {
@@ -797,6 +834,27 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             let txn = sg.txn_open(kind.as_deref(), &refs).map_err(signer_err)?;
             Ok(Output::data(json!({"txn": hex::encode(txn)})))
         }
+        "bus_route" => {
+            let label = match (opt_str(m, "label")?, opt_str(m, "done_line")?) {
+                (Some(l), None) => l.to_string(),
+                (None, Some(d)) => {
+                    crate::route::parse_next_label(d).map_err(|e| RpcError::params(format!("done_line: {e}")))?
+                }
+                _ => return Err(RpcError::params("give exactly one of label and done_line")),
+            };
+            let path = req_str(m, "labels_path")?;
+            let text =
+                std::fs::read_to_string(path).map_err(|e| RpcError::params(format!("labels_path: {}", e.kind())))?;
+            let labels = crate::route::Labels::parse(&text).map_err(|e| RpcError::params(format!("labels: {e}")))?;
+            let flow = m
+                .get("flow")
+                .filter(|f| f.is_object())
+                .ok_or_else(|| RpcError::params("flow: an object is required"))?;
+            let inputs = crate::route::Inputs::from_json(flow).map_err(|e| RpcError::params(format!("flow: {e}")))?;
+            let d = crate::route::resolve(&labels, &label, &inputs);
+            eprintln!("plasma-core-sidecar: {}", d.log_line());
+            Ok(Output::data(d.to_json()))
+        }
         "bus_flush" => {
             let n = sg.flush().map_err(signer_err)?;
             Ok(Output::data(json!({"sent": n})))
@@ -858,6 +916,29 @@ mod tests {
         let full: serde_json::Map<_, _> = (0..MAX_REF_ENTRIES).map(|i| (format!("k{i}"), json!("v"))).collect();
         assert!(w(Kind::Request, json!({"ref": full.clone()})).is_err());
         assert!(w(Kind::Fyi, json!({"ref": full})).is_ok());
+    }
+
+    #[test]
+    fn due_is_a_ten_digit_unix_time_in_range_and_nothing_else() {
+        for ok in ["1600000000", "1796838929", "4100000000"] {
+            assert!(due_in_range(ok), "{ok}");
+        }
+        for bad in [
+            "1599999999",
+            "4100000001",
+            "159999999",
+            "41000000000",
+            "",
+            "17968389a9",
+            "-179683892",
+            "+179683892",
+        ] {
+            assert!(!due_in_range(bad), "{bad}");
+        }
+        let m = args(json!({"due": 123456789012345i64, "ask": "A-1"}));
+        assert!(work_refs(&m, Kind::Request, "me", vec![]).is_err());
+        let m = args(json!({"due": 1796838929i64, "ask": "A-1"}));
+        assert!(work_refs(&m, Kind::Request, "me", vec![]).is_ok());
     }
 
     #[test]
