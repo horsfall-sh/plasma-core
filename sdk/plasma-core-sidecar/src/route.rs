@@ -396,6 +396,7 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
     // pin the task (an author holding the area must not block his own review); a transient
     // exclusion does: wait for him, never a second agent on the same files.
     if !i.areas.is_empty() {
+        let mut pinned: Option<(Outcome, String)> = None;
         for row in &table {
             let holds = i
                 .holds
@@ -404,31 +405,28 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
             if !holds {
                 continue;
             }
-            return match &row.excluded_by {
-                None => Decision {
-                    label: label.into(),
-                    gate,
-                    backup,
-                    outcome: Outcome::Chosen(row.agent.clone()),
-                    table,
-                    reason: "affinity".into(),
-                },
+            match &row.excluded_by {
+                None => pinned = Some((Outcome::Chosen(row.agent.clone()), "affinity".into())),
                 Some(x)
                     if matches!(
                         x.as_str(),
                         "not-present" | "logged-out" | "at-quota" | "presence-unknown"
                     ) =>
                 {
-                    Decision {
-                        label: label.into(),
-                        gate,
-                        backup,
-                        outcome: Outcome::Wait(row.agent.clone()),
-                        table,
-                        reason: format!("affinity holder {x}"),
-                    }
+                    pinned = Some((Outcome::Wait(row.agent.clone()), format!("affinity holder {x}")));
                 }
                 Some(_) => continue,
+            }
+            break;
+        }
+        if let Some((outcome, reason)) = pinned {
+            return Decision {
+                label: label.into(),
+                gate,
+                backup,
+                outcome,
+                table,
+                reason,
             };
         }
     }
