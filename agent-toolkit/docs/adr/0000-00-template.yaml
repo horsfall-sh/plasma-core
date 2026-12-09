@@ -1,7 +1,7 @@
-# ADR template (fleet standard v1, W-19). Copy to docs/adr/NNNN-slug.yaml and fill in.
+# ADR template (fleet standard v1, W-19). Copy to docs/adr/NNNN-00-slug.yaml and fill in (a change to an existing ADR is a sub-ADR: see 0000-01-sub-template.yaml).
 # Rules: the status block (id .. date) comes FIRST, then context, in this order; 2-space indents;
 # full-line comments only; quote any value that contains ": " or " #". See docs/adr/README.md.
-id: ADR-example-0000
+id: ADR-example-0000-00
 title: One line saying what was decided
 status: proposed
 superseded_by: null

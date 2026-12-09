@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# adr: read ADRs without opening files. `adr show 0005 [DIR]` prints the effective spec (parent + subs in order).
+# `adr ls [DIR]` lists them (a plain ls sorts parent then subs). Runs adr-validate.py; no build, safe in a pod.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${1:-}" in
+  show) [ -n "${2:-}" ] || { echo "usage: adr show NNNN [DIR]"; exit 2; }
+        exec python3 "$HERE/adr-validate.py" --show "$2" "${3:-docs/adr}" ;;
+  ls)   for f in "${2:-docs/adr}"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-*.yaml; do b="${f##*/}"; case "$b" in 0000-*) ;; *) echo "$b" ;; esac; done ;;
+  *)    echo "usage: adr show NNNN [DIR] | adr ls [DIR]"; exit 2 ;;
+esac

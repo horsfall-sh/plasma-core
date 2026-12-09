@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "fleet-adr-v1",
   "title": "Fleet ADR v1",
-  "description": "Describes the parsed YAML of one docs/adr/NNNN-slug.yaml. Key ORDER (status block first: id, title, status, superseded_by, supersedes, implementation, date, then context, deciders, sources, decision, spec, consequences, alternatives) and the cross-file rules (superseded_by target exists and lists this id in supersedes; INDEX.yaml in sync) cannot be said in JSON-Schema; tools/adr-validate.py enforces them.",
+  "description": "Describes the parsed YAML of one docs/adr/NNNN-00-slug.yaml (a parent; subs NNNN-NN use schema-sub.json). Key ORDER (status block first: id, title, status, superseded_by, supersedes, implementation, date, then context, deciders, sources, decision, spec, consequences, alternatives) and the cross-file rules (superseded_by target exists and lists this id in supersedes; INDEX.yaml in sync) cannot be said in JSON-Schema; tools/adr-validate.py enforces them.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "title", "status", "superseded_by", "supersedes", "implementation", "date", "context", "deciders", "sources", "decision", "spec", "consequences", "alternatives"],
   "properties": {
-    "id": {"type": "string", "pattern": "^ADR-[a-z0-9][a-z0-9-]*-[0-9]{4}$"},
+    "id": {"type": "string", "pattern": "^ADR-[a-z0-9][a-z0-9-]*-[0-9]{4}-00$"},
     "title": {"type": "string", "minLength": 1, "pattern": "^[^\\n]+$"},
     "status": {"enum": ["proposed", "accepted", "implemented", "partially-implemented", "not-implemented", "superseded", "deprecated", "rejected"]},
     "superseded_by": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/adrId"}]},
@@ -57,5 +57,5 @@
     {"if": {"properties": {"status": {"enum": ["proposed", "not-implemented"]}}}, "then": {"properties": {"implementation": {"properties": {"status": {"const": "not-implemented"}}}}}},
     {"if": {"not": {"properties": {"status": {"const": "rejected"}}}}, "then": {"properties": {"spec": {"type": "array", "minItems": 1}}}}
   ],
-  "$defs": {"adrId": {"type": "string", "pattern": "^ADR-[a-z0-9][a-z0-9-]*-[0-9]{4}$"}}
+  "$defs": {"adrId": {"type": "string", "pattern": "^ADR-[a-z0-9][a-z0-9-]*-[0-9]{4}-[0-9]{2}$"}}
 }

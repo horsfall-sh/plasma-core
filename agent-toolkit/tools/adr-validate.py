@@ -2,7 +2,10 @@
 """adr-validate: check fleet-standard YAML ADRs (W-19, schema v1). Python 3 stdlib only.
 
 Usage:
-  adr-validate.py [DIR]           validate every NNNN-slug.yaml in DIR (default docs/adr) and DIR/INDEX.yaml
+  adr-validate.py [DIR]           validate every NNNN-NN-slug.yaml in DIR (default docs/adr) and DIR/INDEX.yaml
+                                  NNNN-00 is the parent ADR; NNNN-01, -02 ... are its sub-ADRs (a plain ls sorts them together)
+  adr-validate.py --show NNNN [DIR]  print the effective spec: the parent's spec plus each sub's, in order
+  adr-validate.py --cites F...    warn-only: say which files cite no ADR id (always exit 0)
   adr-validate.py --file F        validate one file's own fields only (no cross-references, no index)
   adr-validate.py --index [DIR]   print the INDEX.yaml that DIR's ADRs call for
 Exit 0 = clean, 1 = findings (each printed as "path: message"), 2 = usage or unreadable.
@@ -21,12 +24,15 @@ import sys
 KEYS = ["id", "title", "status", "superseded_by", "supersedes", "implementation",
         "date", "context", "deciders", "sources", "decision", "spec",
         "consequences", "alternatives"]
+SUB_KEYS = ["id", "title", "status", "parent", "sub", "change_kind", "what_changes", "why",
+            "implementation", "date", "deciders", "sources", "spec", "consequences"]
+CHANGE_KINDS = ["adjustment", "drift-correction", "amendment", "extension"]
 STATUSES = ["proposed", "accepted", "implemented", "partially-implemented",
             "not-implemented", "superseded", "deprecated", "rejected"]
 IMPL = ["implemented", "partial", "not-implemented"]
-ID_RE = re.compile(r"^ADR-[a-z0-9][a-z0-9-]*-[0-9]{4}$")
+ID_RE = re.compile(r"^ADR-[a-z0-9][a-z0-9-]*-([0-9]{4})-([0-9]{2})$")
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-FILE_RE = re.compile(r"^([0-9]{4})-([a-z0-9][a-z0-9-]*)\.yaml$")
+FILE_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([a-z0-9][a-z0-9-]*)\.yaml$")
 EVID_RE = re.compile(r"(@[0-9a-f]{7,40}\b|\bjob[= ]\S+|\bPASS\b)")
 BAD_START = set("{&*!|>%@`")
 
@@ -245,42 +251,20 @@ def check_context(c):
     return f
 
 
-def check_adr(d, fname=None):
-    """Own-field findings for one parsed ADR."""
-    f = []
-    keys = list(d.keys())
-    for k in keys:
-        if k not in KEYS:
-            f.append("unknown key: " + k)
-    miss = [k for k in KEYS if k not in d]
-    for k in miss:
-        f.append("missing key: " + k)
-    known = [k for k in keys if k in KEYS]
-    if not miss and known != KEYS:
-        f.append("keys out of order: the status block comes first, in schema order (%s)" % ", ".join(KEYS))
-    if miss:
-        return f
-    i = d["id"]
-    if not isinstance(i, str) or not ID_RE.match(i):
-        f.append("id must match ADR-<project>-NNNN")
-    elif fname:
-        m = FILE_RE.match(fname)
-        if m and not i.endswith("-" + m.group(1)):
-            f.append("id number does not match the file name %s" % fname)
-    if not isinstance(d["title"], str) or not d["title"].strip() or "\n" in d["title"]:
-        f.append("title must be one non-empty line")
+def _status_impl(d, f, allow_superseded):
+    """Status, superseded_by/supersedes (parents only) and implementation checks; returns status."""
     st = d["status"]
-    if st not in STATUSES:
-        f.append("status must be one of: " + " | ".join(STATUSES))
-    sb = d["superseded_by"]
-    if sb is not None and (not isinstance(sb, str) or not ID_RE.match(sb)):
+    if st not in STATUSES or (st == "superseded" and not allow_superseded):
+        f.append("status must be one of: " + " | ".join(s for s in STATUSES if allow_superseded or s != "superseded"))
+    sb = d.get("superseded_by")
+    if allow_superseded and sb is not None and (not isinstance(sb, str) or not ID_RE.match(sb)):
         f.append("superseded_by must be null or an ADR id")
-    if st == "superseded" and sb is None:
+    if allow_superseded and st == "superseded" and sb is None:
         f.append("status superseded needs superseded_by")
-    if st != "superseded" and sb is not None:
+    if allow_superseded and st != "superseded" and sb is not None:
         f.append("superseded_by is set but status is not superseded")
-    sp = d["supersedes"]
-    if not isinstance(sp, list) or not all(isinstance(x, str) and ID_RE.match(x) for x in sp):
+    sp = d.get("supersedes", [])
+    if allow_superseded and (not isinstance(sp, list) or not all(isinstance(x, str) and ID_RE.match(x) for x in sp)):
         f.append("supersedes must be a list of ADR ids ([] when none)")
     im = d["implementation"]
     if not isinstance(im, dict) or list(im.keys()) != ["status", "evidence"]:
@@ -309,6 +293,109 @@ def check_adr(d, fname=None):
                     f.append("status %s needs at least one evidence line" % st)
             if ist in ("implemented", "partial") and not ev:
                 f.append("implementation.status %s needs at least one evidence line" % ist)
+    return st
+
+
+def _id_vs_file(i, fname, want_sub):
+    """want_sub is "00" for a parent, "NN" for a sub-ADR."""
+    f = []
+    m = ID_RE.match(i)
+    if m and want_sub == "00" and m.group(2) != "00":
+        f.append("a parent ADR id must end -00 (subs are NNNN-01, NNNN-02, ...)")
+    if m and want_sub != "00" and m.group(2) == "00":
+        f.append("a sub-ADR id must end -01 or higher")
+    if fname:
+        fm = FILE_RE.match(fname)
+        if fm and m and not i.endswith("-%s-%s" % (fm.group(1), fm.group(2))):
+            f.append("id number does not match the file name %s" % fname)
+    return f
+
+
+def is_sub_doc(d, fname):
+    fm = FILE_RE.match(fname) if fname else None
+    if fm:
+        return fm.group(2) != "00"
+    m = ID_RE.match(str(d.get("id", "")))
+    return bool(m) and m.group(2) != "00"
+
+
+def check_sub(d, fname=None):
+    """Own-field findings for one sub-ADR (an adjustment, drift correction, amendment or extension of a parent)."""
+    f = []
+    keys = list(d.keys())
+    for k in keys:
+        if k not in SUB_KEYS:
+            f.append("unknown key: " + k)
+    miss = [k for k in SUB_KEYS if k not in d and k != "consequences"]
+    for k in miss:
+        f.append("missing key: " + k)
+    known = [k for k in keys if k in SUB_KEYS]
+    if not miss and known != [k for k in SUB_KEYS if k in d]:
+        f.append("keys out of order (%s)" % ", ".join(SUB_KEYS))
+    if miss:
+        return f
+    i = d["id"]
+    mi = ID_RE.match(i) if isinstance(i, str) else None
+    if not mi:
+        f.append("id must match ADR-<project>-NNNN-NN")
+    else:
+        f.extend(_id_vs_file(i, fname, "NN"))
+        p = d["parent"]
+        if not isinstance(p, str) or not ID_RE.match(p) or not p.endswith("-" + mi.group(1) + "-00") \
+                or p[:-8] != i[:-8]:
+            f.append("parent must be the parent id of this ADR: ADR-<project>-%s-00" % mi.group(1))
+        if d["sub"] != mi.group(2):
+            f.append("sub must equal the id's last two digits (%s)" % mi.group(2))
+    if not isinstance(d["title"], str) or not d["title"].strip() or "\n" in d["title"]:
+        f.append("title must be one non-empty line")
+    if d["change_kind"] not in CHANGE_KINDS:
+        f.append("change_kind must be one of: " + " | ".join(CHANGE_KINDS))
+    for k in ("what_changes", "why"):
+        if not _text(d[k]):
+            f.append("%s must be non-empty text" % k)
+    _status_impl(d, f, False)
+    if not isinstance(d["date"], str) or not DATE_RE.match(d["date"]):
+        f.append("date must be YYYY-MM-DD")
+    for k in ("deciders", "sources"):
+        if not _strs(d[k]) or not d[k]:
+            f.append("%s must be a non-empty list" % k)
+    spec = d["spec"]
+    if not _strs(spec or []) or not spec:
+        f.append("spec must list the MUST lines this sub adds or alters (at least one)")
+    else:
+        for s in spec:
+            if not re.search(r"\bMUST( NOT)?\b", s):
+                f.append("spec line needs MUST or MUST NOT: " + s[:50])
+    if d.get("consequences") is not None and not _strs(d["consequences"]):
+        f.append("consequences must be a list of lines")
+    return f
+
+
+def check_adr(d, fname=None):
+    """Own-field findings for one parsed ADR (a parent, NNNN-00; subs go to check_sub)."""
+    if is_sub_doc(d, fname):
+        return check_sub(d, fname)
+    f = []
+    keys = list(d.keys())
+    for k in keys:
+        if k not in KEYS:
+            f.append("unknown key: " + k)
+    miss = [k for k in KEYS if k not in d]
+    for k in miss:
+        f.append("missing key: " + k)
+    known = [k for k in keys if k in KEYS]
+    if not miss and known != KEYS:
+        f.append("keys out of order: the status block comes first, in schema order (%s)" % ", ".join(KEYS))
+    if miss:
+        return f
+    i = d["id"]
+    if not isinstance(i, str) or not ID_RE.match(i):
+        f.append("id must match ADR-<project>-NNNN")
+    else:
+        f.extend(_id_vs_file(i, fname, "00"))
+    if not isinstance(d["title"], str) or not d["title"].strip() or "\n" in d["title"]:
+        f.append("title must be one non-empty line")
+    st = _status_impl(d, f, True)
     if not isinstance(d["date"], str) or not DATE_RE.match(d["date"]):
         f.append("date must be YYYY-MM-DD")
     for k in ("deciders", "sources"):
@@ -342,11 +429,11 @@ def check_adr(d, fname=None):
 def load_dir(path):
     docs, finds = {}, []
     for name in sorted(os.listdir(path)):
-        if name in ("INDEX.yaml", "0000-template.yaml") or not name.endswith(".yaml"):
+        if name == "INDEX.yaml" or name.startswith("0000-") or not name.endswith(".yaml"):
             continue
         p = os.path.join(path, name)
         if not FILE_RE.match(name):
-            finds.append((p, "file name must be NNNN-slug.yaml"))
+            finds.append((p, "file name must be NNNN-NN-slug.yaml (NN = 00 for the parent, 01.. for subs)"))
             continue
         try:
             with open(p, encoding="utf-8") as fh:
@@ -380,23 +467,105 @@ def cross(docs):
                 finds.append((name, "supersedes %s does not exist" % s))
             elif docs[ids[s]].get("superseded_by") != d.get("id"):
                 finds.append((name, "%s is not marked superseded_by %s" % (s, d.get("id"))))
+    # sub-ADRs: the parent exists, the numbers have no gaps
+    subs = {}
+    for name, d in docs.items():
+        m = ID_RE.match(str(d.get("id", "")))
+        if m and m.group(2) != "00":
+            par = d.get("parent")
+            if par not in ids:
+                finds.append((name, "parent %s does not exist" % par))
+            else:
+                subs.setdefault(par, []).append(int(m.group(2)))
+    for par, nums in subs.items():
+        nums.sort()
+        if nums != list(range(1, len(nums) + 1)):
+            finds.append((ids[par], "sub numbers of %s must run 01..%02d with no gaps; found %s"
+                          % (par, len(nums), ", ".join("%02d" % n for n in nums))))
     return finds
 
 
+def _children(docs):
+    """parent id -> its sub docs sorted by number."""
+    out = {}
+    for d in docs.values():
+        m = ID_RE.match(str(d.get("id", "")))
+        if m and m.group(2) != "00":
+            out.setdefault(d.get("parent"), []).append(d)
+    for k in out:
+        out[k].sort(key=lambda d: str(d["id"]))
+    return out
+
+
+def _q(s):
+    return '"%s"' % str(s).replace("\\", "\\\\").replace('"', '\\"')
+
+
 def index_text(docs):
-    rows = sorted(docs.values(), key=lambda d: str(d.get("id")))
-    out = ["# Generated list of every ADR here: id, title, status, superseded_by. Keep in sync with adr-validate.py --index."]
+    kids = _children(docs)
+    rows = sorted((d for d in docs.values() if not is_sub_doc(d, None)), key=lambda d: str(d.get("id")))
+    out = ["# Generated list of every ADR here: each parent (id, title, status, superseded_by) with its subs. Keep in sync with adr-validate.py --index."]
     out.append("adrs:")
     for d in rows:
-        t = str(d["title"]).replace("\\", "\\\\").replace('"', '\\"')
         sb = d["superseded_by"] if d["superseded_by"] else "null"
         out.append("  - id: %s" % d["id"])
-        out.append('    title: "%s"' % t)
+        out.append("    title: %s" % _q(d["title"]))
         out.append("    status: %s" % d["status"])
         out.append("    superseded_by: %s" % sb)
+        ks = kids.get(d["id"], [])
+        if not ks:
+            out.append("    subs: []")
+        else:
+            out.append("    subs:")
+            for k in ks:
+                out.append("      - id: %s" % k["id"])
+                out.append("        title: %s" % _q(k["title"]))
+                out.append("        status: %s" % k["status"])
+                out.append("        change_kind: %s" % k["change_kind"])
     if not rows:
         out[-1] = "adrs: []"
     return "\n".join(out) + "\n"
+
+
+def show(docs, num):
+    """The effective spec of ADR NNNN: the parent's spec plus each live sub's, in order."""
+    par = [d for n, d in docs.items() if FILE_RE.match(n) and FILE_RE.match(n).group(1) == num
+           and FILE_RE.match(n).group(2) == "00"]
+    if not par:
+        return None
+    d = par[0]
+    out = ["%s  [%s]  %s" % (d["id"], d["status"], d["title"])]
+    if d["status"] == "superseded":
+        out.append("SUPERSEDED by %s: read that one instead." % d["superseded_by"])
+    out.append("")
+    out.append("spec (parent):")
+    out += ["  - " + s for s in (d["spec"] or [])]
+    for k in _children(docs).get(d["id"], []):
+        if k["status"] in ("rejected", "deprecated"):
+            out += ["", "sub %s [%s] %s: not in force, skipped" % (k["sub"], k["status"], k["change_kind"])]
+            continue
+        out += ["", "sub %s [%s] %s: %s" % (k["sub"], k["status"], k["change_kind"], k["title"]),
+                "  changes: " + " ".join(str(k["what_changes"]).split())]
+        out += ["  - " + s for s in k["spec"]]
+    return "\n".join(out) + "\n"
+
+
+CITE_RE = re.compile(r"\bADR-[a-z0-9][a-z0-9-]*-[0-9]{4}-[0-9]{2}\b|\b[0-9]{4}-[0-9]{2}\b")
+
+
+def cites(paths):
+    """Warn-only lint: a code order must cite the ADR ids it builds against. Returns warning lines."""
+    out = []
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8") as fh:
+                txt = fh.read()
+        except OSError as e:
+            out.append("%s: unreadable (%s)" % (p, e))
+            continue
+        if not re.search(r"\bADR-[a-z0-9][a-z0-9-]*-[0-9]{4}-[0-9]{2}\b", txt):
+            out.append("%s: WARN no ADR id (ADR-<project>-NNNN-NN) cited; the Done-when should derive from that ADR's MUST lines" % p)
+    return out
 
 
 def check_index(path, docs):
@@ -424,6 +593,26 @@ def main(argv):
         for m in fs:
             print("%s: %s" % (p, m))
         return 1 if fs else 0
+    if argv and argv[0] == "--cites":
+        for w in cites(argv[1:]):
+            print(w)
+        return 0
+    if len(argv) >= 2 and argv[0] == "--show":
+        path = argv[2] if len(argv) > 2 else "docs/adr"
+        if not re.match(r"^[0-9]{4}$", argv[1]) or not os.path.isdir(path):
+            print("usage: adr-validate.py --show NNNN [DIR]")
+            return 2
+        docs, finds = load_dir(path)
+        if finds:
+            for p, m in finds:
+                print("%s: %s" % (p, m))
+            return 1
+        s = show(docs, argv[1])
+        if s is None:
+            print("no parent ADR %s-00 in %s" % (argv[1], path))
+            return 1
+        sys.stdout.write(s)
+        return 0
     want_index = bool(argv) and argv[0] == "--index"
     rest = argv[1:] if want_index else argv
     path = rest[0] if rest else "docs/adr"
