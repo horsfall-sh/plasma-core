@@ -587,6 +587,13 @@ fn work_refs(
         if v.is_empty() || v.len() > MAX_REF_VALUE {
             return Err(RpcError::params(format!("{k}: 1 to {MAX_REF_VALUE} bytes")));
         }
+        // A-243 P0b (red-keep F1): `ask` and `reply` are free strings and get the same content
+        // lint as a `ref` entry. `due` is a unix time (10 digits), so the 9+ digit rule skips it.
+        if k != "due"
+            && let Err(e) = crate::reflint::check_pair(k, &v)
+        {
+            return Err(RpcError::params(format!("{k}: {}", e.why())));
+        }
         refs.push((k.to_string(), v));
     }
     // the answer to work comes back to its sender unless the sender names someone else
@@ -942,6 +949,29 @@ mod tests {
             let m = serde_json::json!({ "ref": { k: v } });
             assert!(refs_of(m.as_object().unwrap()).is_err(), "{k} {v:?}");
         }
+    }
+    #[test]
+    fn ask_and_reply_arguments_get_the_same_content_lint_as_a_ref() {
+        // A-243 P0b, red-keep F1: they are pushed into refs after refs_of ran.
+        let w = |v: Value| work_refs(&args(v), Kind::Request, "me", vec![]);
+        for bad in [
+            json!({"ask": "sk-ant-abc123"}),
+            json!({"ask": "$ABC"}),
+            json!({"reply": "acct 12345"}),
+            json!({"reply": "bob\u{200b}"}),
+            json!({"ask": "A-243", "reply": "id 123456789"}),
+        ] {
+            assert!(w(bad.clone()).is_err(), "{bad}");
+        }
+        // a plain ask, a plain reply and a unix-time due still pass
+        let ok = work_refs(
+            &args(json!({"ask": "A-243", "reply": "kingsguard", "due": 1796879243})),
+            Kind::Handoff,
+            "me",
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(ok.len(), 3);
     }
     #[test]
     fn both_ref_descriptions_say_that_nine_or_more_digits_are_refused() {
