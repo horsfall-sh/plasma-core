@@ -186,7 +186,7 @@ fn s_send() -> Value {
             "due": {"type": "integer", "description": "absolute unix seconds; the deadline of a handoff"},
             "ref": {
                 "type": "object",
-                "description": "signed reference pairs, e.g. type, review, sha; own/until/re are reserved for ownership moves",
+                "description": "signed reference pairs, e.g. type, review, sha; own/until/re are reserved for ownership moves; a key or value that is unprintable, secret-shaped or ticker/account-shaped (including any run of 9 or more digits) is refused",
                 "maxProperties": MAX_REF_ENTRIES,
                 "additionalProperties": {"type": "string", "maxLength": MAX_REF_VALUE}
             },
@@ -204,6 +204,12 @@ fn s_reply() -> Value {
             "body": {"type": "string", "description": "exactly one of body or body_hex is required"},
             "body_hex": {"type": "string", "pattern": "^([0-9a-f]{2})*$"},
             "content_type": {"type": "string"},
+            "ref": {
+                "type": "object",
+                "description": "signed reference pairs, e.g. task; the parent's task ref is copied when you give none; own/until/re are reserved for ownership moves; a key or value that is unprintable, secret-shaped or ticker/account-shaped (including any run of 9 or more digits) is refused",
+                "maxProperties": MAX_REF_ENTRIES,
+                "additionalProperties": {"type": "string", "maxLength": MAX_REF_VALUE}
+            },
             "receipt": {"type": "boolean", "default": false}
         },
         "required": ["to_msg"],
@@ -551,6 +557,9 @@ fn refs_of(m: &serde_json::Map<String, Value>) -> Result<Vec<(String, String)>, 
         if matches!(k.as_str(), "own" | "until" | "re") {
             return Err(RpcError::params(format!("ref.{k}: reserved for ownership moves")));
         }
+        if let Err(e) = crate::reflint::check_pair(k, v) {
+            return Err(RpcError::params(format!("ref.{k}: {}", e.why())));
+        }
         out.push((k.clone(), v.clone()));
     }
     Ok(out)
@@ -577,6 +586,13 @@ fn work_refs(
         }
         if v.is_empty() || v.len() > MAX_REF_VALUE {
             return Err(RpcError::params(format!("{k}: 1 to {MAX_REF_VALUE} bytes")));
+        }
+        // A-243 P0b (red-keep F1): `ask` and `reply` are free strings and get the same content
+        // lint as a `ref` entry. `due` is a unix time (10 digits), so the 9+ digit rule skips it.
+        if k != "due"
+            && let Err(e) = crate::reflint::check_pair(k, &v)
+        {
+            return Err(RpcError::params(format!("{k}: {}", e.why())));
         }
         refs.push((k.to_string(), v));
     }
@@ -742,6 +758,7 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             let (body, bct) = body_of(m)?;
             let opts = SendOpts {
                 bct,
+                refs: refs_of(m)?,
                 receipt: opt_bool(m, "receipt")?,
                 ..Default::default()
             };
@@ -914,6 +931,65 @@ mod tests {
             pickup_args(&args(json!({"max": 20, "wait_ms": 60_000}))).unwrap(),
             (MAX_PICKUP as u8, MAX_WAIT_MS as u32)
         );
+    }
+    #[test]
+    fn a_ref_with_secret_or_ticker_shaped_text_is_refused_by_both_tools() {
+        for bad in ["sk-ant-abc123", "$ABC", "ABC 100 calls"] {
+            let m = serde_json::json!({ "ref": { "note": bad } });
+            let m = m.as_object().unwrap();
+            assert!(refs_of(m).is_err(), "{bad}");
+        }
+        let ok = serde_json::json!({ "ref": { "task": "T-7" } });
+        assert!(refs_of(ok.as_object().unwrap()).is_ok());
+    }
+    #[test]
+    fn a_ref_is_refused_when_key_and_value_together_look_like_an_account_or_are_invisible() {
+        // A-243 P0b follow-up, notes 2 and 3: joined text, and zero-width or bidi characters.
+        for (k, v) in [("acct", "12345"), ("task", "T-7\u{200b}"), ("task", "\u{202e}T-7")] {
+            let m = serde_json::json!({ "ref": { k: v } });
+            assert!(refs_of(m.as_object().unwrap()).is_err(), "{k} {v:?}");
+        }
+    }
+    #[test]
+    fn ask_and_reply_arguments_get_the_same_content_lint_as_a_ref() {
+        // A-243 P0b, red-keep F1: they are pushed into refs after refs_of ran.
+        let w = |v: Value| work_refs(&args(v), Kind::Request, "me", vec![]);
+        for bad in [
+            json!({"ask": "sk-ant-abc123"}),
+            json!({"ask": "$ABC"}),
+            json!({"reply": "acct 12345"}),
+            json!({"reply": "bob\u{200b}"}),
+            json!({"ask": "A-243", "reply": "id 123456789"}),
+        ] {
+            assert!(w(bad.clone()).is_err(), "{bad}");
+        }
+        // a plain ask, a plain reply and a unix-time due still pass
+        let ok = work_refs(
+            &args(json!({"ask": "A-243", "reply": "kingsguard", "due": 1796879243})),
+            Kind::Handoff,
+            "me",
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(ok.len(), 3);
+    }
+    #[test]
+    fn both_ref_descriptions_say_that_nine_or_more_digits_are_refused() {
+        // A-243 P0b follow-up, note 5.
+        for schema in [s_send(), s_reply()] {
+            let d = schema["properties"]["ref"]["description"].as_str().unwrap();
+            assert!(d.contains("9 or more digits"), "{d}");
+        }
+    }
+    #[test]
+    fn bus_reply_takes_the_same_bounded_ref_as_bus_send() {
+        // A-243 P0b: same shape and bounds on both tools.
+        let (r, s) = (s_reply(), s_send());
+        for k in ["type", "maxProperties", "additionalProperties"] {
+            assert_eq!(r["properties"]["ref"][k], s["properties"]["ref"][k], "{k}");
+        }
+        let refs = refs_of(&args(json!({"ref": {"task": "T-7"}}))).unwrap();
+        assert_eq!(refs, vec![("task".to_string(), "T-7".to_string())]);
     }
     #[test]
     fn the_advertised_kinds_are_exactly_the_ones_bus_send_takes() {

@@ -26,7 +26,7 @@ use ciborium::Value;
 use core::fmt;
 use plasma_core_crypto::frame::{self, Frame, Reader};
 use plasma_core_crypto::{canonical, hash, seal};
-use plasma_core_proto::header::{DEADLINE_MAX, DEADLINE_MIN, Enc, EncForm, Header, SUITE};
+use plasma_core_proto::header::{DEADLINE_MAX, DEADLINE_MIN, Enc, EncForm, Header, MAX_REF_ENTRIES, SUITE};
 use plasma_core_proto::message::{msg_id, parse_envelope};
 use plasma_core_proto::receipt;
 use plasma_core_proto::registry;
@@ -1075,6 +1075,19 @@ impl<L: BusLink> Signer<L> {
         }
         opts.txn = Some(txn);
         opts.reply_to = Some(to_msg);
+        // A-243 P0b: the parent's `task` ref travels on the reply, so the ledger sees one task
+        // across the exchange. A `task` the caller wrote wins; no room left means none is copied; a parent's `task`
+        // that fails the ref lint is not copied (it was never linted on the way in).
+        if !opts.refs.iter().any(|(k, _)| k == "task")
+            && opts.refs.len() < MAX_REF_ENTRIES
+            && let Some(t) = self
+                .journal
+                .inbox_refs(&to_msg)?
+                .into_iter()
+                .find(|(k, v)| k == "task" && crate::reflint::check_pair(k, v).is_ok())
+        {
+            opts.refs.push(t);
+        }
         let to = held.sender;
         let receipt = self.send(&to, Kind::Reply, body, opts)?;
         // The item is now the agent's work in progress, not an unanswered request (client-api §2,

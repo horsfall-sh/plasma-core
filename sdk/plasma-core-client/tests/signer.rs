@@ -534,6 +534,60 @@ fn reply_is_the_next_step_of_the_held_message_s_transaction() {
     );
 }
 
+/// A-243 P0b: a reply stays in the held message's transaction and copies its `task` ref; a
+/// `task` the caller gives wins, and a parent without one adds nothing.
+#[test]
+fn reply_copies_the_parent_s_task_ref_and_keeps_the_txn() {
+    // A parent's `task` that fails the ref lint (ticker-shaped, zero-width) is never copied.
+    for (parent, caller, want) in [
+        ("T-7", vec![], Some("T-7")),
+        ("T-7", vec![("task".to_string(), "T-9".to_string())], Some("T-9")),
+        ("$ABC", vec![], None),
+        ("T-7\u{200b}", vec![], None),
+        ("123456789", vec![], None),
+    ] {
+        let w = world("reply-task");
+        let mut alice = signer(&w, "alice", 1);
+        let txn = alice.txn_open(Some("ask"), &["alice", "bob"]).unwrap();
+        let mut o = request_opts(Some(txn), T0 + 3600);
+        o.refs = vec![("task".to_string(), parent.to_string())];
+        let asked = alice.send("bob", Kind::Request, b"a question", o).unwrap();
+        let mut bob = signer(&w, "bob", 2);
+        let envelope = stored_envelope(&w, &asked.msg_id).unwrap();
+        bob.journal_mut()
+            .record_inbox(
+                &InboxItem {
+                    channel: "inbox:bob",
+                    msg_id: asked.msg_id,
+                    txn: Some(txn),
+                    step: Some(1),
+                    sender: "alice",
+                    kind: "request",
+                    delivery: 1,
+                    lease_until: T0 + 60,
+                    envelope: &envelope,
+                    body_plain: Some(b"a question"),
+                    index: asked.index,
+                    proof: None,
+                },
+                T0,
+            )
+            .unwrap();
+        bob.journal_mut().observe_head(&txn, 1, &asked.msg_id, T0).unwrap();
+        let opts = SendOpts {
+            refs: caller,
+            ..SendOpts::default()
+        };
+        let answer = bob.reply(asked.msg_id, b"an answer", opts).unwrap();
+        assert_eq!(answer.txn, txn);
+        let h = parse_envelope(&stored_envelope(&w, &answer.msg_id).unwrap())
+            .unwrap()
+            .header;
+        let got = h.refs.iter().find(|(k, _)| k == "task").map(|(_, v)| v.as_str());
+        assert_eq!(got, want);
+    }
+}
+
 /// Gate fault "seq-wedge": a send the bus refuses before it appends anything must not burn the
 /// sender's sequence number. Alice loses the race for step 2 (`step_taken`), resyncs, sees
 /// bob's signed step 2, and her next send is step 3 with `seq = 2`, which the bus accepts.
@@ -1410,7 +1464,11 @@ fn fetch_admins_moves_a_held_admins_chain_forward() {
         BUS,
         &adm,
         registry::SUBJECT_ADMINS,
-        Body::Admins { t: 2, members, roster: None },
+        Body::Admins {
+            t: 2,
+            members,
+            roster: None,
+        },
         prev,
         T0 + 5,
     );

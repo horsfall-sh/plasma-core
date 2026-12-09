@@ -587,7 +587,9 @@ fn adopt_writer(path: &Path, lock: std::fs::File) -> Result<std::fs::File, Error
         Ok(_) => return Err(Error::NotAFile(shown())),
         Err(e) => return Err(Error::Db(format!("{}: {e}", shown()))),
     };
-    let held = lock.metadata().map_err(|e| Error::Db(format!("{}: handed-over lock: {e}", shown())))?;
+    let held = lock
+        .metadata()
+        .map_err(|e| Error::Db(format!("{}: handed-over lock: {e}", shown())))?;
     let id = (held.dev(), held.ino());
     if id != (named.dev(), named.ino()) {
         return Err(refuse(format!(
@@ -603,7 +605,9 @@ fn adopt_writer(path: &Path, lock: std::fs::File) -> Result<std::fs::File, Error
             .map_err(|_| Error::Permissions(shown()))?;
     }
     let probe = std::fs::File::open(&lp).map_err(|e| Error::Db(format!("{}: probe: {e}", shown())))?;
-    let probed = probe.metadata().map_err(|e| Error::Db(format!("{}: probe: {e}", shown())))?;
+    let probed = probe
+        .metadata()
+        .map_err(|e| Error::Db(format!("{}: probe: {e}", shown())))?;
     // Race-only, defence in depth: a file replaced before this call is already refused by the
     // named-vs-held check above, so only a rename landing between that lstat and this open can
     // reach it, and no test can (red-keep T3-b.4a, mutant M1).
@@ -658,14 +662,18 @@ fn migrate(conn: &Connection) -> Result<(), Error> {
     // S0.1: `bus_defer`'s optional until (unix seconds, bus-corrected). NULL is "no until",
     // which counts as owed.
     if !has_column(&tx, "inbox", "defer_until")? {
-        tx.execute_batch("ALTER TABLE inbox ADD COLUMN defer_until INTEGER").map_err(db)?;
+        tx.execute_batch("ALTER TABLE inbox ADD COLUMN defer_until INTEGER")
+            .map_err(db)?;
     }
     // A-139 S7: the bus each row travelled on. '' is "not yet adopted" (rows written before
     // the column existed, or by a rolled-back build); [`Journal::adopt_bus`] fills it.
     // A-139 S10: 1 once a retired bus's rows are copied to its archive file. The rows stay
     // readable; an open inbox item on an archived row is `carried`.
     for table in BUS_TABLES {
-        for (column, decl) in [("bus_id", "TEXT NOT NULL DEFAULT ''"), ("archived", "INTEGER NOT NULL DEFAULT 0")] {
+        for (column, decl) in [
+            ("bus_id", "TEXT NOT NULL DEFAULT ''"),
+            ("archived", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
             if !has_column(&tx, table, column)? {
                 tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))
                     .map_err(db)?;
@@ -1819,6 +1827,23 @@ impl Journal {
             .transpose()
     }
 
+    /// The signed `refs` of a held message, read from its envelope. Empty when the message is
+    /// unknown or its envelope does not parse: a reply then carries no copied ref.
+    pub fn inbox_refs(&self, msg_id: &[u8; 32]) -> Result<Vec<(String, String)>, Error> {
+        let env: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT envelope FROM inbox WHERE msg_id = ?1 ORDER BY received LIMIT 1",
+                params![msg_id.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db)?;
+        Ok(env
+            .and_then(|e| parse_envelope(&e).ok().map(|p| p.header.refs))
+            .unwrap_or_default())
+    }
+
     /// The envelope of a step already held from one sender, if any.
     ///
     ///
@@ -2019,7 +2044,10 @@ impl Journal {
         let mut filled = 0u64;
         for table in BUS_TABLES {
             filled += tx
-                .execute(&format!("UPDATE {table} SET bus_id = ?1 WHERE bus_id = ''"), params![bus_id])
+                .execute(
+                    &format!("UPDATE {table} SET bus_id = ?1 WHERE bus_id = ''"),
+                    params![bus_id],
+                )
                 .map_err(db)? as u64;
         }
         tx.execute(
@@ -2080,7 +2108,9 @@ impl Journal {
         for table in BUS_TABLES {
             n += self
                 .conn
-                .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE bus_id = ''"), [], |r| r.get::<_, i64>(0))
+                .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE bus_id = ''"), [], |r| {
+                    r.get::<_, i64>(0)
+                })
                 .map_err(db)? as u64;
         }
         Ok(n)
@@ -2090,8 +2120,14 @@ impl Journal {
     /// adopted. A bus with no rows is absent: the caller joins this with its config. Archived
     /// rows count only as `carried`. Safe for an inspector on an unmigrated journal.
     pub fn bus_counts(&self) -> Result<Vec<BusCounts>, Error> {
-        let (ib, ia) = (self.col("inbox", "i.", "bus_id", "''")?, self.col("inbox", "i.", "archived", "0")?);
-        let (ob, oa) = (self.col("outbox", "o.", "bus_id", "''")?, self.col("outbox", "o.", "archived", "0")?);
+        let (ib, ia) = (
+            self.col("inbox", "i.", "bus_id", "''")?,
+            self.col("inbox", "i.", "archived", "0")?,
+        );
+        let (ob, oa) = (
+            self.col("outbox", "o.", "bus_id", "''")?,
+            self.col("outbox", "o.", "archived", "0")?,
+        );
         let tb = self.col("txn", "t.", "bus_id", "''")?;
         let sql = format!(
             "SELECT b.bus_id,
@@ -2130,7 +2166,10 @@ impl Journal {
     /// The bus an inbox item travelled on and whether its rows are archived (S7 read-back; the
     /// row structs do not carry it). `msg_id` is unique across buses (S7).
     pub fn item_bus(&self, msg_id: &[u8; 32]) -> Result<Option<(String, bool)>, Error> {
-        let (b, a) = (self.col("inbox", "", "bus_id", "''")?, self.col("inbox", "", "archived", "0")?);
+        let (b, a) = (
+            self.col("inbox", "", "bus_id", "''")?,
+            self.col("inbox", "", "archived", "0")?,
+        );
         self.conn
             .query_row(
                 &format!("SELECT {b}, {a} FROM inbox WHERE msg_id = ?1 LIMIT 1"),
@@ -2159,9 +2198,13 @@ impl Journal {
         if bus_id == self.bus {
             return Err(Error::Db("archive_bus: that is the bus this journal sends on".into()));
         }
-        let name = dest.to_str().ok_or_else(|| Error::Db("archive_bus: path is not UTF-8".into()))?;
+        let name = dest
+            .to_str()
+            .ok_or_else(|| Error::Db("archive_bus: path is not UTF-8".into()))?;
         if !dest.is_absolute() || name.starts_with("file:") {
-            return Err(Error::Db("archive_bus: the archive path must be absolute and not a URI".into()));
+            return Err(Error::Db(
+                "archive_bus: the archive path must be absolute and not a URI".into(),
+            ));
         }
         create_archive(dest)?;
         let copied = self.copy_bus(bus_id, name);
@@ -2180,8 +2223,11 @@ impl Journal {
         };
         let tx = self.conn.unchecked_transaction().map_err(db)?;
         for table in BUS_TABLES {
-            tx.execute(&format!("UPDATE {table} SET archived = 1 WHERE bus_id = ?1 AND archived = 0"), params![bus_id])
-                .map_err(db)?;
+            tx.execute(
+                &format!("UPDATE {table} SET archived = 1 WHERE bus_id = ?1 AND archived = 0"),
+                params![bus_id],
+            )
+            .map_err(db)?;
         }
         let carried: i64 = tx
             .query_row(
@@ -2203,7 +2249,8 @@ impl Journal {
     fn copy_bus(&self, bus_id: &str, dest: &str) -> Result<[u64; 3], Error> {
         {
             let arch = Connection::open(dest).map_err(db)?;
-            arch.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;").map_err(db)?;
+            arch.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")
+                .map_err(db)?;
             arch.execute_batch(SCHEMA).map_err(db)?;
             migrate(&arch)?;
             arch.execute(
@@ -2212,7 +2259,9 @@ impl Journal {
             )
             .map_err(db)?;
         }
-        self.conn.execute("ATTACH DATABASE ?1 AS arch", params![dest]).map_err(db)?;
+        self.conn
+            .execute("ATTACH DATABASE ?1 AS arch", params![dest])
+            .map_err(db)?;
         self.conn.execute_batch("PRAGMA arch.synchronous=FULL;").map_err(db)?;
         let tx = self.conn.unchecked_transaction().map_err(db)?;
         let mut out = [0u64; 3];
@@ -2243,7 +2292,9 @@ impl Journal {
                 )
                 .map_err(db)?;
             if have as u64 != n || want as u64 != n {
-                return Err(Error::Db(format!("archive_bus: {table} copied {n}, archive has {have}")));
+                return Err(Error::Db(format!(
+                    "archive_bus: {table} copied {n}, archive has {have}"
+                )));
             }
             out[i] = n;
         }
@@ -2420,11 +2471,19 @@ mod bus_tests {
     fn every_start_adopts_once_and_keeps_the_first_bus_after_a_move() {
         let p = old_journal("adopt-start");
         let mut j = Journal::open(&p).unwrap();
-        assert_eq!(j.adopt_on_start("v1", true).unwrap(), 3, "the first start labels the 1.1 rows");
+        assert_eq!(
+            j.adopt_on_start("v1", true).unwrap(),
+            3,
+            "the first start labels the 1.1 rows"
+        );
         assert_eq!(j.bus(), "v1");
         drop(j);
         let mut j = Journal::open(&p).unwrap();
-        assert_eq!(j.adopt_on_start("v1", true).unwrap(), 0, "a second start must be a no-op");
+        assert_eq!(
+            j.adopt_on_start("v1", true).unwrap(),
+            0,
+            "a second start must be a no-op"
+        );
         drop(j);
 
         // after a move send_on is the new bus: old rows keep v1, new inserts get v2
@@ -2440,7 +2499,10 @@ mod bus_tests {
     fn unlabelled_rows_with_several_buses_fail_closed_and_change_nothing() {
         let p = old_journal("adopt-ambiguous");
         let mut j = Journal::open(&p).unwrap();
-        assert!(j.adopt_on_start("v2", false).is_err(), "'' rows must not be guessed onto a bus");
+        assert!(
+            j.adopt_on_start("v2", false).is_err(),
+            "'' rows must not be guessed onto a bus"
+        );
         assert_eq!(buses(&j), [""]);
         assert!(j.meta(ADOPTED).unwrap().is_none());
         assert_eq!(j.bus(), "");
@@ -2716,7 +2778,11 @@ mod bus_tests {
         assert_eq!(counts.len(), 2);
         let txn_bus: String = j
             .conn
-            .query_row("SELECT bus_id FROM txn WHERE txn = ?1", params![[8u8; 16].as_slice()], |r| r.get(0))
+            .query_row(
+                "SELECT bus_id FROM txn WHERE txn = ?1",
+                params![[8u8; 16].as_slice()],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(txn_bus, "v2");
     }
@@ -2736,7 +2802,16 @@ mod bus_tests {
         let j = Journal::open_inspect(&p).unwrap();
         let c = j.bus_counts().unwrap();
         assert_eq!(c.len(), 1);
-        assert_eq!((c[0].bus_id.as_str(), c[0].unread, c[0].open, c[0].queued_out, c[0].carried), ("", 1, 1, 1, 0));
+        assert_eq!(
+            (
+                c[0].bus_id.as_str(),
+                c[0].unread,
+                c[0].open,
+                c[0].queued_out,
+                c[0].carried
+            ),
+            ("", 1, 1, 1, 0)
+        );
         assert_eq!(j.inbox_rows_on(Some(""), &["new"], None).unwrap().len(), 1);
         assert!(j.inbox_rows_on(Some("v1"), &[], None).unwrap().is_empty());
         assert_eq!(j.item_bus(&[0; 32]).unwrap(), Some((String::new(), false)));
@@ -2776,20 +2851,34 @@ mod bus_tests {
         j.reserve(&[9; 16], 1, T0).unwrap();
         j.stamp_bus("v2").unwrap();
         j.record_inbox(&item(3), T0).unwrap();
-        let txns: i64 = j.conn.query_row("SELECT COUNT(*) FROM txn WHERE bus_id = 'v1'", [], |r| r.get(0)).unwrap();
+        let txns: i64 = j
+            .conn
+            .query_row("SELECT COUNT(*) FROM txn WHERE bus_id = 'v1'", [], |r| r.get(0))
+            .unwrap();
 
         assert!(j.archive_bus("v2", &dest).is_err(), "the bus in use must not retire");
         assert!(j.archive_bus("", &dest).is_err());
         assert!(!dest.exists());
 
         let r = j.archive_bus("v1", &dest).unwrap();
-        assert_eq!(r, ArchiveReport { outbox: 1, inbox: 2, txn: txns as u64, carried: 2 });
+        assert_eq!(
+            r,
+            ArchiveReport {
+                outbox: 1,
+                inbox: 2,
+                txn: txns as u64,
+                carried: 2
+            }
+        );
         assert_eq!(mode(&dest), 0o600);
 
         // live: still readable, counted only as carried
         let counts = j.bus_counts().unwrap();
         let v = |b: &str| counts.iter().find(|c| c.bus_id == b).cloned().unwrap();
-        assert_eq!((v("v1").unread, v("v1").open, v("v1").queued_out, v("v1").carried), (0, 0, 0, 2));
+        assert_eq!(
+            (v("v1").unread, v("v1").open, v("v1").queued_out, v("v1").carried),
+            (0, 0, 0, 2)
+        );
         assert_eq!((v("v2").unread, v("v2").carried), (1, 0));
         assert_eq!(j.inbox_rows_on(Some("v1"), &[], None).unwrap().len(), 2);
         assert_eq!(j.item_bus(&[1; 32]).unwrap(), Some(("v1".to_string(), true)));
@@ -2800,7 +2889,10 @@ mod bus_tests {
         let a = Journal::open_inspect(&dest).unwrap();
         let ac = a.bus_counts().unwrap();
         assert_eq!(ac.len(), 1);
-        assert_eq!((ac[0].bus_id.as_str(), ac[0].unread, ac[0].queued_out, ac[0].carried), ("v1", 2, 1, 0));
+        assert_eq!(
+            (ac[0].bus_id.as_str(), ac[0].unread, ac[0].queued_out, ac[0].carried),
+            ("v1", 2, 1, 0)
+        );
         drop(a);
 
         // never over an existing archive; nothing changes
