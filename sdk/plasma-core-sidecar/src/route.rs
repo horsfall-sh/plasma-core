@@ -1,0 +1,708 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Label routing (A-243 P3b, order 0635530539d2). Pure: no I/O, no clock, no send.
+//!
+//! `resolve` turns a role label ("peer-reviewer") into ONE named executor from `labels.yaml`
+//! and a flow snapshot (`/api/flow`). It never changes the wire: the caller sends an ordinary
+//! message `to=<chosen>`. A reserved label is refused. Missing data fails closed.
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// One label's row of `labels.yaml`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelDef {
+    pub members: Vec<String>,
+    pub exclude: Vec<String>,
+    pub gate: bool,
+    pub reserved: bool,
+    pub backup: Option<String>,
+}
+
+/// The parsed file. Only the shape `labels.yaml` uses is accepted; anything else is an error.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Labels {
+    pub default_exclude: Vec<String>,
+    pub labels: BTreeMap<String, LabelDef>,
+}
+
+fn split_top(s: &str) -> Vec<&str> {
+    // split on commas that are not inside [] or ""
+    let (mut out, mut depth, mut quote, mut start) = (vec![], 0i32, false, 0usize);
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => quote = !quote,
+            '[' if !quote => depth += 1,
+            ']' if !quote => depth -= 1,
+            ',' if !quote && depth == 0 => {
+                out.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = s[start..].trim();
+    if !last.is_empty() {
+        out.push(last);
+    }
+    out
+}
+
+fn unq(s: &str) -> String {
+    s.trim().trim_matches('"').to_string()
+}
+
+fn list(v: &str) -> Result<Vec<String>, String> {
+    let v = v.trim();
+    let inner = v
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .ok_or_else(|| format!("not a list: {v}"))?;
+    Ok(split_top(inner)
+        .into_iter()
+        .map(unq)
+        .filter(|x| !x.is_empty())
+        .collect())
+}
+
+fn exclude_ok(e: &str) -> bool {
+    matches!(e, "author-of(parent)" | "builder-of(rc)" | "qa-of(rc)")
+        || (!e.contains('(') && !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+impl Labels {
+    pub fn parse(text: &str) -> Result<Labels, String> {
+        let mut default_exclude = vec![];
+        let mut labels = BTreeMap::new();
+        let (mut in_labels, mut in_defaults, mut version) = (false, false, false);
+        for raw in text.lines() {
+            let line = raw.split('#').next().unwrap_or("");
+            if line.trim().is_empty() {
+                continue;
+            }
+            let indented = line.starts_with(' ');
+            if !indented {
+                in_labels = line.trim_end() == "labels:";
+                in_defaults = line.trim_end() == "defaults:";
+                if let Some(v) = line.strip_prefix("version:") {
+                    if v.trim() != "1" {
+                        return Err(format!("unsupported version {}", v.trim()));
+                    }
+                    version = true;
+                } else if !in_labels && !in_defaults {
+                    return Err(format!("unknown top-level key: {}", line.trim()));
+                }
+                continue;
+            }
+            let (k, v) = line
+                .trim()
+                .split_once(':')
+                .ok_or_else(|| format!("bad line: {}", line.trim()))?;
+            let (k, v) = (k.trim(), v.trim());
+            if in_defaults {
+                match k {
+                    "exclude" => default_exclude = list(v)?,
+                    "backup_after" | "stall" => {}
+                    _ => return Err(format!("unknown defaults key: {k}")),
+                }
+            } else if in_labels {
+                let body = v
+                    .strip_prefix('{')
+                    .and_then(|x| x.strip_suffix('}'))
+                    .ok_or_else(|| format!("{k}: not a map"))?;
+                let (mut members, mut exclude, mut gate, mut reserved, mut backup) = (None, None, None, None, None);
+                for kv in split_top(body) {
+                    let (fk, fv) = kv.split_once(':').ok_or_else(|| format!("{k}: bad field {kv}"))?;
+                    let fv = fv.trim();
+                    match fk.trim() {
+                        "members" => members = Some(list(fv)?),
+                        "exclude" => exclude = Some(list(fv)?),
+                        "gate" => gate = Some(fv == "true"),
+                        "reserved" => reserved = Some(fv == "true"),
+                        "backup" => backup = Some(if fv == "null" { None } else { Some(unq(fv)) }),
+                        other => return Err(format!("{k}: unknown field {other}")),
+                    }
+                }
+                let def = LabelDef {
+                    members: members.ok_or_else(|| format!("{k}: no members"))?,
+                    exclude: exclude.unwrap_or_default(),
+                    gate: gate.ok_or_else(|| format!("{k}: no gate"))?,
+                    reserved: reserved.ok_or_else(|| format!("{k}: no reserved"))?,
+                    backup: backup.unwrap_or(None),
+                };
+                if !def.reserved && def.members.is_empty() {
+                    return Err(format!("{k}: empty members on a non-reserved label"));
+                }
+                if let Some(b) = &def.backup
+                    && !def.members.contains(b)
+                {
+                    return Err(format!("{k}: backup {b} is not a member"));
+                }
+                if let Some(bad) = def.exclude.iter().find(|e| !exclude_ok(e)) {
+                    return Err(format!("{k}: bad exclude {bad}"));
+                }
+                if labels.insert(k.to_string(), def).is_some() {
+                    return Err(format!("duplicate label {k}"));
+                }
+            } else {
+                return Err(format!("stray line: {}", line.trim()));
+            }
+        }
+        if !version {
+            return Err("no version".into());
+        }
+        if labels.is_empty() {
+            return Err("no labels".into());
+        }
+        Ok(Labels {
+            default_exclude,
+            labels,
+        })
+    }
+}
+
+/// One agent's row from the flow snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct Load {
+    pub open_claims: u64,
+    pub queued: u64,
+    pub idle_s: Option<i64>,
+    pub p50_s: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    Present,
+    Absent,
+    LoggedOut,
+    AtQuota,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Inputs {
+    pub parent_author: Option<String>,
+    pub builder_of_rc: Option<String>,
+    pub qa_of_rc: Option<String>,
+    pub areas: Vec<String>,
+    pub load: BTreeMap<String, Load>,
+    /// agent -> areas of its open tasks
+    pub holds: BTreeMap<String, Vec<String>>,
+    /// agent -> presence; an agent missing here is UNKNOWN
+    pub presence: BTreeMap<String, Presence>,
+    pub target_s: Option<i64>,
+}
+
+fn s(v: &Value, k: &str) -> Option<String> {
+    v.get(k).and_then(Value::as_str).map(str::to_string)
+}
+
+impl Inputs {
+    /// From the `bus_route` argument object. Unknown presence words are an error, not a guess.
+    pub fn from_json(v: &Value) -> Result<Inputs, String> {
+        let mut i = Inputs {
+            parent_author: s(v, "parent_author"),
+            builder_of_rc: s(v, "builder_of_rc"),
+            qa_of_rc: s(v, "qa_of_rc"),
+            ..Default::default()
+        };
+        i.target_s = v.get("target_s").and_then(Value::as_i64);
+        if let Some(a) = v.get("areas").and_then(Value::as_array) {
+            i.areas = a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        }
+        if let Some(m) = v.get("agents").and_then(Value::as_object) {
+            for (name, row) in m {
+                i.load.insert(
+                    name.clone(),
+                    Load {
+                        open_claims: row.get("open_claims").and_then(Value::as_u64).unwrap_or(0),
+                        queued: row.get("queued").and_then(Value::as_u64).unwrap_or(0),
+                        idle_s: row.get("idle_s").and_then(Value::as_i64),
+                        p50_s: row.get("p50_s").and_then(Value::as_i64),
+                    },
+                );
+                if let Some(a) = row.get("areas").and_then(Value::as_array) {
+                    i.holds.insert(
+                        name.clone(),
+                        a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                    );
+                }
+            }
+        }
+        if let Some(m) = v.get("presence").and_then(Value::as_object) {
+            for (name, p) in m {
+                let p = match p.as_str() {
+                    Some("present") => Presence::Present,
+                    Some("absent") => Presence::Absent,
+                    Some("logged_out") => Presence::LoggedOut,
+                    Some("at_quota") => Presence::AtQuota,
+                    other => return Err(format!("presence.{name}: unknown value {other:?}")),
+                };
+                i.presence.insert(name.clone(), p);
+            }
+        }
+        Ok(i)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Chosen(String),
+    /// The affinity holder is out for now: wait for them, never a second agent on the same files.
+    Wait(String),
+    /// No eligible agent: the task stays offered (the 1 h / 4 h timers live in the reconciler).
+    Offered,
+    Refuse(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub agent: String,
+    pub score: Option<f64>,
+    pub excluded_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decision {
+    pub label: String,
+    pub gate: bool,
+    pub backup: Option<String>,
+    pub outcome: Outcome,
+    pub table: Vec<Row>,
+    pub reason: String,
+}
+
+impl Decision {
+    fn refuse(label: &str, why: &str, gate: bool, backup: Option<String>, table: Vec<Row>) -> Decision {
+        Decision {
+            label: label.into(),
+            gate,
+            backup,
+            outcome: Outcome::Refuse(why.into()),
+            table,
+            reason: why.into(),
+        }
+    }
+
+    pub fn chosen(&self) -> Option<&str> {
+        match &self.outcome {
+            Outcome::Chosen(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Logged BEFORE any send: `routed: label=.. chosen=.. table=.. reason=..`.
+    pub fn log_line(&self) -> String {
+        let chosen = match &self.outcome {
+            Outcome::Chosen(a) => a.clone(),
+            Outcome::Wait(a) => format!("wait:{a}"),
+            Outcome::Offered => "offered".into(),
+            Outcome::Refuse(_) => "refused".into(),
+        };
+        let table: Vec<String> = self
+            .table
+            .iter()
+            .map(|r| match (&r.excluded_by, r.score) {
+                (Some(x), _) => format!("{}=excluded:{x}", r.agent),
+                (None, Some(sc)) => format!("{}={sc:.2}", r.agent),
+                (None, None) => format!("{}=-", r.agent),
+            })
+            .collect();
+        format!(
+            "routed: label={} chosen={} table=[{}] reason={}",
+            self.label,
+            chosen,
+            table.join(","),
+            self.reason
+        )
+    }
+
+    pub fn to_json(&self) -> Value {
+        let (kind, who) = match &self.outcome {
+            Outcome::Chosen(a) => ("chosen", Some(a.clone())),
+            Outcome::Wait(a) => ("wait", Some(a.clone())),
+            Outcome::Offered => ("offered", None),
+            Outcome::Refuse(_) => ("refused", None),
+        };
+        json!({
+            "label": self.label, "outcome": kind, "agent": who, "gate": self.gate, "backup": self.backup,
+            "reason": self.reason, "log": self.log_line(),
+            "table": self.table.iter().map(|r| json!({"agent": r.agent, "score": r.score, "excluded_by": r.excluded_by})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+fn role_exclusion(e: &str, agent: &str, i: &Inputs) -> bool {
+    match e {
+        "author-of(parent)" => i.parent_author.as_deref() == Some(agent),
+        "builder-of(rc)" => i.builder_of_rc.as_deref() == Some(agent),
+        "qa-of(rc)" => i.qa_of_rc.as_deref() == Some(agent),
+        name => name == agent,
+    }
+}
+
+/// Resolve `label` to one executor. See the module doc.
+pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
+    let Some(def) = labels.labels.get(label) else {
+        return Decision::refuse(label, "unknown_label", false, None, vec![]);
+    };
+    let (gate, backup) = (def.gate, def.backup.clone());
+    if def.reserved {
+        return Decision::refuse(label, "reserved", gate, backup, vec![]);
+    }
+    let mut table = vec![];
+    let mut elig: Vec<String> = vec![];
+    let mut note_unknown = false;
+    for m in &def.members {
+        let by_role = def
+            .exclude
+            .iter()
+            .chain(labels.default_exclude.iter())
+            .find(|e| role_exclusion(e, m, i));
+        if let Some(e) = by_role {
+            table.push(Row {
+                agent: m.clone(),
+                score: None,
+                excluded_by: Some(e.clone()),
+            });
+            continue;
+        }
+        let why = match i.presence.get(m) {
+            Some(Presence::Present) => None,
+            Some(Presence::Absent) => Some("not-present"),
+            Some(Presence::LoggedOut) => Some("logged-out"),
+            Some(Presence::AtQuota) => Some("at-quota"),
+            None if gate => Some("presence-unknown"),
+            None => {
+                note_unknown = true;
+                None
+            }
+        };
+        if let Some(w) = why {
+            table.push(Row {
+                agent: m.clone(),
+                score: None,
+                excluded_by: Some(w.into()),
+            });
+            continue;
+        }
+        table.push(Row {
+            agent: m.clone(),
+            score: None,
+            excluded_by: None,
+        });
+        elig.push(m.clone());
+    }
+    // Affinity: a member who holds an open task on the same files. Role exclusions do not
+    // pin the task (an author holding the area must not block his own review); a transient
+    // exclusion does: wait for him, never a second agent on the same files.
+    if !i.areas.is_empty() {
+        for row in &table {
+            let holds = i
+                .holds
+                .get(&row.agent)
+                .is_some_and(|h| h.iter().any(|a| i.areas.contains(a)));
+            if !holds {
+                continue;
+            }
+            return match &row.excluded_by {
+                None => Decision {
+                    label: label.into(),
+                    gate,
+                    backup,
+                    outcome: Outcome::Chosen(row.agent.clone()),
+                    table,
+                    reason: "affinity".into(),
+                },
+                Some(x)
+                    if matches!(
+                        x.as_str(),
+                        "not-present" | "logged-out" | "at-quota" | "presence-unknown"
+                    ) =>
+                {
+                    Decision {
+                        label: label.into(),
+                        gate,
+                        backup,
+                        outcome: Outcome::Wait(row.agent.clone()),
+                        table,
+                        reason: format!("affinity holder {x}"),
+                    }
+                }
+                Some(_) => continue,
+            };
+        }
+    }
+    if elig.is_empty() {
+        return Decision {
+            label: label.into(),
+            gate,
+            backup,
+            outcome: Outcome::Offered,
+            table,
+            reason: "no eligible agent".into(),
+        };
+    }
+    let Some(target) = i.target_s.filter(|t| *t > 0) else {
+        return Decision::refuse(label, "no_target", gate, backup, table);
+    };
+    let mut scored: Vec<(String, f64, i64)> = vec![];
+    for a in &elig {
+        let Some(l) = i.load.get(a) else {
+            return Decision::refuse(label, &format!("no_flow_row:{a}"), gate, backup, table);
+        };
+        let sc = l.open_claims as f64 + l.queued as f64 + l.p50_s.unwrap_or(0).max(0) as f64 / target as f64;
+        scored.push((a.clone(), sc, l.idle_s.unwrap_or(0)));
+    }
+    for (a, sc, _) in &scored {
+        if let Some(r) = table.iter_mut().find(|r| &r.agent == a) {
+            r.score = Some(*sc);
+        }
+    }
+    // lowest score wins; a tie goes to the longest idle; then name, so the answer is stable
+    scored.sort_by(|x, y| x.1.total_cmp(&y.1).then(y.2.cmp(&x.2)).then(x.0.cmp(&y.0)));
+    let tie = scored.len() > 1 && scored[0].1.total_cmp(&scored[1].1).is_eq();
+    let mut reason = if tie {
+        "lowest score; tie to longest idle".to_string()
+    } else {
+        "lowest score".to_string()
+    };
+    if note_unknown {
+        reason.push_str("; presence unknown");
+    }
+    Decision {
+        label: label.into(),
+        gate,
+        backup,
+        outcome: Outcome::Chosen(scored[0].0.clone()),
+        table,
+        reason,
+    }
+}
+
+/// "next: label:<name>" on a DONE line: exactly one label token, nothing else on that item.
+pub fn parse_next_label(line: &str) -> Result<String, &'static str> {
+    // the handoff line writes `Next:`; a DONE line may write `next:`
+    let at = line.to_ascii_lowercase().find("next:").ok_or("no next:")?;
+    let rest = &line[at + "next:".len()..];
+    let toks: Vec<&str> = rest.split_whitespace().filter(|t| t.starts_with("label:")).collect();
+    match toks.as_slice() {
+        [] => Err("no label"),
+        [t] => {
+            let n = &t["label:".len()..];
+            let n = n.trim_end_matches([',', ';', '.', '|']);
+            if n.is_empty() {
+                Err("empty label")
+            } else if n
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            {
+                Ok(n.to_string())
+            } else {
+                Err("odd characters")
+            }
+        }
+        _ => Err("more than one label"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const Y: &str = "version: 1\ndefaults:\n  exclude: [agent-x]\n  backup_after: 8h\nlabels:\n  builder: {members: [a, b, c], exclude: [\"author-of(parent)\"], gate: false, reserved: false, backup: a}\n  gated: {members: [a, b], exclude: [\"author-of(parent)\", \"qa-of(rc)\"], gate: true, reserved: false, backup: null}\n  apply: {members: [s], exclude: [], gate: true, reserved: true, backup: null}\n  solo: {members: [agent-x], exclude: [], gate: false, reserved: false, backup: null}\n";
+
+    fn lab() -> Labels {
+        Labels::parse(Y).unwrap()
+    }
+
+    fn inp(rows: &[(&str, u64, u64, i64, i64)]) -> Inputs {
+        let mut i = Inputs {
+            target_s: Some(3600),
+            ..Default::default()
+        };
+        for (n, o, q, idle, p50) in rows {
+            i.load.insert(
+                n.to_string(),
+                Load {
+                    open_claims: *o,
+                    queued: *q,
+                    idle_s: Some(*idle),
+                    p50_s: Some(*p50),
+                },
+            );
+            i.presence.insert(n.to_string(), Presence::Present);
+        }
+        i
+    }
+
+    #[test]
+    fn r1_reserved_is_refused() {
+        let d = resolve(&lab(), "apply", &inp(&[("s", 0, 0, 0, 0)]));
+        assert_eq!(d.outcome, Outcome::Refuse("reserved".into()));
+    }
+
+    #[test]
+    fn r2_r3_author_and_qa_are_excluded() {
+        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 5, 5, 0, 0)]);
+        i.parent_author = Some("a".into());
+        assert_eq!(resolve(&lab(), "gated", &i).chosen(), Some("b"));
+        i.qa_of_rc = Some("b".into());
+        assert_eq!(resolve(&lab(), "gated", &i).outcome, Outcome::Offered);
+    }
+
+    #[test]
+    fn r4_stock_trader_never_chosen() {
+        let mut i = inp(&[("agent-x", 0, 0, 0, 0)]);
+        i.presence.insert("agent-x".into(), Presence::Present);
+        assert_eq!(resolve(&lab(), "solo", &i).outcome, Outcome::Offered);
+    }
+
+    #[test]
+    fn r5_r6_affinity() {
+        let mut i = inp(&[("a", 9, 9, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]);
+        i.areas = vec!["x.rs".into()];
+        i.holds.insert("a".into(), vec!["x.rs".into()]);
+        let d = resolve(&lab(), "builder", &i);
+        assert_eq!((d.chosen(), d.reason.as_str()), (Some("a"), "affinity"));
+        i.presence.insert("a".into(), Presence::AtQuota);
+        assert_eq!(resolve(&lab(), "builder", &i).outcome, Outcome::Wait("a".into()));
+        // a holder excluded by ROLE (the author) does not pin the task
+        i.presence.insert("a".into(), Presence::Present);
+        i.parent_author = Some("a".into());
+        assert_eq!(resolve(&lab(), "builder", &i).chosen(), Some("b"));
+    }
+
+    #[test]
+    fn r7_r8_lowest_score_then_longest_idle() {
+        let i = inp(&[("a", 2, 0, 10, 0), ("b", 1, 0, 10, 0), ("c", 1, 0, 99, 0)]);
+        let d = resolve(&lab(), "builder", &i);
+        assert_eq!(d.chosen(), Some("c"));
+        assert!(d.reason.contains("tie"));
+    }
+
+    #[test]
+    fn r9_target_zero_or_missing_refuses_without_panic() {
+        let mut i = inp(&[("a", 0, 0, 0, 7200)]);
+        i.target_s = Some(0);
+        assert_eq!(
+            resolve(&lab(), "builder", &i).outcome,
+            Outcome::Refuse("no_target".into())
+        );
+        i.target_s = None;
+        assert_eq!(
+            resolve(&lab(), "builder", &i).outcome,
+            Outcome::Refuse("no_target".into())
+        );
+        i.target_s = Some(3600);
+        let sc = resolve(&lab(), "builder", &i)
+            .table
+            .iter()
+            .find(|r| r.agent == "a")
+            .and_then(|r| r.score);
+        assert_eq!(sc, Some(2.0));
+    }
+
+    #[test]
+    fn r10_r12_none_eligible_is_offered() {
+        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]);
+        i.presence.insert("a".into(), Presence::LoggedOut);
+        i.presence.insert("b".into(), Presence::AtQuota);
+        i.presence.insert("c".into(), Presence::Absent);
+        assert_eq!(resolve(&lab(), "builder", &i).outcome, Outcome::Offered);
+    }
+
+    #[test]
+    fn r11_presence_unknown_refuses_on_gate_and_notes_otherwise() {
+        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0)]);
+        i.presence.clear();
+        assert_eq!(
+            resolve(&lab(), "gated", &i).outcome,
+            Outcome::Offered,
+            "gate label: unknown presence is not eligible"
+        );
+        let d = resolve(&lab(), "builder", &i);
+        assert!(d.chosen().is_some() && d.reason.contains("presence unknown"));
+    }
+
+    #[test]
+    fn r13_missing_flow_row_fails_closed() {
+        let mut i = inp(&[("a", 0, 0, 0, 0)]);
+        i.presence.insert("b".into(), Presence::Present);
+        i.load.remove("b");
+        i.presence.insert("c".into(), Presence::Absent);
+        let d = resolve(&lab(), "builder", &i);
+        assert_eq!(d.outcome, Outcome::Refuse("no_flow_row:b".into()));
+    }
+
+    #[test]
+    fn r14_log_line_has_every_field() {
+        let d = resolve(
+            &lab(),
+            "builder",
+            &inp(&[("a", 1, 0, 5, 0), ("b", 0, 0, 5, 0), ("c", 3, 0, 5, 0)]),
+        );
+        let l = d.log_line();
+        for f in [
+            "routed: label=builder",
+            "chosen=b",
+            "table=[",
+            "a=1.00",
+            "reason=lowest score",
+        ] {
+            assert!(l.contains(f), "{l}");
+        }
+    }
+
+    #[test]
+    fn r16_next_label_is_strict() {
+        assert_eq!(
+            parse_next_label("DONE x | next: label:peer-reviewer | taking: y").as_deref(),
+            Ok("peer-reviewer")
+        );
+        for bad in [
+            "next: label:a label:b",
+            "next: label:",
+            "next: label:Bad_Name",
+            "next: kingsguard",
+            "label:a",
+        ] {
+            assert!(parse_next_label(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn r18_labels_parse_errors() {
+        let bad = |t: &str| Labels::parse(t).is_err();
+        assert!(bad(
+            "version: 1\nlabels:\n  x: {members: [a], gate: false, reserved: false, color: red}\n"
+        ));
+        let one = "  x: {members: [a], exclude: [], gate: false, reserved: false, backup: null}\n";
+        assert!(bad(&format!("version: 1\nlabels:\n{one}{one}")), "duplicate");
+        assert!(bad(
+            "version: 1\nlabels:\n  x: {members: [], exclude: [], gate: false, reserved: false, backup: null}\n"
+        ));
+        assert!(bad(
+            "version: 1\nlabels:\n  x: {members: [a], exclude: [], gate: false, reserved: false, backup: z}\n"
+        ));
+        assert!(bad(
+            "version: 1\nlabels:\n  x: {members: [a], exclude: [\"wat(parent)\"], gate: false, reserved: false, backup: null}\n"
+        ));
+        assert!(bad("version: 2\nlabels:\n"));
+    }
+
+    #[test]
+    fn r19_gate_and_backup_are_carried() {
+        let d = resolve(
+            &lab(),
+            "builder",
+            &inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]),
+        );
+        assert_eq!((d.gate, d.backup.as_deref()), (false, Some("a")));
+    }
+
+    #[test]
+    fn the_shipped_shape_parses() {
+        let t = "version: 1\ndefaults:\n  exclude: [agent-x]\n  stall: {offered_m1: 1h, to_hand: 4h}\nlabels:\n  money: {members: [], exclude: [], gate: true, reserved: true, backup: null}   # never routed\n";
+        assert!(Labels::parse(t).is_ok());
+    }
+}

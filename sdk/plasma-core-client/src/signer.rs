@@ -884,6 +884,10 @@ impl<L: BusLink> Signer<L> {
     /// after that is the answer and is not planned again: the refused step's sequence number
     /// stays used until proof (C-T12, `settle`), so a second plan would be refused
     /// `step_unproven` or sign a number the bus counts as a gap (`seq_gap`).
+    ///
+    /// Content lint (A-243 P0b, A-201): `send` does NOT lint `opts.refs`; the sidecar's `bus_send`
+    /// and `bus_reply` do (`reflint::check_pair`, `due` as a ten-digit unix time) before they call it.
+    /// A caller that builds `SendOpts` itself owns that check.
     pub fn send(&mut self, to: &str, kind: Kind, body: &[u8], opts: SendOpts) -> Result<SendReceipt, Error> {
         self.send_once(to, kind, body, opts)
     }
