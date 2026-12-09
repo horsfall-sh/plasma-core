@@ -65,6 +65,16 @@ fn list(v: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Exactly `true` or `false`; anything else (True, yes, 1, a typo) is a parse
+/// error, so a typo can never turn a reserved label routable.
+fn parse_bool(label: &str, field: &str, v: &str) -> Result<bool, String> {
+    match v {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!("{label}: {field} must be true or false, got {other}")),
+    }
+}
+
 fn exclude_ok(e: &str) -> bool {
     matches!(e, "author-of(parent)" | "builder-of(rc)" | "qa-of(rc)")
         || (!e.contains('(') && !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
@@ -117,8 +127,8 @@ impl Labels {
                     match fk.trim() {
                         "members" => members = Some(list(fv)?),
                         "exclude" => exclude = Some(list(fv)?),
-                        "gate" => gate = Some(fv == "true"),
-                        "reserved" => reserved = Some(fv == "true"),
+                        "gate" => gate = Some(parse_bool(k, "gate", fv)?),
+                        "reserved" => reserved = Some(parse_bool(k, "reserved", fv)?),
                         "backup" => backup = Some(if fv == "null" { None } else { Some(unq(fv)) }),
                         other => return Err(format!("{k}: unknown field {other}")),
                     }
@@ -727,6 +737,15 @@ mod tests {
         ));
         assert!(bad(
             "version: 1\nlabels:\n  x: {members: [a], exclude: [\"wat(parent)\"], gate: false, reserved: false, backup: null}\n"
+        ));
+        assert!(bad(
+            "version: 1\nlabels:\n  x: {members: [a], exclude: [], gate: false, reserved: True, backup: null}\n"
+        ));
+        assert!(bad(
+            "version: 1\nlabels:\n  x: {members: [a], exclude: [], gate: yes, reserved: false, backup: null}\n"
+        ));
+        assert!(bad(
+            "version: 1\nlabels:\n  x: {members: [a], exclude: [], gate: false, reserved: ture, backup: null}\n"
         ));
         assert!(bad("version: 2\nlabels:\n"));
     }
