@@ -860,6 +860,25 @@ fn factory(console: &mut Console, live: &mut Live) -> FactoryAnswer {
     }
 }
 
+/// `/api/flow[?format=text]`. How work flows, from timing alone (A-243): the task, agent and
+/// hand-off tables. Read-only; names, counts and times, never a body.
+fn flow(console: &mut Console, live: &mut Live, req: &Request) -> Response {
+    let refresh_error = refresh(console, live);
+    let view = live.index.flow(now());
+    if req.q("format") == Some("text") {
+        return Response::text(200, &view.text());
+    }
+    #[derive(serde::Serialize)]
+    struct FlowAnswer {
+        flow: plasma_core_console::flow::FlowView,
+        refresh_error: Option<ApiError>,
+    }
+    ok_json(&FlowAnswer {
+        flow: view,
+        refresh_error,
+    })
+}
+
 #[derive(serde::Serialize)]
 struct SpacesAnswer<T> {
     #[serde(flatten)]
@@ -998,6 +1017,7 @@ fn route(
         ("GET", "/api/security") => ok_json(&security(console, live)),
         ("GET", "/api/calls") => ok_json(&calls(console, live)),
         ("GET", "/api/factory") => ok_json(&factory(console, live)),
+        ("GET", "/api/flow") => flow(console, live, &req),
         ("GET", "/api/parallel-run") => ok_json(&parallel_run(console, live, &sources.run)),
         // Reels. Its own GET route, so a gate can be added without a redesign. Bodies are
         // in the answer and are never logged.
@@ -1327,6 +1347,7 @@ mod tests {
             "/api/calls",
             "/api/security",
             "/api/ledger",
+            "/api/flow",
             "/api/permissions",
         ] {
             assert_eq!(super::plugin_of(p), None, "{p} is core");
