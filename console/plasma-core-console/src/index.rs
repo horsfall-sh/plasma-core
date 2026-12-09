@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::api::{ApiError, LedgerPage, MAX_PAGE, Pins};
 use crate::calls::{Calls, CallsView, Comparison, OptionsRefused, Run};
 use crate::factory::{Depths, Factory, FactoryView, Fault};
+use crate::flow::{Flow, FlowView};
 use crate::week::{Handle, Week, WeeksView};
 use serde::Serialize;
 use plasma_core_console_verify::{EntryView, UNKNOWN_KIND, VerifyRequest, VerifyResult};
@@ -335,6 +336,8 @@ pub struct Index {
     spaces: Spaces,
     /// The Factory screen's KPIs (A-128): their own fold, in `factory.rs`.
     factory: Factory,
+    /// Plasma Flow (A-243): how work flows, from timing alone. Its own fold, in `flow.rs`.
+    flow: Flow,
     /// The Factory screen's weekly report (A-128 spec d3.1): its own fold, in `week.rs`.
     week: Week,
     state: IndexState,
@@ -359,6 +362,7 @@ impl Default for Index {
             calls: Calls::default(),
             spaces: Spaces::default(),
             factory: Factory::default(),
+            flow: Flow::default(),
             week: Week::default(),
             state: IndexState {
                 chain_ok: true,
@@ -457,6 +461,7 @@ impl Index {
         self.stats.fold(e);
         self.spaces.fold(e);
         self.measure.entry(e);
+        self.flow.entry(e);
         // A service call is not a message: it has no recipient, and its `peer` is a path. It
         // belongs to the Calls screen and must not make a path look like an agent here.
         if ev == "call" {
@@ -1817,6 +1822,11 @@ impl Index {
             own_options_bad_header: self.calls.options_bad_header(own),
             index: self.state(),
         }
+    }
+
+    /// The flow of work at `now` (A-243): task, agent and hand-off tables. Timing only.
+    pub fn flow(&self, now: i64) -> FlowView {
+        self.flow.view(now)
     }
 
     /// The Factory screen at `now` (A-128). Whatever the reader doubts about the ledger is sent
