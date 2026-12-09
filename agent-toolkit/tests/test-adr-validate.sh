@@ -125,7 +125,7 @@ case_bad old-file-name "mv \$d/0002-00-second.yaml \$d/0002-second.yaml"
 # index out of sync (valid ADRs, stale index)
 d="$T/stale"; mkdir -p "$d"; cp "$D"/*.yaml "$d/"; IDX "$d"; echo "  - id: ADR-p-0099-00" >> "$d/INDEX.yaml"
 python3 "$V" "$d" >/dev/null 2>&1; bad $? "stale index"
-d="$T/noindex"; mkdir -p "$d"; cp "$D"/*.yaml "$d/"
+d="$T/noindex"; mkdir -p "$d"; cp "$D"/*.yaml "$d/"; rm -f "$d/INDEX.yaml"
 python3 "$V" "$d" >/dev/null 2>&1; bad $? "missing index"
 [ $fail -eq 0 ] && echo "adr-validate: all checks passed"
 exit $fail
