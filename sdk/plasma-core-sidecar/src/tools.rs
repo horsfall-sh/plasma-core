@@ -557,6 +557,11 @@ fn refs_of(m: &serde_json::Map<String, Value>) -> Result<Vec<(String, String)>, 
         if matches!(k.as_str(), "own" | "until" | "re") {
             return Err(RpcError::params(format!("ref.{k}: reserved for ownership moves")));
         }
+        for text in [k.as_str(), v.as_str()] {
+            if let Err(e) = crate::reflint::check(text) {
+                return Err(RpcError::params(format!("ref.{k}: {}", e.why())));
+            }
+        }
         out.push((k.clone(), v.clone()));
     }
     Ok(out)
@@ -921,6 +926,16 @@ mod tests {
             pickup_args(&args(json!({"max": 20, "wait_ms": 60_000}))).unwrap(),
             (MAX_PICKUP as u8, MAX_WAIT_MS as u32)
         );
+    }
+    #[test]
+    fn a_ref_with_secret_or_ticker_shaped_text_is_refused_by_both_tools() {
+        for bad in ["sk-ant-abc123", "$ABC", "ABC 100 calls"] {
+            let m = serde_json::json!({ "ref": { "note": bad } });
+            let m = m.as_object().unwrap();
+            assert!(refs_of(m).is_err(), "{bad}");
+        }
+        let ok = serde_json::json!({ "ref": { "task": "T-7" } });
+        assert!(refs_of(ok.as_object().unwrap()).is_ok());
     }
     #[test]
     fn bus_reply_takes_the_same_bounded_ref_as_bus_send() {
