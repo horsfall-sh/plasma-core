@@ -33,7 +33,7 @@ IMPL = ["implemented", "partial", "not-implemented"]
 ID_RE = re.compile(r"^ADR-[a-z0-9][a-z0-9-]*-([0-9]{4})-([0-9]{2})$")
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 FILE_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([a-z0-9][a-z0-9-]*)\.yaml$")
-EVID_RE = re.compile(r"(@[0-9a-f]{7,40}\b|\bjob[= ]\S+|\bPASS [0-9A-Za-z]{6,}\b)")
+EVID_RE = re.compile(r"(@[0-9a-f]{7,40}\b|\bjob[= ]\S+|\bPASS (?=\S*[0-9])(?:[a-z0-9]+-)*[0-9a-f]{6,}\b)")
 BAD_START = set("{&*!|>%@`")
 
 

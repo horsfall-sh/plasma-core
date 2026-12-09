@@ -141,6 +141,11 @@ printf '%s' "$out" | grep -q 'missing key' && ! printf '%s' "$out" | grep -q Tra
 printf '%s' "$SH" | grep -q 'proposed: not yet in force'; ok $? "show labels a proposed sub"
 # evidence needs a PASS id, not the bare word (ravens #3)
 case_bad pass-word-only "sed -i 's/^  evidence: .*/  evidence: [no PASS here]/' \$d/0002-00-second.yaml"
+case_bad pass-word-passed "sed -i 's/^  evidence: .*/  evidence: [PASS without issues]/' \$d/0002-00-second.yaml"
+for ev in "PASS a167-p0b-8a3a42c0" "PASS fd61dc60" "rk PASS 86b6879c"; do
+  d="$T/ev-ok"; rm -rf "$d"; mkdir -p "$d"; cp "$D"/*.yaml "$d/"; sed -i "s/^  evidence: .*/  evidence: [$ev]/" "$d/0002-00-second.yaml"; IDX "$d"
+  python3 "$V" "$d" >/dev/null 2>&1; ok $? "evidence accepted: $ev"
+done
 # the shipped JSON-Schemas carry the validator's evidence pattern (ravens #4)
 python3 -I - "$HERE/../tools" "$HERE/../docs/adr" <<'PY'; ok $? "schema evidence pattern matches the validator"
 import importlib.util, json, sys
