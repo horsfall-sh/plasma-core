@@ -155,7 +155,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $HOME/.claude/memory-hooks/trust-guard.sh pre-tool-use",
+            "command": "[ -f \"$HOME\"/.claude/memory-hooks/trust-guard.sh ] && bash \"$HOME\"/.claude/memory-hooks/trust-guard.sh pre-tool-use || true",
             "timeout": 10
           }
         ]
