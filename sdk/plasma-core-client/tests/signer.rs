@@ -570,10 +570,15 @@ fn reply_copies_the_parent_s_task_ref_and_keeps_the_txn() {
             )
             .unwrap();
         bob.journal_mut().observe_head(&txn, 1, &asked.msg_id, T0).unwrap();
-        let opts = SendOpts { refs: caller, ..SendOpts::default() };
+        let opts = SendOpts {
+            refs: caller,
+            ..SendOpts::default()
+        };
         let answer = bob.reply(asked.msg_id, b"an answer", opts).unwrap();
         assert_eq!(answer.txn, txn);
-        let h = parse_envelope(&stored_envelope(&w, &answer.msg_id).unwrap()).unwrap().header;
+        let h = parse_envelope(&stored_envelope(&w, &answer.msg_id).unwrap())
+            .unwrap()
+            .header;
         let got = h.refs.iter().find(|(k, _)| k == "task").map(|(_, v)| v.as_str());
         assert_eq!(got, want);
     }
@@ -1455,7 +1460,11 @@ fn fetch_admins_moves_a_held_admins_chain_forward() {
         BUS,
         &adm,
         registry::SUBJECT_ADMINS,
-        Body::Admins { t: 2, members, roster: None },
+        Body::Admins {
+            t: 2,
+            members,
+            roster: None,
+        },
         prev,
         T0 + 5,
     );
