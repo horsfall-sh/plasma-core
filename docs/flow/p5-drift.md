@@ -61,7 +61,7 @@ Route is a CORE route next to /api/flow; `?format=text` returns the line only.
 ## Tests list
 1. Level GREEN with nothing open; AMBER on one M1; AMBER on one M2.
 2. M1 boundary: silent exactly 2 h = actionable (>=), 2 h - 1 s = not; open 0 = not.
-3. M1 n/a when no snapshot and when snapshot older than 3 h (not green by default).
+3. An agent with no event ever seen (UNSEEN) is not measured for M1 (never green by default, never actionable).
 4. M2: request 12 h exactly / +1 s; urgent 4 h exactly / +1 s; a reply closes it.
 5. RED: AMBER held exactly 2 h; 1 s short stays AMBER. RED on 3 agents at once, not on 2.
 6. Excluded agents never appear, even with open work.
