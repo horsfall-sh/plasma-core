@@ -668,7 +668,7 @@ impl FlowView {
         }
         o.push_str("\nHAND-OFFS (sender -> recipient first action; p50/p90/max)\n");
         let mut h: Vec<&HandoffRow> = self.handoffs.iter().collect();
-        h.sort_by(|a, b| b.gap.p90_s.cmp(&a.gap.p90_s));
+        h.sort_by_key(|r| std::cmp::Reverse(r.gap.p90_s));
         for r in h.iter().take(10) {
             o.push_str(&format!(
                 "  {:<12} -> {:<12} n {:>4}  {} / {} / {}\n",
