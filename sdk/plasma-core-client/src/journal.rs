@@ -1840,8 +1840,7 @@ impl Journal {
             .optional()
             .map_err(db)?;
         Ok(env
-            .and_then(|e| parse_envelope(&e).ok())
-            .map(|p| p.header.refs)
+            .and_then(|e| parse_envelope(&e).ok().map(|p| p.header.refs))
             .unwrap_or_default())
     }
 
