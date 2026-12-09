@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn r9_target_zero_or_missing_refuses_without_panic() {
-        let mut i = inp(&[("a", 0, 0, 0, 7200)]);
+        let mut i = inp(&[("a", 0, 0, 0, 7200), ("b", 9, 0, 0, 0), ("c", 9, 0, 0, 0)]);
         i.target_s = Some(0);
         assert_eq!(
             resolve(&lab(), "builder", &i).outcome,
@@ -611,7 +611,7 @@ mod tests {
 
     #[test]
     fn r11_presence_unknown_refuses_on_gate_and_notes_otherwise() {
-        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0)]);
+        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]);
         i.presence.clear();
         assert_eq!(
             resolve(&lab(), "gated", &i).outcome,
