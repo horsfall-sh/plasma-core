@@ -67,6 +67,25 @@ else
 fi
 jq -e . "$tmp/settings.json" >/dev/null || fail "rendered settings.json invalid"
 
+# Lock-out guard: a hook whose script is missing exits 127 on every tool call. Refuse to write settings then;
+# the old files stay in place. Fleet hooks must exist and be executable; other script paths must exist unless
+# the command guards itself ([ -f ... ] or || true).
+bad=""
+while IFS= read -r cmd; do
+  for h in $(printf '%s' "$cmd" | grep -oE 'fleet/hooks/[A-Za-z0-9_.-]+' | sort -u); do
+    [ -x "$fleet/hooks/${h#fleet/hooks/}" ] || bad="$bad $h"
+  done
+  case "$cmd" in *"[ -f"*|*"|| true"*|*"-f "*) continue ;; esac
+  # shellcheck disable=SC2016
+  for p in $(printf '%s' "$cmd" | tr -d '"' | grep -oE '(\$HOME|/home/user)/[A-Za-z0-9_./-]+\.sh' | grep -v '/fleet/hooks/' | sort -u); do
+    [ -e "${p/\$HOME/$HOME}" ] || bad="$bad $p"
+  done
+done < <(jq -r '.. | objects | select(.type=="command") | .command' "$tmp/settings.json")
+if [ -n "$bad" ]; then
+  echo "FLEET-LINE-TO-LEAD: render refused for $agent, hook path missing or not executable:$bad (settings left unchanged)"
+  fail "hook path missing or not executable:$bad"
+fi
+
 mkdir -p "$out" || fail "cannot create $out"
 for f in "$docname" settings.json; do
   if [ -f "$out/$f" ] && cmp -s "$tmp/$f" "$out/$f"; then
