@@ -1,5 +1,5 @@
 # ADR template (fleet standard v1, W-19). Copy to docs/adr/NNNN-slug.yaml and fill in.
-# Rules: the status block (id .. date) comes FIRST and in this order; 2-space indents;
+# Rules: the status block (id .. date) comes FIRST, then context, in this order; 2-space indents;
 # full-line comments only; quote any value that contains ": " or " #". See docs/adr/README.md.
 id: ADR-example-0000
 title: One line saying what was decided
@@ -10,10 +10,19 @@ implementation:
   status: not-implemented
   evidence: []
 date: 2026-01-01
+context:
+  scope:
+    system: The whole system this belongs to
+    component: The part this ADR governs
+    in_scope: [what this component owns]
+    out_of_scope: [what neighbouring parts own instead]
+    interfaces: ["component -> component: what crosses"]
+  purpose: |
+    Why this component exists: the problem it solves, in 2-4 sentences. Not a restatement of the decision.
+  backstory: |
+    How it came to be: the ask, the incident or ruling that drove it, what came before.
 deciders: [operator, the lead]
 sources: [W-1, "ruling or order id", "kb/path/to/filed-note.md"]
-context: |
-  Why this decision was needed: the problem, the constraints, what forced the choice.
 decision: |
   What was decided, in plain words.
 spec:

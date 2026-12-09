@@ -7,7 +7,7 @@ An ADR is the written spec of a decision. Whoever builds, tests or reviews reads
 - `tools/adr-validate.py` checks them (Python 3 standard library only). It runs on the build service, never in a pod (FLEET rule 2): `adr-validate.py docs/adr`, and `adr-validate.py --index docs/adr > docs/adr/INDEX.yaml` regenerates the index.
 
 ## Format
-The status block comes first, in this order: `id, title, status, superseded_by, supersedes, implementation, date`. Then `deciders, sources, context, decision, spec, consequences, alternatives`. The YAML is a strict subset (see the header of the validator): 2-space indents, full-line comments, quote any value containing `: ` or ` #`, text blocks with `|`, lists as block `- item` or one-line `[a, b]`.
+The status block comes first, in this order: `id, title, status, superseded_by, supersedes, implementation, date`. Then `context, deciders, sources, decision, spec, consequences, alternatives`. The YAML is a strict subset (see the header of the validator): 2-space indents, full-line comments, quote any value containing `: ` or ` #`, text blocks with `|`, lists as block `- item` or one-line `[a, b]`.
 
 ## Status rules (the validator enforces these)
 - `status` is one of proposed, accepted, implemented, partially-implemented, not-implemented, superseded, deprecated, rejected.

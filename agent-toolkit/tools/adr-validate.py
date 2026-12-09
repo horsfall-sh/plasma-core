@@ -19,7 +19,7 @@ import re
 import sys
 
 KEYS = ["id", "title", "status", "superseded_by", "supersedes", "implementation",
-        "date", "deciders", "sources", "context", "decision", "spec",
+        "date", "context", "deciders", "sources", "decision", "spec",
         "consequences", "alternatives"]
 STATUSES = ["proposed", "accepted", "implemented", "partially-implemented",
             "not-implemented", "superseded", "deprecated", "rejected"]
@@ -215,6 +215,36 @@ def _strs(v):
     return isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
 
 
+def _text(v):
+    return isinstance(v, str) and v.strip() != ""
+
+
+def check_context(c):
+    """context is a mapping: scope{system, component, in_scope, out_of_scope, interfaces}, purpose, backstory."""
+    f = []
+    if not isinstance(c, dict) or list(c.keys()) != ["scope", "purpose", "backstory"]:
+        return ["context must have exactly: scope, purpose, backstory (in that order)"]
+    sc = c["scope"]
+    skeys = ["system", "component", "in_scope", "out_of_scope", "interfaces"]
+    if not isinstance(sc, dict) or list(sc.keys()) != skeys:
+        f.append("context.scope must have exactly: " + ", ".join(skeys))
+    else:
+        for k in ("system", "component"):
+            if not _text(sc[k]) or "\n" in sc[k]:
+                f.append("context.scope.%s must be one non-empty line" % k)
+        for k in ("in_scope", "out_of_scope", "interfaces"):
+            v = [] if sc[k] is None else sc[k]
+            if not _strs(v):
+                f.append("context.scope.%s must be a list of lines ([] when none)" % k)
+        if _strs(sc["in_scope"] or []) and not sc["in_scope"]:
+            f.append("context.scope.in_scope needs at least one line")
+    if not _text(c["purpose"]):
+        f.append("context.purpose must be non-empty text (why the component exists)")
+    if not _text(c["backstory"]):
+        f.append("context.backstory must be non-empty text (how it came to be)")
+    return f
+
+
 def check_adr(d, fname=None):
     """Own-field findings for one parsed ADR."""
     f = []
@@ -284,9 +314,9 @@ def check_adr(d, fname=None):
     for k in ("deciders", "sources"):
         if not _strs(d[k]) or not d[k]:
             f.append("%s must be a non-empty list" % k)
-    for k in ("context", "decision"):
-        if not isinstance(d[k], str) or not d[k].strip():
-            f.append("%s must be non-empty text" % k)
+    if not isinstance(d["decision"], str) or not d["decision"].strip():
+        f.append("decision must be non-empty text")
+    f.extend(check_context(d["context"]))
     spec = d["spec"]
     if spec is None:
         spec = []

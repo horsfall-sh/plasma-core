@@ -18,10 +18,19 @@ implementation:
   status: $6
   evidence: $7
 date: 2026-12-09
+context:
+  scope:
+    system: Sys
+    component: Comp
+    in_scope: [a]
+    out_of_scope: [b]
+    interfaces: ["x -> y: z"]
+  purpose: |
+    Why it exists.
+  backstory: |
+    How it came to be.
 deciders: [operator, the lead]
 sources: [W-19]
-context: |
-  Why.
 decision: |
   What.
 spec:
@@ -57,6 +66,13 @@ case_bad status-block-not-first "python3 - \$d/0002-second.yaml <<'PY'
 import sys
 p=sys.argv[1]; L=open(p).read().split('\n'); L[0],L[1]=L[1],L[0]; open(p,'w').write('\n'.join(L))
 PY"
+case_bad context-plain-text "python3 - \$d/0002-second.yaml <<'PY'
+import sys,re
+p=sys.argv[1]; t=open(p).read(); t=re.sub(r'context:\n(  .*\n)+','context: |\n  Why.\n',t); open(p,'w').write(t)
+PY"
+case_bad context-no-system "sed -i '/^    system: /d' \$d/0002-second.yaml"
+case_bad context-empty-purpose "sed -i 's/^    Why it exists\./    /' \$d/0002-second.yaml"
+case_bad context-no-backstory "sed -i '/^  backstory: /,+1d' \$d/0002-second.yaml"
 case_bad unknown-key "echo 'extra: 1' >> \$d/0002-second.yaml"
 case_bad bad-date "sed -i 's/^date: .*/date: 9 Dec 2026/' \$d/0002-second.yaml"
 case_bad id-vs-filename "sed -i 's/ADR-p-0002/ADR-p-0003/g' \$d/0002-second.yaml"
