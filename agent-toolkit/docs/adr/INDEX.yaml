@@ -1,0 +1,2 @@
+# Generated list of every ADR here: id, title, status, superseded_by. Keep in sync with adr-validate.py --index.
+adrs: []

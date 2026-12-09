@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""adr-validate: check fleet-standard YAML ADRs (W-19, schema v1). Python 3 stdlib only.
+
+Usage:
+  adr-validate.py [DIR]           validate every NNNN-slug.yaml in DIR (default docs/adr) and DIR/INDEX.yaml
+  adr-validate.py --file F        validate one file's own fields only (no cross-references, no index)
+  adr-validate.py --index [DIR]   print the INDEX.yaml that DIR's ADRs call for
+Exit 0 = clean, 1 = findings (each printed as "path: message"), 2 = usage or unreadable.
+
+The ADR YAML is a strict subset so no YAML library is needed (the pod has none):
+  - 2-space indents, no tabs; full-line comments only; one top-level mapping.
+  - scalars: plain, or "double quoted" (only \\" and \\\\ escapes); null; block literal "|" for text.
+  - lists: block "- item" nested 2 deeper than the key, or one-line flow "[a, b]" / "[]".
+  - alternatives: block list of mappings ("- option: ..." then "  why: ...").
+  - a plain scalar must not start with { & * ! | > % @ or a backtick, nor contain ": " or " #".
+"""
+import os
+import re
+import sys
+
+KEYS = ["id", "title", "status", "superseded_by", "supersedes", "implementation",
+        "date", "deciders", "sources", "context", "decision", "spec",
+        "consequences", "alternatives"]
+STATUSES = ["proposed", "accepted", "implemented", "partially-implemented",
+            "not-implemented", "superseded", "deprecated", "rejected"]
+IMPL = ["implemented", "partial", "not-implemented"]
+ID_RE = re.compile(r"^ADR-[a-z0-9][a-z0-9-]*-[0-9]{4}$")
+DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+FILE_RE = re.compile(r"^([0-9]{4})-([a-z0-9][a-z0-9-]*)\.yaml$")
+EVID_RE = re.compile(r"(@[0-9a-f]{7,40}\b|\bjob[= ]\S+|\bPASS\b)")
+BAD_START = set("{&*!|>%@`")
+
+
+class ParseError(Exception):
+    pass
+
+
+def _scalar(s):
+    s = s.strip()
+    if s == "" or s == "null":
+        return None
+    if s.startswith('"'):
+        if len(s) < 2 or not s.endswith('"'):
+            raise ParseError("unterminated double quote: " + s[:40])
+        body = s[1:-1]
+        out, i = [], 0
+        while i < len(body):
+            c = body[i]
+            if c == "\\":
+                if i + 1 >= len(body) or body[i + 1] not in '"\\':
+                    raise ParseError("only \\\" and \\\\ escapes are allowed: " + s[:40])
+                out.append(body[i + 1])
+                i += 2
+            elif c == '"':
+                raise ParseError("unescaped quote inside quotes: " + s[:40])
+            else:
+                out.append(c)
+                i += 1
+        return "".join(out)
+    if s[0] in BAD_START:
+        raise ParseError("plain scalar may not start with %r: %s" % (s[0], s[:40]))
+    if ": " in s or " #" in s or s.endswith(":"):
+        raise ParseError("quote this value (contains ': ' or ' #'): " + s[:40])
+    return s
+
+
+def _flow(s):
+    inner = s.strip()[1:-1].strip()
+    if inner == "":
+        return []
+    items, cur, q = [], [], False
+    for c in inner:
+        if c == '"':
+            q = not q
+            cur.append(c)
+        elif c == "," and not q:
+            items.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+    items.append("".join(cur))
+    if q:
+        raise ParseError("unterminated quote in flow list: " + s[:40])
+    out = []
+    for it in items:
+        v = _scalar(it)
+        if v is None:
+            raise ParseError("empty item in flow list: " + s[:40])
+        out.append(v)
+    return out
+
+
+class Lines:
+    def __init__(self, text):
+        self.raw = text.split("\n")
+        self.i = 0
+
+    def indent_of(self, line):
+        n = len(line) - len(line.lstrip(" "))
+        if "\t" in line[:n + 1]:
+            raise ParseError("tab in indentation: " + line[:40])
+        return n
+
+    def skip(self):
+        while self.i < len(self.raw):
+            t = self.raw[self.i].strip()
+            if t == "" or t.startswith("#"):
+                self.i += 1
+            else:
+                break
+
+    def peek(self):
+        self.skip()
+        if self.i >= len(self.raw):
+            return None
+        return self.raw[self.i]
+
+
+def _block(ls, indent):
+    line = ls.peek()
+    if line is None:
+        raise ParseError("missing nested block")
+    if ls.indent_of(line) != indent:
+        raise ParseError("expected indent %d: %s" % (indent, line.strip()[:40]))
+    if line.lstrip(" ").startswith("- ") or line.strip() == "-":
+        return _list(ls, indent)
+    return _map(ls, indent)
+
+
+def _list(ls, indent):
+    out = []
+    while True:
+        line = ls.peek()
+        if line is None or ls.indent_of(line) < indent:
+            return out
+        if ls.indent_of(line) != indent:
+            raise ParseError("bad list indent: " + line.strip()[:40])
+        t = line.strip()
+        if not t.startswith("- "):
+            return out
+        rest = t[2:].strip()
+        if re.match(r'^[a-z_]+:( |$)', rest) and not rest.startswith('"'):
+            ls.raw[ls.i] = " " * (indent + 2) + rest
+            out.append(_map(ls, indent + 2))
+        else:
+            ls.i += 1
+            if rest.startswith("["):
+                raise ParseError("a flow list may not be a list item: " + rest[:40])
+            v = _scalar(rest)
+            if v is None:
+                raise ParseError("empty list item")
+            out.append(v)
+
+
+def _map(ls, indent):
+    out = {}
+    while True:
+        line = ls.peek()
+        if line is None or ls.indent_of(line) < indent:
+            return out
+        if ls.indent_of(line) != indent:
+            raise ParseError("bad indent: " + line.strip()[:40])
+        t = line.strip()
+        m = re.match(r'^([a-z_]+):(?: +(.*))?$', t)
+        if not m:
+            return out if t.startswith("- ") else _fail("not 'key: value': " + t[:40])
+        key, val = m.group(1), (m.group(2) or "").strip()
+        if key in out:
+            raise ParseError("duplicate key: " + key)
+        ls.i += 1
+        if val == "|":
+            body = []
+            while ls.i < len(ls.raw):
+                r = ls.raw[ls.i]
+                if r.strip() == "":
+                    body.append("")
+                    ls.i += 1
+                    continue
+                if ls.indent_of(r) < indent + 2:
+                    break
+                body.append(r[indent + 2:])
+                ls.i += 1
+            out[key] = "\n".join(body).strip("\n")
+        elif val == "":
+            nxt = ls.peek()
+            if nxt is not None and ls.indent_of(nxt) > indent:
+                out[key] = _block(ls, indent + 2)
+            else:
+                out[key] = None
+        elif val.startswith("["):
+            if not val.endswith("]"):
+                raise ParseError("flow list must close on the same line: " + val[:40])
+            out[key] = _flow(val)
+        else:
+            out[key] = _scalar(val)
+
+
+def _fail(msg):
+    raise ParseError(msg)
+
+
+def parse(text):
+    ls = Lines(text)
+    first = ls.peek()
+    if first is None:
+        raise ParseError("empty file")
+    d = _map(ls, 0)
+    rest = ls.peek()
+    if rest is not None:
+        raise ParseError("unparsed content: " + rest.strip()[:40])
+    return d
+
+
+def _strs(v):
+    return isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
+
+
+def check_adr(d, fname=None):
+    """Own-field findings for one parsed ADR."""
+    f = []
+    keys = list(d.keys())
+    for k in keys:
+        if k not in KEYS:
+            f.append("unknown key: " + k)
+    miss = [k for k in KEYS if k not in d]
+    for k in miss:
+        f.append("missing key: " + k)
+    known = [k for k in keys if k in KEYS]
+    if not miss and known != KEYS:
+        f.append("keys out of order: the status block comes first, in schema order (%s)" % ", ".join(KEYS))
+    if miss:
+        return f
+    i = d["id"]
+    if not isinstance(i, str) or not ID_RE.match(i):
+        f.append("id must match ADR-<project>-NNNN")
+    elif fname:
+        m = FILE_RE.match(fname)
+        if m and not i.endswith("-" + m.group(1)):
+            f.append("id number does not match the file name %s" % fname)
+    if not isinstance(d["title"], str) or not d["title"].strip() or "\n" in d["title"]:
+        f.append("title must be one non-empty line")
+    st = d["status"]
+    if st not in STATUSES:
+        f.append("status must be one of: " + " | ".join(STATUSES))
+    sb = d["superseded_by"]
+    if sb is not None and (not isinstance(sb, str) or not ID_RE.match(sb)):
+        f.append("superseded_by must be null or an ADR id")
+    if st == "superseded" and sb is None:
+        f.append("status superseded needs superseded_by")
+    if st != "superseded" and sb is not None:
+        f.append("superseded_by is set but status is not superseded")
+    sp = d["supersedes"]
+    if not isinstance(sp, list) or not all(isinstance(x, str) and ID_RE.match(x) for x in sp):
+        f.append("supersedes must be a list of ADR ids ([] when none)")
+    im = d["implementation"]
+    if not isinstance(im, dict) or list(im.keys()) != ["status", "evidence"]:
+        f.append("implementation must have exactly: status, evidence")
+    else:
+        ist, ev = im["status"], im["evidence"]
+        if ist not in IMPL:
+            f.append("implementation.status must be one of: " + " | ".join(IMPL))
+        if ev is None:
+            ev = []
+        if not _strs(ev):
+            f.append("implementation.evidence must be a list of non-empty lines")
+        else:
+            for e in ev:
+                if not EVID_RE.search(e):
+                    f.append("evidence needs a repo@sha, a job=<id> result or a PASS id: " + e[:50])
+            need = {"implemented": ("implemented", True),
+                    "partially-implemented": ("partial", True),
+                    "not-implemented": ("not-implemented", False),
+                    "proposed": ("not-implemented", False)}
+            if st in need:
+                want, evid = need[st]
+                if ist != want:
+                    f.append("status %s needs implementation.status %s" % (st, want))
+                if evid and not ev:
+                    f.append("status %s needs at least one evidence line" % st)
+            if ist in ("implemented", "partial") and not ev:
+                f.append("implementation.status %s needs at least one evidence line" % ist)
+    if not isinstance(d["date"], str) or not DATE_RE.match(d["date"]):
+        f.append("date must be YYYY-MM-DD")
+    for k in ("deciders", "sources"):
+        if not _strs(d[k]) or not d[k]:
+            f.append("%s must be a non-empty list" % k)
+    for k in ("context", "decision"):
+        if not isinstance(d[k], str) or not d[k].strip():
+            f.append("%s must be non-empty text" % k)
+    spec = d["spec"]
+    if spec is None:
+        spec = []
+    if not _strs(spec):
+        f.append("spec must be a list of lines")
+    else:
+        if not spec and st != "rejected":
+            f.append("spec needs at least one normative line (only a rejected ADR may have none)")
+        for s in spec:
+            if not re.search(r"\bMUST( NOT)?\b", s):
+                f.append("spec line needs MUST or MUST NOT: " + s[:50])
+    if d["consequences"] is not None and not _strs(d["consequences"]):
+        f.append("consequences must be a list of lines")
+    alts = d["alternatives"]
+    if alts is not None:
+        if not isinstance(alts, list) or not all(
+                isinstance(a, dict) and list(a.keys()) == ["option", "why"]
+                and all(isinstance(a[k], str) and a[k].strip() for k in a) for a in alts):
+            f.append("alternatives must be a list of {option, why}")
+    return f
+
+
+def load_dir(path):
+    docs, finds = {}, []
+    for name in sorted(os.listdir(path)):
+        if name in ("INDEX.yaml", "0000-template.yaml") or not name.endswith(".yaml"):
+            continue
+        p = os.path.join(path, name)
+        if not FILE_RE.match(name):
+            finds.append((p, "file name must be NNNN-slug.yaml"))
+            continue
+        try:
+            with open(p, encoding="utf-8") as fh:
+                d = parse(fh.read())
+        except (ParseError, UnicodeDecodeError) as e:
+            finds.append((p, "parse: %s" % e))
+            continue
+        for m in check_adr(d, name):
+            finds.append((p, m))
+        docs[name] = d
+    return docs, finds
+
+
+def cross(docs):
+    finds = []
+    ids = {}
+    for name, d in docs.items():
+        i = d.get("id")
+        if i in ids:
+            finds.append((name, "duplicate id %s (also %s)" % (i, ids[i])))
+        ids[i] = name
+    for name, d in docs.items():
+        sb = d.get("superseded_by")
+        if isinstance(sb, str):
+            if sb not in ids:
+                finds.append((name, "superseded_by %s does not exist" % sb))
+            elif d.get("id") not in (docs[ids[sb]].get("supersedes") or []):
+                finds.append((name, "%s does not list %s in supersedes" % (sb, d.get("id"))))
+        for s in d.get("supersedes") or []:
+            if s not in ids:
+                finds.append((name, "supersedes %s does not exist" % s))
+            elif docs[ids[s]].get("superseded_by") != d.get("id"):
+                finds.append((name, "%s is not marked superseded_by %s" % (s, d.get("id"))))
+    return finds
+
+
+def index_text(docs):
+    rows = sorted(docs.values(), key=lambda d: str(d.get("id")))
+    out = ["# Generated list of every ADR here: id, title, status, superseded_by. Keep in sync with adr-validate.py --index."]
+    out.append("adrs:")
+    for d in rows:
+        t = str(d["title"]).replace("\\", "\\\\").replace('"', '\\"')
+        sb = d["superseded_by"] if d["superseded_by"] else "null"
+        out.append("  - id: %s" % d["id"])
+        out.append('    title: "%s"' % t)
+        out.append("    status: %s" % d["status"])
+        out.append("    superseded_by: %s" % sb)
+    if not rows:
+        out[-1] = "adrs: []"
+    return "\n".join(out) + "\n"
+
+
+def check_index(path, docs):
+    p = os.path.join(path, "INDEX.yaml")
+    if not os.path.exists(p):
+        return [(p, "INDEX.yaml is missing; generate it with --index")]
+    want = index_text(docs)
+    with open(p, encoding="utf-8") as fh:
+        have = fh.read()
+    if have != want:
+        return [(p, "INDEX.yaml is not in sync with the ADR files (regenerate with --index)")]
+    return []
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[0] == "--file":
+        p = argv[1]
+        try:
+            with open(p, encoding="utf-8") as fh:
+                d = parse(fh.read())
+        except (OSError, ParseError, UnicodeDecodeError) as e:
+            print("%s: %s" % (p, e))
+            return 1
+        fs = check_adr(d, os.path.basename(p))
+        for m in fs:
+            print("%s: %s" % (p, m))
+        return 1 if fs else 0
+    want_index = bool(argv) and argv[0] == "--index"
+    rest = argv[1:] if want_index else argv
+    path = rest[0] if rest else "docs/adr"
+    if not os.path.isdir(path):
+        print("not a directory: " + path)
+        return 2
+    docs, finds = load_dir(path)
+    if want_index:
+        sys.stdout.write(index_text(docs))
+        return 0
+    finds += cross(docs)
+    finds += check_index(path, docs)
+    for p, m in finds:
+        print("%s: %s" % (p, m))
+    if not finds:
+        print("adr-validate: %d ADR(s) clean" % len(docs))
+    return 1 if finds else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

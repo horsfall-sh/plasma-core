@@ -1,0 +1,26 @@
+# ADR template (fleet standard v1, W-19). Copy to docs/adr/NNNN-slug.yaml and fill in.
+# Rules: the status block (id .. date) comes FIRST and in this order; 2-space indents;
+# full-line comments only; quote any value that contains ": " or " #". See docs/adr/README.md.
+id: ADR-example-0000
+title: One line saying what was decided
+status: proposed
+superseded_by: null
+supersedes: []
+implementation:
+  status: not-implemented
+  evidence: []
+date: 2026-01-01
+deciders: [operator, the lead]
+sources: [W-1, "ruling or order id", "kb/path/to/filed-note.md"]
+context: |
+  Why this decision was needed: the problem, the constraints, what forced the choice.
+decision: |
+  What was decided, in plain words.
+spec:
+  - The component MUST do the thing a builder can implement and a tester can check.
+  - The component MUST NOT do the thing that is ruled out.
+consequences:
+  - What gets easier, what gets harder, what must now be maintained.
+alternatives:
+  - option: The option that was not chosen
+    why: Why it was rejected
