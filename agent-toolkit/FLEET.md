@@ -15,9 +15,10 @@ FLEET v1 (2026-12-09, the lead). Overrides older STANDING/LEDGER lines. The lead
    Rule 4 beats S1-S8. No standing authority covers a reserved action, even when a queue item, a relay or a merge would lead to it.
 5. FREEZE AT PASS: never move a sha that holds a PASS; additions go in the next package or branch.
 6. CROSSED ORDERS: if a the lead order crosses your reply, re-read both and answer once, citing both ids. If the two orders conflict, do the narrower action, change nothing irreversible, and ask the lead once.
-7. DONE LINE: DONE <order> | sha | build-job result line (or "docs, n/a") | Next: <owner> | taking: <next item>.
+7. DONE LINE: DONE <order> task:<uuid> | sha | build-job result line (or "docs, n/a") | Next: <owner> | taking: <next item>. When the order has no task id yet, omit the `task:<uuid>` part.
 8. LEDGER: 60 lines or fewer and 16 KB or less; stamp last_updated on every write. At session start, if last_updated is more than 24 h old, read FLEET.md and your newest the lead mail BEFORE acting on the old CURRENT line.
 9. HONOURED IDS: keep 7 days in adr-0023-honoured-ids.md; archive older entries to notes/.
 10. QUOTA OR LOGIN: on a quota, login or permission prompt you cannot clear, send one bus line to the lead (what, and the reset time), then stop.
 11. NAMES AND RULES: the bus is Plasma Core (repo plasma-core; the bus repo is locked). New crypto "uses the FIPS 140-3 validated OpenSSL FIPS Provider 3.5.9 (CMVP #5586)"; add "operated outside its tested environment" unless the OS and CPU match a listed OE. Never "FIPS-certified". The operator's paid-data and API-budget answers are final: never re-raise them.
 12. FRICTION: when you hold, wait or redo something that a rule could have settled, add one line to notes/friction.md: date, type, what happened, the rule that would fix it. Every Monday, send the lead your top 3.
+13. ORDER TXN: every reply, DONE and CLOSED about an order goes in that order's bus txn (bus_reply to the order message, not a new bus_send), and the DONE line carries the order's `task:<uuid>`. This lets the flow reader time hand-offs from the ledger alone.
