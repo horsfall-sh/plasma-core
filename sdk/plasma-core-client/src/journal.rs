@@ -1819,6 +1819,24 @@ impl Journal {
             .transpose()
     }
 
+    /// The signed `refs` of a held message, read from its envelope. Empty when the message is
+    /// unknown or its envelope does not parse: a reply then carries no copied ref.
+    pub fn inbox_refs(&self, msg_id: &[u8; 32]) -> Result<Vec<(String, String)>, Error> {
+        let env: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT envelope FROM inbox WHERE msg_id = ?1 ORDER BY received LIMIT 1",
+                params![msg_id.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db)?;
+        Ok(env
+            .and_then(|e| parse_envelope(&e).ok())
+            .map(|p| p.header.refs)
+            .unwrap_or_default())
+    }
+
     /// The envelope of a step already held from one sender, if any.
     ///
     ///

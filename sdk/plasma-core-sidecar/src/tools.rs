@@ -204,6 +204,12 @@ fn s_reply() -> Value {
             "body": {"type": "string", "description": "exactly one of body or body_hex is required"},
             "body_hex": {"type": "string", "pattern": "^([0-9a-f]{2})*$"},
             "content_type": {"type": "string"},
+            "ref": {
+                "type": "object",
+                "description": "signed reference pairs, e.g. task; the parent's task ref is copied when you give none; own/until/re are reserved for ownership moves",
+                "maxProperties": MAX_REF_ENTRIES,
+                "additionalProperties": {"type": "string", "maxLength": MAX_REF_VALUE}
+            },
             "receipt": {"type": "boolean", "default": false}
         },
         "required": ["to_msg"],
@@ -742,6 +748,7 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             let (body, bct) = body_of(m)?;
             let opts = SendOpts {
                 bct,
+                refs: refs_of(m)?,
                 receipt: opt_bool(m, "receipt")?,
                 ..Default::default()
             };
@@ -914,6 +921,16 @@ mod tests {
             pickup_args(&args(json!({"max": 20, "wait_ms": 60_000}))).unwrap(),
             (MAX_PICKUP as u8, MAX_WAIT_MS as u32)
         );
+    }
+    #[test]
+    fn bus_reply_takes_the_same_bounded_ref_as_bus_send() {
+        // A-243 P0b: same shape and bounds on both tools.
+        let (r, s) = (s_reply(), s_send());
+        for k in ["type", "maxProperties", "additionalProperties"] {
+            assert_eq!(r["properties"]["ref"][k], s["properties"]["ref"][k], "{k}");
+        }
+        let refs = refs_of(&args(json!({"ref": {"task": "T-7"}}))).unwrap();
+        assert_eq!(refs, vec![("task".to_string(), "T-7".to_string())]);
     }
     #[test]
     fn the_advertised_kinds_are_exactly_the_ones_bus_send_takes() {
