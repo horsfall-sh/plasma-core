@@ -328,6 +328,8 @@ fn a_second_update_while_one_is_in_flight_is_deferred_busy() {
     let gate = Gate::new(None);
     let (in_idle, idle_rx) = std::sync::mpsc::channel::<()>();
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    // a `Receiver` is not `Sync`; the scoped thread borrows it
+    let go_rx = std::sync::Mutex::new(go_rx);
     std::thread::scope(|sc| {
         let first = sc.spawn(|| {
             drive(
@@ -338,7 +340,7 @@ fn a_second_update_while_one_is_in_flight_is_deferred_busy() {
                 || {
                     // Step 5.3: parked here, with the slot held.
                     in_idle.send(()).unwrap();
-                    go_rx.recv().unwrap();
+                    go_rx.lock().unwrap().recv().unwrap();
                     false
                 },
                 |_, _| panic!("the journal is not idle"),

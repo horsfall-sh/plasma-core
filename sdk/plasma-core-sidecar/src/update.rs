@@ -253,7 +253,7 @@ pub fn drive(
     // `go` only comes back when this process carries on, so the name must be what is running.
     // A plain `.new` was renamed over the name, so a retry would find nothing: keep the new
     // bytes under their old name too, if the name still holds them.
-    if !req.new.extension().is_some_and(|e| e == "bak")
+    if req.new.extension().is_none_or(|e| e != "bak")
         && !req.new.exists()
         && selfupdate::FileId::of_path(&host.exe).ok() == Some(held.id())
         && let Err(e) = std::fs::hard_link(&host.exe, &req.new)

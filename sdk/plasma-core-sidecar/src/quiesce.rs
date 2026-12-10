@@ -515,25 +515,6 @@ fn accept_backoff(e: &io::Error) -> Option<Duration> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transient_accept_errors_are_retried_and_others_are_not() {
-        for k in [
-            io::ErrorKind::ConnectionAborted,
-            io::ErrorKind::Interrupted,
-            io::ErrorKind::WouldBlock,
-        ] {
-            assert_eq!(accept_backoff(&io::Error::from(k)), Some(Duration::ZERO), "{k:?}");
-        }
-        let emfile = io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error());
-        assert!(accept_backoff(&emfile).is_some_and(|d| !d.is_zero()));
-        assert_eq!(accept_backoff(&io::Error::from(io::ErrorKind::PermissionDenied)), None);
-    }
-}
-
 /// One read from a readable staged connection and an answer to each line it completed.
 /// `Ok(false)` at EOF.
 fn serve_ready<D: Dispatch>(d: &mut D, c: &mut Staged, chunk: &mut [u8]) -> io::Result<bool> {
@@ -632,5 +613,24 @@ pub fn accept_gated(gate: &Gate, l: &UnixListener, mut on: impl FnMut(io::Result
             l.accept().map(|(s, _)| s)
         };
         on(got);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_accept_errors_are_retried_and_others_are_not() {
+        for k in [
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::WouldBlock,
+        ] {
+            assert_eq!(accept_backoff(&io::Error::from(k)), Some(Duration::ZERO), "{k:?}");
+        }
+        let emfile = io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error());
+        assert!(accept_backoff(&emfile).is_some_and(|d| !d.is_zero()));
+        assert_eq!(accept_backoff(&io::Error::from(io::ErrorKind::PermissionDenied)), None);
     }
 }
