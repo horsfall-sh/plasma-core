@@ -746,9 +746,9 @@ pub fn read_labels_file(dir: Option<&str>, path: &str) -> Result<String, &'stati
     // the one fixed labels dir comes from config; unset or unresolvable refuses
     let dir = dir.filter(|d| !d.is_empty()).ok_or("labels dir not configured")?;
     let dir = std::fs::canonicalize(dir).map_err(|_| "labels dir unresolvable")?;
-    let p = std::fs::canonicalize(path).map_err(|_| "cannot resolve")?;
+    let p = std::fs::canonicalize(path).map_err(|_| "labels path refused")?;
     if !p.starts_with(&dir) {
-        return Err("outside the labels dir");
+        return Err("labels path refused");
     }
     if p.file_name().and_then(|n| n.to_str()) != Some("labels.yaml") {
         return Err("not named labels.yaml");
@@ -1156,6 +1156,12 @@ mod tests {
         std::fs::write(&big, vec![b'a'; (LABELS_MAX_BYTES + 1) as usize]).unwrap();
         assert_eq!(read_labels_file(dir, big.to_str().unwrap()), Err("too large"));
         assert!(read_labels_file(dir, d.join("missing").join("labels.yaml").to_str().unwrap()).is_err());
+        // a path that does not exist and one outside the dir get the same fixed word,
+        // so a caller cannot learn whether a path exists
+        assert_eq!(
+            read_labels_file(dir, d.join("missing").join("labels.yaml").to_str().unwrap()),
+            Err("labels path refused")
+        );
         // pin: unset dir refuses; a labels.yaml outside the dir refuses; a symlink
         // inside the dir that points at a labels.yaml outside refuses
         assert_eq!(
@@ -1171,20 +1177,20 @@ mod tests {
         std::fs::write(out.join("labels.yaml"), Y).unwrap();
         assert_eq!(
             read_labels_file(dir, out.join("labels.yaml").to_str().unwrap()),
-            Err("outside the labels dir")
+            Err("labels path refused")
         );
         let esc = d.join("esc");
         std::fs::create_dir_all(&esc).unwrap();
         std::os::unix::fs::symlink(out.join("labels.yaml"), esc.join("labels.yaml")).unwrap();
         assert_eq!(
             read_labels_file(dir, esc.join("labels.yaml").to_str().unwrap()),
-            Err("outside the labels dir")
+            Err("labels path refused")
         );
         // a dir-symlink escaping the pinned dir
         std::os::unix::fs::symlink(&out, d.join("lnk")).unwrap();
         assert_eq!(
             read_labels_file(dir, d.join("lnk").join("labels.yaml").to_str().unwrap()),
-            Err("outside the labels dir")
+            Err("labels path refused")
         );
         // a dot-dot path out of the dir
         let dd2 = format!(
