@@ -1088,9 +1088,10 @@ fn a_receipt_step_on_an_abandoned_txn_does_not_stop_the_batch() {
 
     let mut bob = signer(&w, "bob", 2);
     bob.journal_mut().abandon_txn(&txn, T0).unwrap();
-    let before = ledger_len(&w);
     let picked = bob.pickup(8, 0).expect("one abandoned txn must not fail the batch");
     assert_eq!(picked.items.len(), 2, "both items are delivered");
     assert!(picked.rejected.is_empty(), "nothing is rejected: {:?}", picked.rejected);
-    assert_eq!(ledger_len(&w), before, "bob signed nothing on the abandoned txn");
+    let row = bob.journal().txn(&txn).unwrap().unwrap();
+    assert!(row.abandoned, "the txn stays abandoned");
+    assert_eq!(row.my_last_seq, 0, "bob signed nothing on the abandoned txn");
 }
