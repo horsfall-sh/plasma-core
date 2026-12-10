@@ -649,6 +649,22 @@ fn due_in_range(v: &str) -> bool {
             .is_ok_and(|n| (1_600_000_000..=4_100_000_000).contains(&n))
 }
 
+/// syrio F10: a `label` argument reaches the stderr log line verbatim, so it gets the same shape
+/// a label named on a DONE line has (lower-case letters, digits, `-`), and a bounded length.
+/// A newline or any other control byte can then never forge a log line.
+fn label_arg(l: &str) -> Result<String, RpcError> {
+    if l.is_empty() || l.len() > 64 {
+        return Err(RpcError::params("label: 1 to 64 bytes"));
+    }
+    if !l
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(RpcError::params("label: odd characters"));
+    }
+    Ok(l.to_string())
+}
+
 fn is_work(kind: Kind) -> bool {
     matches!(kind, Kind::Request | Kind::Handoff)
 }
@@ -842,7 +858,7 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
         }
         "bus_route" => {
             let label = match (opt_str(m, "label")?, opt_str(m, "done_line")?) {
-                (Some(l), None) => l.to_string(),
+                (Some(l), None) => label_arg(l)?,
                 (None, Some(d)) => {
                     crate::route::parse_next_label(d).map_err(|e| RpcError::params(format!("done_line: {e}")))?
                 }
@@ -922,6 +938,26 @@ mod tests {
         let full: serde_json::Map<_, _> = (0..MAX_REF_ENTRIES).map(|i| (format!("k{i}"), json!("v"))).collect();
         assert!(w(Kind::Request, json!({"ref": full.clone()})).is_err());
         assert!(w(Kind::Fyi, json!({"ref": full})).is_ok());
+    }
+
+    #[test]
+    fn a_route_label_argument_cannot_carry_a_newline_into_the_log() {
+        // syrio F10
+        for ok in ["builder", "qa-2", "a"] {
+            assert_eq!(label_arg(ok).unwrap(), ok);
+        }
+        for bad in [
+            "",
+            "a\nb",
+            "a\rb",
+            "x\nrouted: label=builder chosen=a",
+            "Builder",
+            "a b",
+            "a\u{1b}[0m",
+            &"a".repeat(65),
+        ] {
+            assert!(label_arg(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
