@@ -1078,6 +1078,12 @@ mod tests {
                 slot: "green".into(),
                 session: [3; 16],
             },
+            Args::StatusSet {
+                state: Status::Working,
+                ref_id: "A-253".into(),
+                seq: 7,
+            },
+            Args::StatusSummary,
         ];
         assert_eq!(all.len(), Op::ALL.len());
         for a in all {
