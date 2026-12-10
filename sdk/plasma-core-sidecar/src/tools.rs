@@ -581,6 +581,12 @@ fn refs_of(m: &serde_json::Map<String, Value>) -> Result<Vec<(String, String)>, 
         if matches!(k.as_str(), "own" | "until" | "re") {
             return Err(RpcError::params(format!("ref.{k}: reserved for ownership moves")));
         }
+        // syrio F9: `due` has one encoding, the argument; a `ref.due` gets the same range check
+        if k == "due" && !due_in_range(v) {
+            return Err(RpcError::params(
+                "ref.due: a ten-digit unix time between 1600000000 and 4100000000",
+            ));
+        }
         if let Err(e) = crate::reflint::check_pair(k, v) {
             return Err(RpcError::params(format!("ref.{k}: {}", e.why())));
         }
@@ -934,6 +940,10 @@ mod tests {
             "+179683892",
         ] {
             assert!(!due_in_range(bad), "{bad}");
+        }
+        // syrio F9: the same range holds when `due` comes in as a ref entry
+        for bad in ["12345678", "1", "soon", "1599999999", "4100000001"] {
+            assert!(refs_of(&args(json!({"ref": {"due": bad}}))).is_err(), "ref.due {bad}");
         }
         let m = args(json!({"due": 123456789012345i64, "ask": "A-1"}));
         assert!(work_refs(&m, Kind::Request, "me", vec![]).is_err());
