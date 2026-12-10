@@ -644,7 +644,7 @@ pub(crate) mod tests {
     /// A-201: a step above i64::MAX is not a step (the next one would not fit).
     #[test]
     fn a_huge_step_is_refused() {
-        let mut h = Header::sample();
+        let mut h = sample();
         h.step = i64::MAX as u64 + 1;
         h.seq = 1;
         assert!(h.validate().is_err(), "step above i64::MAX is refused");
