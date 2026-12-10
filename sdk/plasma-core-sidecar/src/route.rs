@@ -228,6 +228,18 @@ fn s(v: &Value, k: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `p50_s` must be present: an integer, or null meaning "no data". Missing or any other type errors.
+fn p50_field(row: &Value, name: &str) -> Result<Option<i64>, String> {
+    match row.get("p50_s") {
+        Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("agents.{name}.p50_s: not an integer or null")),
+        None => Err(format!("agents.{name}.p50_s: missing")),
+    }
+}
+
 fn num_u(row: &Value, name: &str, k: &str) -> Result<u64, String> {
     row.get(k)
         .and_then(Value::as_u64)
@@ -255,11 +267,7 @@ impl Inputs {
                         open_claims: num_u(row, name, "open_claims")?,
                         queued: num_u(row, name, "queued")?,
                         idle_s: row.get("idle_s").and_then(Value::as_i64),
-                        p50_s: Some(
-                            row.get("p50_s")
-                                .and_then(Value::as_i64)
-                                .ok_or_else(|| format!("agents.{name}.p50_s: missing or not an integer"))?,
-                        ),
+                        p50_s: p50_field(row, name)?,
                     },
                 );
                 if let Some(a) = row.get("areas").and_then(Value::as_array) {
@@ -501,12 +509,21 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
     let Some(target) = i.target_s.filter(|t| *t > 0) else {
         return Decision::refuse(label, "no_target", gate, backup, table);
     };
+    // "no data" for p50_s scores neutral, never idle: the median of the rows that have
+    // data, or mid-scale (half the target) if none do
+    let mut known: Vec<i64> = i.load.values().filter_map(|l| l.p50_s).map(|p| p.max(0)).collect();
+    known.sort_unstable();
+    let neutral = match known.len() {
+        0 => target as f64 / 2.0,
+        n if n % 2 == 1 => known[n / 2] as f64,
+        n => (known[n / 2 - 1] as f64 + known[n / 2] as f64) / 2.0,
+    };
     let mut scored: Vec<(String, f64, i64)> = vec![];
     for a in &elig {
         let Some(l) = i.load.get(a) else {
             return Decision::refuse(label, &format!("no_flow_row:{a}"), gate, backup, table);
         };
-        let sc = l.open_claims as f64 + l.queued as f64 + l.p50_s.unwrap_or(0).max(0) as f64 / target as f64;
+        let sc = l.open_claims as f64 + l.queued as f64 + l.p50_s.map_or(neutral, |p| p.max(0) as f64) / target as f64;
         scored.push((a.clone(), sc, l.idle_s.unwrap_or(0)));
     }
     for (a, sc, _) in &scored {
@@ -897,6 +914,8 @@ mod tests {
             serde_json::json!({"open_claims": "0", "queued": 0, "p50_s": 1}),
             serde_json::json!({"open_claims": 0, "p50_s": 1}),
             serde_json::json!({"open_claims": 0, "queued": 0}),
+            serde_json::json!({"open_claims": 0, "queued": 0, "p50_s": 1.5}),
+            serde_json::json!({"open_claims": 0, "queued": 0, "p50_s": true}),
             serde_json::json!({"open_claims": 0, "queued": 0, "p50_s": "x"}),
             serde_json::json!({"open_claims": -1, "queued": 0, "p50_s": 1}),
         ] {
@@ -996,5 +1015,31 @@ mod tests {
         assert!(read_labels_file(dir, &dd2).is_err());
         let _ = std::fs::remove_dir_all(&out);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn f4_null_p50_is_no_data_scored_neutral() {
+        let v = serde_json::json!({"agents": {"a": {"open_claims": 0, "queued": 0, "p50_s": null}}});
+        assert_eq!(Inputs::from_json(&v).unwrap().load["a"].p50_s, None);
+        // a (no data) vs b (p50 = target, the only known row): a takes the median = b's value, so a ties b
+        // and is NOT picked as most idle by virtue of the gap; c with a clearly lower p50 wins
+        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 3600), ("c", 0, 0, 0, 0)]);
+        i.load.get_mut("a").unwrap().p50_s = None;
+        let d = resolve(&lab(), "builder", &i);
+        assert_eq!(d.chosen(), Some("c"), "{d:?}");
+        let sa = d.table.iter().find(|r| r.agent == "a").unwrap().score.unwrap();
+        let sb = d.table.iter().find(|r| r.agent == "b").unwrap().score.unwrap();
+        let sc = d.table.iter().find(|r| r.agent == "c").unwrap().score.unwrap();
+        assert!(sa > sc && sa <= sb, "{sa} {sb} {sc}");
+        // none known: mid-scale (half the target), not zero
+        let mut j = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]);
+        for l in j.load.values_mut() {
+            l.p50_s = None;
+        }
+        let d = resolve(&lab(), "builder", &j);
+        assert!(
+            d.table.iter().filter_map(|r| r.score).all(|s| (s - 0.5).abs() < 1e-9),
+            "{d:?}"
+        );
     }
 }
