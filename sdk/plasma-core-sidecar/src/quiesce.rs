@@ -304,13 +304,32 @@ impl Gate {
 
         // 5.3: no journal transaction open.
         if !journal_idle() {
-            self.resume();
+            // Reopen the lanes only: the slot belongs to whoever holds the `Flight` (or to
+            // `quiesce`, which drops it on `Err`). Clearing it here let a second `enter()` in
+            // before the `Flight` dropped, and the drop then cleared that caller's slot (syrio U2-a).
+            {
+                let mut g = self.lock();
+                g.reopen();
+            }
+            self.cv.notify_all();
             return Err(Deferred::Journal);
         }
         Ok(Quiet { carry })
     }
 
-    /// Reopen every lane after a quiesce whose update did not go ahead.
+    /// Reopen every lane and leave the single-flight slot alone. For a caller that holds a
+    /// [`Flight`]: the `Flight`'s drop is then the one and only release of the slot.
+    pub fn reopen_lanes(&self) {
+        {
+            let mut g = self.lock();
+            g.reopen();
+        }
+        self.cv.notify_all();
+    }
+
+    /// Reopen every lane after a [`Gate::quiesce`] (no `Flight` held) whose update did not go
+    /// ahead, and release the slot `quiesce` kept. NOT for a caller holding a `Flight`: use
+    /// [`Gate::reopen_lanes`] there, or the slot is cleared twice (syrio U2-a).
     pub fn resume(&self) {
         {
             let mut g = self.lock();

@@ -351,3 +351,32 @@ fn a_panicking_call_gives_its_busy_count_back_so_a_drain_does_not_wait_for_it() 
         .expect("no call in flight, so no drain wait");
     assert!(t.elapsed() < Duration::from_millis(1000), "drained at once");
 }
+
+/// syrio U2-a: the error path of a held `Flight` must not free the slot before the flight drops.
+#[test]
+fn a_second_enter_cannot_slip_in_while_a_flight_is_held_on_the_error_paths() {
+    let gate = Gate::new(None);
+    // Step 5.3 refuses (journal busy): lanes reopen, the slot stays with the flight.
+    let f = gate.enter().unwrap();
+    assert!(matches!(
+        gate.quiesce_in(&f, &plan(100, 100, 0), || false),
+        Err(Deferred::Journal)
+    ));
+    assert!(
+        matches!(gate.enter(), Err(Deferred::Busy)),
+        "still held after the 5.3 refusal"
+    );
+    // A later step fails after a good quiesce: lanes reopen, the slot still stays.
+    assert!(gate.quiesce_in(&f, &plan(100, 100, 0), || true).is_ok());
+    gate.reopen_lanes();
+    assert!(
+        matches!(gate.enter(), Err(Deferred::Busy)),
+        "still held after reopen_lanes"
+    );
+    drop(f);
+    // The drop is the single release: one caller gets in, a second is still refused.
+    let g2 = gate.enter().ok().expect("free once the flight drops");
+    assert!(matches!(gate.enter(), Err(Deferred::Busy)));
+    drop(g2);
+    assert!(gate.enter().is_ok());
+}

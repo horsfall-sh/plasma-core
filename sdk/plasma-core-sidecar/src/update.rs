@@ -263,7 +263,7 @@ pub fn drive(
     if let Err(e) = HeldBinary::open(&bak).and_then(|kept| restore_name(&kept, &bak, &host.exe)) {
         eprintln!("plasma-core-sidecar: could not restore {}: {e}", host.exe.display());
     }
-    gate.resume();
+    gate.reopen_lanes(); // the slot is released once, by dropping the flight
     drop(flight);
     match out {
         Ok(e) => Refused::Update(e),
