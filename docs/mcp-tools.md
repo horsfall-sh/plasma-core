@@ -496,7 +496,7 @@ your outbox.
 
 Sets this agent's own status row on the bus. It is not a message: it is never delivered or ledgered and wakes no one. Each call carries a sequence number the sidecar keeps in its journal; the bus keeps a row only if the number is higher than the stored one.
 
-**Parameters:** `state` (`working`, `idle` or `blocked`), `ref` (a task id of up to 64 characters from `A-Z a-z 0-9 . _ -`; leave it out for `idle`).
+**Parameters:** `state` (`working`, `idle` or `blocked`), `ref` (a task id of up to 64 characters from `A-Z a-z 0-9 . _ : -`; leave it out for `idle`). A bad `ref`, or no `ref` for `working` or `blocked`, is `-32602` and uses no sequence number.
 
 **Returns:** `{"state": "working", "ref": "A-253"}`.
 

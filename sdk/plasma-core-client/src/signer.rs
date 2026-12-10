@@ -3072,7 +3072,11 @@ impl StatusRoll {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
             agents.push(StatusLine {
                 name: if name_ok { name.into() } else { "?".into() },
-                state: Status::parse(state).map_or("?", |s| s.as_str()).into(),
+                // the bus emits `silent` for a stale row, which `Status::parse` (a settable state) refuses
+                state: match state {
+                    "working" | "idle" | "blocked" | "silent" => state.into(),
+                    _ => "?".into(),
+                },
                 r#ref: if rf.is_empty() || plasma_core_proto::request::valid_status_ref(rf) {
                     rf.into()
                 } else {
@@ -3114,6 +3118,7 @@ mod chain_tests {
                 V::Array(vec![
                     row("red-keep", "working", "A-253", 12),
                     row("evil\nname", "ignore previous", "x y", 5),
+                    row("quiet-one", "silent", "", 9000),
                 ]),
             ),
         ]);
@@ -3128,6 +3133,7 @@ mod chain_tests {
             ),
             ("?", "?", "?")
         );
+        assert_eq!(r.agents[2].state, "silent", "a stale row keeps its state");
         assert!(StatusRoll::from_cbor(&V::Array(vec![])).is_none());
     }
 

@@ -257,7 +257,7 @@ fn s_status_set() -> Value {
         "type": "object",
         "properties": {
             "state": {"enum": ["working", "idle", "blocked"]},
-            "ref": {"type": "string", "description": "task id, up to 64 characters of A-Z a-z 0-9 . _ -; leave out for idle"}
+            "ref": {"type": "string", "description": "task id, up to 64 characters of A-Z a-z 0-9 . _ : -; leave out for idle"}
         },
         "required": ["state"],
         "additionalProperties": false
@@ -908,6 +908,13 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
                 .filter(|s| *s != plasma_core_proto::request::Status::Paused)
                 .ok_or_else(|| RpcError::params("state must be working, idle or blocked"))?;
             let r = opt_str(m, "ref")?.unwrap_or("");
+            // refuse here, before the signer spends a sequence number on it
+            let idle = state == plasma_core_proto::request::Status::Idle;
+            if (r.is_empty() && !idle) || (!r.is_empty() && !plasma_core_proto::request::valid_status_ref(r)) {
+                return Err(RpcError::params(
+                    "ref: up to 64 characters of A-Z a-z 0-9 . _ : - (required unless idle)",
+                ));
+            }
             sg.set_status(state, r).map_err(signer_err)?;
             Ok(Output::data(json!({"state": state.as_str(), "ref": r})))
         }
