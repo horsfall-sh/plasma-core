@@ -563,9 +563,11 @@ fn a_send_whose_key_read_fails_at_the_transport_is_not_reported_as_queued() {
     assert_eq!(alice.summary().unwrap().queued_out, 0, "the outbox is empty");
 }
 
-/// A-253: an idle host says so once. It does not repeat an idle row every check-in period.
+/// A-253: an idle host says so, and repeats it every IDLE_REFRESH_PERIOD_S (under the bus's 1800 s
+/// silent bound), not every check-in period.
 #[test]
-fn an_idle_status_is_sent_once_not_every_period() {
+fn an_idle_status_is_resent_every_idle_period_not_every_checkin() {
+    use plasma_core_client::health::IDLE_REFRESH_PERIOD_S;
     let w = world("upkeep-status-idle");
     let mut alice = signer(&w, "alice", 1);
     assert_eq!(alice.tick().checked_in, Some(Status::Idle));
@@ -574,7 +576,29 @@ fn an_idle_status_is_sent_once_not_every_period() {
         w.link.clock.set(T0 + i * CHECKIN_PERIOD_S);
         alice.tick();
     }
-    assert_eq!(w.link.status_sets.get(), 1, "idle is not repeated");
+    assert_eq!(w.link.status_sets.get(), 1, "idle is not repeated every check-in");
+    w.link.clock.set(T0 + IDLE_REFRESH_PERIOD_S - 1);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 1, "not yet");
+    w.link.clock.set(T0 + IDLE_REFRESH_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 2, "re-sent at the idle period");
+    assert!(IDLE_REFRESH_PERIOD_S < 1800, "under the bus's silent bound");
+}
+
+/// A-253 (ravens 18211113 finding 1): a set that hit a down link is not marked sent, so the next
+/// check-in sends it again rather than waiting out a refresh period.
+#[test]
+fn a_status_set_lost_to_a_down_link_is_sent_again_at_the_next_checkin() {
+    let w = world("upkeep-status-down");
+    let mut alice = signer(&w, "alice", 1);
+    w.link.knob.set(Knob::Down);
+    assert!(alice.task_seen(&[7u8; 16]).is_err(), "the link is down");
+    let after_fail = w.link.status_sets.get();
+    w.link.knob.set(Knob::Live);
+    w.link.clock.set(T0 + CHECKIN_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), after_fail + 1, "the lost set goes out again");
 }
 
 /// A-253: a pickup that returned work sets `working` on its txn at once; the refresh runs every
@@ -594,15 +618,18 @@ fn working_refreshes_only_while_a_task_event_is_recent() {
     w.link.clock.set(T0 + REFRESH_PERIOD_S);
     alice.tick();
     assert_eq!(w.link.status_sets.get(), 2, "refresh while the task event is recent");
-    // past the window: one idle row, and then nothing more, however long it runs
-    w.link.clock.set(T0 + TASK_EVENT_WINDOW_S + 1);
+    // past the window: one idle row; it is re-sent only at the idle period, and never as working
+    use plasma_core_client::health::IDLE_REFRESH_PERIOD_S;
+    let idle_at = T0 + TASK_EVENT_WINDOW_S + 1;
+    w.link.clock.set(idle_at);
     alice.tick();
     assert_eq!(w.link.status_sets.get(), 3, "one idle after the window");
-    for i in 1..=4 {
-        w.link.clock.set(T0 + TASK_EVENT_WINDOW_S + 1 + i * REFRESH_PERIOD_S);
-        alice.tick();
-    }
-    assert_eq!(w.link.status_sets.get(), 3, "no refresh without a task event");
+    w.link.clock.set(idle_at + REFRESH_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 3, "idle is not re-sent at the working period");
+    w.link.clock.set(idle_at + IDLE_REFRESH_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 4, "idle re-sent at the idle period");
 }
 
 /// A-253: a lost sequence counter. The next number restarts at 1, and the bus keeps the higher

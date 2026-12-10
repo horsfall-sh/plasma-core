@@ -18,6 +18,9 @@ use plasma_core_proto::request::Status;
 pub const CHECKIN_PERIOD_S: i64 = 60;
 /// How often the registry view re-confirms this host's own chain (§9.6 self-watch).
 pub const REFRESH_PERIOD_S: i64 = 10 * 60;
+/// A-253 (Hand ruling on ravens 18211113): an idle row is re-sent this often. The bus reads a row
+/// older than 1800 s as silent whatever it says, so an idle agent re-sends under that bound.
+pub const IDLE_REFRESH_PERIOD_S: i64 = 15 * 60;
 
 /// A-253: a task event this recent keeps the status refresh running (15 min).
 pub const TASK_EVENT_WINDOW_S: i64 = 15 * 60;
@@ -216,11 +219,18 @@ impl Health {
     }
 
     /// A-253: is a status send due for `row`? True when it differs from what was last sent, or a
-    /// non-idle row is older than [`REFRESH_PERIOD_S`]. An idle row is sent once, not repeated.
+    /// row is older than its period: [`REFRESH_PERIOD_S`], or [`IDLE_REFRESH_PERIOD_S`] for idle.
     pub fn status_send_due(&self, row: &(Status, String), now: i64) -> bool {
         match &self.status_sent {
             None => true,
-            Some((s, r, at)) => (*s, r) != (row.0, &row.1) || (row.0 != Status::Idle && now - at >= REFRESH_PERIOD_S),
+            Some((s, r, at)) => {
+                let period = if row.0 == Status::Idle {
+                    IDLE_REFRESH_PERIOD_S
+                } else {
+                    REFRESH_PERIOD_S
+                };
+                (*s, r) != (row.0, &row.1) || now - at >= period
+            }
         }
     }
 

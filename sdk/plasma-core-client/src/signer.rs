@@ -1320,7 +1320,10 @@ impl<L: BusLink> Signer<L> {
             now,
         )?;
         let r = self.ask("status_set", &req, now).map(|_| ());
-        self.health.status_sent = Some((state, ref_id.to_string(), now));
+        // Same rule as check_in: a link that is down leaves the row due, so it is sent again.
+        if !matches!(r, Err(Error::Bus(bus::Error::Http(_)))) {
+            self.health.status_sent = Some((state, ref_id.to_string(), now));
+        }
         r
     }
 
