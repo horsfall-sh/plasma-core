@@ -259,7 +259,7 @@ fn s_route() -> Value {
         "properties": {
             "label": {"type": "string", "description": "a role label from labels.yaml; or give done_line"},
             "done_line": {"type": "string", "description": "a DONE line ending 'next: label:<name>'; exactly one label token"},
-            "labels_path": {"type": "string", "description": "path of labels.yaml (fleet.git)"},
+            "labels_path": {"type": "string", "description": "path of labels.yaml (fleet.git); must resolve under the sidecar's PLASMA_CORE_LABELS_DIR"},
             "flow": {
                 "type": "object",
                 "description": "snapshot from /api/flow: agents{name:{open_claims,queued,idle_s,p50_s,areas[]}}, presence{name:present|absent|logged_out|at_quota}, target_s, areas[], parent_author, builder_of_rc, qa_of_rc"
@@ -843,8 +843,8 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
                 _ => return Err(RpcError::params("give exactly one of label and done_line")),
             };
             let path = req_str(m, "labels_path")?;
-            let text =
-                crate::route::read_labels_file(path).map_err(|e| RpcError::params(format!("labels_path: {e}")))?;
+            let text = crate::route::read_labels_file(std::env::var("PLASMA_CORE_LABELS_DIR").ok().as_deref(), path)
+                .map_err(|e| RpcError::params(format!("labels_path: {e}")))?;
             let labels = crate::route::Labels::parse(&text).map_err(|e| RpcError::params(format!("labels: {e}")))?;
             let flow = m
                 .get("flow")

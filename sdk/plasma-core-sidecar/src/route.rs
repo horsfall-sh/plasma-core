@@ -566,11 +566,17 @@ pub fn parse_next_label(line: &str) -> Result<String, &'static str> {
 pub const LABELS_MAX_BYTES: u64 = 64 * 1024;
 
 /// Read a labels file for `bus_route`. Fails closed: the resolved path must be a regular
-/// file named exactly `labels.yaml`, at most `LABELS_MAX_BYTES`, valid UTF-8. Errors are
+/// file under the configured labels dir, named exactly `labels.yaml`, at most `LABELS_MAX_BYTES`, valid UTF-8. Errors are
 /// fixed words and never carry file content.
-pub fn read_labels_file(path: &str) -> Result<String, &'static str> {
+pub fn read_labels_file(dir: Option<&str>, path: &str) -> Result<String, &'static str> {
     use std::io::Read;
+    // the one fixed labels dir comes from config; unset or unresolvable refuses
+    let dir = dir.filter(|d| !d.is_empty()).ok_or("labels dir not configured")?;
+    let dir = std::fs::canonicalize(dir).map_err(|_| "labels dir unresolvable")?;
     let p = std::fs::canonicalize(path).map_err(|_| "cannot resolve")?;
+    if !p.starts_with(&dir) {
+        return Err("outside the labels dir");
+    }
     if p.file_name().and_then(|n| n.to_str()) != Some("labels.yaml") {
         return Err("not named labels.yaml");
     }
@@ -921,29 +927,74 @@ mod tests {
     fn f1_labels_file_is_confined_and_capped() {
         let d = std::env::temp_dir().join(format!("p3b-f1-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
+        let dir = Some(d.to_str().unwrap());
         let ok = d.join("labels.yaml");
         std::fs::write(&ok, Y).unwrap();
-        assert_eq!(read_labels_file(ok.to_str().unwrap()).as_deref(), Ok(Y));
+        assert_eq!(read_labels_file(dir, ok.to_str().unwrap()).as_deref(), Ok(Y));
         // wrong basename: a secret-looking file is never opened
         let other = d.join("secret.txt");
         std::fs::write(&other, "SECRETVALUE123\n").unwrap();
-        assert_eq!(read_labels_file(other.to_str().unwrap()), Err("not named labels.yaml"));
+        assert_eq!(
+            read_labels_file(dir, other.to_str().unwrap()),
+            Err("not named labels.yaml")
+        );
         // a symlink named labels.yaml that points elsewhere resolves to the target name
         let sub = d.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
         let link = sub.join("labels.yaml");
         std::os::unix::fs::symlink(&other, &link).unwrap();
-        assert_eq!(read_labels_file(link.to_str().unwrap()), Err("not named labels.yaml"));
+        assert_eq!(
+            read_labels_file(dir, link.to_str().unwrap()),
+            Err("not named labels.yaml")
+        );
         // a directory named labels.yaml is not a regular file
         let dd = d.join("dir").join("labels.yaml");
         std::fs::create_dir_all(&dd).unwrap();
-        assert!(read_labels_file(dd.to_str().unwrap()).is_err());
+        assert!(read_labels_file(dir, dd.to_str().unwrap()).is_err());
         // oversize
         let big = d.join("big").join("labels.yaml");
         std::fs::create_dir_all(big.parent().unwrap()).unwrap();
         std::fs::write(&big, vec![b'a'; (LABELS_MAX_BYTES + 1) as usize]).unwrap();
-        assert_eq!(read_labels_file(big.to_str().unwrap()), Err("too large"));
-        assert!(read_labels_file(d.join("missing").join("labels.yaml").to_str().unwrap()).is_err());
+        assert_eq!(read_labels_file(dir, big.to_str().unwrap()), Err("too large"));
+        assert!(read_labels_file(dir, d.join("missing").join("labels.yaml").to_str().unwrap()).is_err());
+        // pin: unset dir refuses; a labels.yaml outside the dir refuses; a symlink
+        // inside the dir that points at a labels.yaml outside refuses
+        assert_eq!(
+            read_labels_file(None, ok.to_str().unwrap()),
+            Err("labels dir not configured")
+        );
+        assert_eq!(
+            read_labels_file(Some(""), ok.to_str().unwrap()),
+            Err("labels dir not configured")
+        );
+        let out = std::env::temp_dir().join(format!("p3b-f1-out-{}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("labels.yaml"), Y).unwrap();
+        assert_eq!(
+            read_labels_file(dir, out.join("labels.yaml").to_str().unwrap()),
+            Err("outside the labels dir")
+        );
+        let esc = d.join("esc");
+        std::fs::create_dir_all(&esc).unwrap();
+        std::os::unix::fs::symlink(out.join("labels.yaml"), esc.join("labels.yaml")).unwrap();
+        assert_eq!(
+            read_labels_file(dir, esc.join("labels.yaml").to_str().unwrap()),
+            Err("outside the labels dir")
+        );
+        // a dir-symlink escaping the pinned dir
+        std::os::unix::fs::symlink(&out, d.join("lnk")).unwrap();
+        assert_eq!(
+            read_labels_file(dir, d.join("lnk").join("labels.yaml").to_str().unwrap()),
+            Err("outside the labels dir")
+        );
+        // a dot-dot path out of the dir
+        let dd2 = format!(
+            "{}/sub/../../{}/labels.yaml",
+            d.to_str().unwrap(),
+            out.file_name().unwrap().to_str().unwrap()
+        );
+        assert!(read_labels_file(dir, &dd2).is_err());
+        let _ = std::fs::remove_dir_all(&out);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
