@@ -616,7 +616,19 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
                 continue;
             }
             match &row.excluded_by {
-                None => pinned = Some((Outcome::Chosen(row.agent.clone()), "affinity".into())),
+                None => {
+                    // The pin is a choice like any other: it takes the same fail-closed checks
+                    // as the scored path (a target, and a flow row for the holder), so a pin
+                    // cannot route on inputs the score would have refused (syrio F8).
+                    pinned = Some(if i.target_s.filter(|t| *t > 0).is_none() {
+                        (Outcome::Refuse("no_target".into()), "no_target".into())
+                    } else if !i.load.contains_key(&row.agent) {
+                        let why = format!("no_flow_row:{}", row.agent);
+                        (Outcome::Refuse(why.clone()), why)
+                    } else {
+                        (Outcome::Chosen(row.agent.clone()), "affinity".into())
+                    });
+                }
                 Some(x)
                     if matches!(
                         x.as_str(),
@@ -850,6 +862,30 @@ mod tests {
         i.presence.insert("a".into(), Presence::Present);
         i.parent_author = Some("a".into());
         assert_eq!(resolve(&lab(), "builder", &i).chosen(), Some("b"));
+    }
+
+    #[test]
+    fn an_affinity_pin_takes_the_same_fail_closed_checks_as_the_score() {
+        // syrio F8: the pin returned Chosen before the target and flow-row checks
+        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]);
+        i.areas = vec!["x.rs".into()];
+        i.holds.insert("a".into(), vec!["x.rs".into()]);
+        i.target_s = None;
+        assert_eq!(
+            resolve(&lab(), "builder", &i).outcome,
+            Outcome::Refuse("no_target".into())
+        );
+        i.target_s = Some(0);
+        assert_eq!(
+            resolve(&lab(), "builder", &i).outcome,
+            Outcome::Refuse("no_target".into())
+        );
+        i.target_s = Some(3600);
+        i.load.remove("a");
+        assert_eq!(
+            resolve(&lab(), "builder", &i).outcome,
+            Outcome::Refuse("no_flow_row:a".into())
+        );
     }
 
     #[test]
