@@ -294,6 +294,150 @@ impl Inputs {
     }
 }
 
+/// A flow snapshot older than this is refused: routing on stale load is a guess.
+pub const FLOW_MAX_AGE_S: i64 = 300;
+
+/// `as_of_ts` may lead `now` by at most this much (clock skew); more is refused.
+const FLOW_MAX_SKEW_S: i64 = 60;
+
+/// Keys the caller may add to the API snapshot; anything else is refused.
+const EXTRA_KEYS: &[&str] = &[
+    "presence",
+    "target_s",
+    "areas",
+    "parent_author",
+    "builder_of_rc",
+    "qa_of_rc",
+    "holds",
+];
+
+impl Inputs {
+    /// Pure adapter from a real `/api/flow` body (`agents` is an ARRAY of
+    /// `{agent, open_txns, queue_depth, idle_s, claim_to_done{label:{p50_s}}}`) to `Inputs`.
+    /// The caller passes the data and `now` (unix s); nothing here does I/O.
+    /// `extra` carries what the API does not: presence, target_s, areas, role inputs, holds.
+    /// Fail closed: stale or future snapshot, duplicate or blank agent names, a
+    /// non-integer count, a negative or non-integer `idle_s`/`p50_s`, a wrong-typed or
+    /// unknown `extra` value, or a presence/hold naming an agent with no flow row are all errors.
+    pub fn from_api_flow(api: &Value, label: &str, now: i64, extra: &Value) -> Result<Inputs, String> {
+        let as_of = api
+            .get("as_of_ts")
+            .and_then(Value::as_i64)
+            .ok_or("flow: as_of_ts missing or not an integer")?;
+        let age = now.saturating_sub(as_of);
+        if age > FLOW_MAX_AGE_S {
+            return Err(format!("flow: stale ({age}s old, max {FLOW_MAX_AGE_S}s)"));
+        }
+        if age < -FLOW_MAX_SKEW_S {
+            return Err("flow: as_of_ts is in the future".to_string());
+        }
+        let extra = extra.as_object().ok_or("extra: an object is required")?;
+        if let Some(k) = extra.keys().find(|k| !EXTRA_KEYS.contains(&k.as_str())) {
+            return Err(format!("extra.{k}: not allowed"));
+        }
+        // from_json drops wrong-typed values silently, so the types are checked here
+        if let Some(v) = extra.get("target_s") {
+            v.as_i64().ok_or("extra.target_s: an integer is required")?;
+        }
+        if let Some(v) = extra.get("areas") {
+            v.as_array()
+                .filter(|a| a.iter().all(Value::is_string))
+                .ok_or("extra.areas: an array of strings is required")?;
+        }
+        for k in ["parent_author", "builder_of_rc", "qa_of_rc"] {
+            if let Some(v) = extra.get(k) {
+                v.as_str().ok_or_else(|| format!("extra.{k}: a string is required"))?;
+            }
+        }
+        let rows = api
+            .get("agents")
+            .and_then(Value::as_array)
+            .ok_or("flow: agents must be an array")?;
+        let mut agents = serde_json::Map::new();
+        for row in rows {
+            let name = row
+                .get("agent")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .ok_or("flow: an agent row has no name")?;
+            if agents.contains_key(name) {
+                return Err(format!("flow: duplicate agent {name}"));
+            }
+            let count = |k: &str| {
+                row.get(k)
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("flow: agents.{name}.{k}: missing or not a non-negative integer"))
+            };
+            let by_label = row
+                .get("claim_to_done")
+                .and_then(Value::as_object)
+                .ok_or_else(|| format!("flow: agents.{name}.claim_to_done: missing or not an object"))?;
+            // no series for this label = no data; a series must say p50_s (null or integer)
+            let p50 = match by_label.get(label) {
+                None => Value::Null,
+                Some(series) => match p50_field(series, name)? {
+                    Some(n) if n < 0 => return Err(format!("flow: agents.{name}.p50_s: negative")),
+                    other => other.map_or(Value::Null, Value::from),
+                },
+            };
+            // idle_s: absent or null is unknown; otherwise a non-negative integer
+            let idle = match row.get("idle_s") {
+                None | Some(Value::Null) => Value::Null,
+                Some(v) => match v.as_i64() {
+                    Some(n) if n >= 0 => Value::from(n),
+                    _ => {
+                        return Err(format!(
+                            "flow: agents.{name}.idle_s: not a non-negative integer or null"
+                        ));
+                    }
+                },
+            };
+            agents.insert(
+                name.to_string(),
+                json!({
+                    "open_claims": count("open_txns")?,
+                    "queued": count("queue_depth")?,
+                    "idle_s": idle,
+                    "p50_s": p50,
+                }),
+            );
+        }
+        let mut merged = serde_json::Map::new();
+        for (k, v) in extra {
+            if k != "holds" {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        merged.insert("agents".to_string(), Value::Object(agents));
+        let mut i = Inputs::from_json(&Value::Object(merged))?;
+        // a presence or hold for an agent with no flow row applies to nobody: refuse it
+        for name in i.presence.keys() {
+            if !i.load.contains_key(name) {
+                return Err(format!("extra.presence.{name}: not an agent in the flow"));
+            }
+        }
+        if let Some(h) = extra.get("holds") {
+            let h = h.as_object().ok_or("extra.holds: an object is required")?;
+            for (name, areas) in h {
+                if !i.load.contains_key(name) {
+                    return Err(format!("extra.holds.{name}: not an agent in the flow"));
+                }
+                let areas = areas
+                    .as_array()
+                    .and_then(|a| {
+                        a.iter()
+                            .map(|x| x.as_str().map(str::to_string))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| format!("extra.holds.{name}: an array of strings is required"))?;
+                i.holds.insert(name.clone(), areas);
+            }
+        }
+        Ok(i)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Chosen(String),
@@ -1040,6 +1184,192 @@ mod tests {
         assert!(
             d.table.iter().filter_map(|r| r.score).all(|s| (s - 0.5).abs() < 1e-9),
             "{d:?}"
+        );
+    }
+
+    // ---- A-243 adapter: Inputs::from_api_flow ----
+
+    fn api(agents: Value) -> Value {
+        json!({"as_of_ts": 1000, "agents": agents})
+    }
+
+    fn arow(n: &str, open: u64, q: u64, series: Value) -> Value {
+        json!({"agent": n, "open_txns": open, "queue_depth": q, "last_activity": 990,
+               "idle_s": 10, "idle_with_work": false, "claim_to_done": series})
+    }
+
+    fn ex() -> Value {
+        json!({"target_s": 3600, "parent_author": "nobody", "builder_of_rc": "nobody", "qa_of_rc": "nobody"})
+    }
+
+    #[test]
+    fn adapter_maps_real_flow_rows() {
+        let a = api(json!([
+            arow("a", 2, 1, json!({"builder": {"p50_s": 600}})),
+            arow("b", 0, 0, json!({"other": {"p50_s": 5}})),
+        ]));
+        let i = Inputs::from_api_flow(&a, "builder", 1100, &ex()).unwrap();
+        assert_eq!(i.load["a"].open_claims, 2);
+        assert_eq!(i.load["a"].queued, 1);
+        assert_eq!(i.load["a"].p50_s, Some(600));
+        assert_eq!(i.load["a"].idle_s, Some(10));
+        // no series for this label is "no data", not an error
+        assert_eq!(i.load["b"].p50_s, None);
+        assert_eq!(i.target_s, Some(3600));
+    }
+
+    #[test]
+    fn adapter_refuses_stale_future_and_missing_clock() {
+        let a = api(json!([arow("a", 0, 0, json!({}))]));
+        assert!(Inputs::from_api_flow(&a, "x", 1300, &ex()).is_ok()); // exactly 300 s
+        assert!(
+            Inputs::from_api_flow(&a, "x", 1301, &ex())
+                .unwrap_err()
+                .contains("stale")
+        );
+        assert!(
+            Inputs::from_api_flow(&a, "x", 900, &ex())
+                .unwrap_err()
+                .contains("future")
+        );
+        assert!(Inputs::from_api_flow(&a, "x", 940, &ex()).is_ok()); // 60 s skew ok
+        let no_ts = json!({"as_of_ts": null, "agents": []});
+        assert!(Inputs::from_api_flow(&no_ts, "x", 1000, &ex()).is_err());
+        assert!(Inputs::from_api_flow(&json!({"agents": []}), "x", 1000, &ex()).is_err());
+    }
+
+    #[test]
+    fn adapter_refuses_duplicates_blank_names_and_bad_shapes() {
+        let ok = || arow("a", 0, 0, json!({}));
+        let dup = api(json!([ok(), ok()]));
+        assert!(
+            Inputs::from_api_flow(&dup, "x", 1000, &ex())
+                .unwrap_err()
+                .contains("duplicate")
+        );
+        let dup_ws = api(json!([ok(), arow(" a ", 0, 0, json!({}))]));
+        assert!(Inputs::from_api_flow(&dup_ws, "x", 1000, &ex()).is_err());
+        let blank = api(json!([arow("  ", 0, 0, json!({}))]));
+        assert!(Inputs::from_api_flow(&blank, "x", 1000, &ex()).is_err());
+        // agents as an object (the from_json shape) is not the API shape
+        let obj = json!({"as_of_ts": 1000, "agents": {"a": {}}});
+        assert!(Inputs::from_api_flow(&obj, "x", 1000, &ex()).is_err());
+        // counts: missing, negative, float, string all error
+        for bad in [json!(null), json!(-1), json!(1.5), json!("2")] {
+            let mut r = ok();
+            r["open_txns"] = bad.clone();
+            assert!(
+                Inputs::from_api_flow(&api(json!([r])), "x", 1000, &ex()).is_err(),
+                "{bad}"
+            );
+            let mut r = ok();
+            r["queue_depth"] = bad;
+            assert!(Inputs::from_api_flow(&api(json!([r])), "x", 1000, &ex()).is_err());
+        }
+        let mut r = ok();
+        r.as_object_mut().unwrap().remove("claim_to_done");
+        assert!(Inputs::from_api_flow(&api(json!([r])), "x", 1000, &ex()).is_err());
+    }
+
+    #[test]
+    fn adapter_series_must_state_p50_and_extra_is_closed() {
+        let missing = api(json!([arow("a", 0, 0, json!({"x": {"n": 3}}))]));
+        assert!(Inputs::from_api_flow(&missing, "x", 1000, &ex()).is_err());
+        let null = api(json!([arow("a", 0, 0, json!({"x": {"p50_s": null}}))]));
+        assert_eq!(
+            Inputs::from_api_flow(&null, "x", 1000, &ex()).unwrap().load["a"].p50_s,
+            None
+        );
+        let float = api(json!([arow("a", 0, 0, json!({"x": {"p50_s": 1.5}}))]));
+        assert!(Inputs::from_api_flow(&float, "x", 1000, &ex()).is_err());
+        let a = api(json!([arow("a", 0, 0, json!({}))]));
+        // the caller cannot smuggle agents (or anything unknown) through extra
+        for bad in [json!({"agents": {}}), json!({"surprise": 1}), json!([]), json!(null)] {
+            assert!(Inputs::from_api_flow(&a, "x", 1000, &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn adapter_extra_carries_presence_and_holds_and_resolves() {
+        let a = api(json!([arow("a", 0, 0, json!({})), arow("b", 5, 5, json!({})),]));
+        let mut e = ex();
+        e["presence"] = json!({"a": "present", "b": "present"});
+        e["holds"] = json!({"b": ["core"]});
+        e["areas"] = json!(["core"]);
+        let i = Inputs::from_api_flow(&a, "builder", 1000, &e).unwrap();
+        assert_eq!(i.holds["b"], vec!["core".to_string()]);
+        assert_eq!(i.presence["a"], Presence::Present);
+        // and the resolver accepts what the adapter built
+        let d = resolve(&lab(), "builder", &i);
+        assert_eq!(d.outcome, Outcome::Chosen("b".into()));
+        assert_eq!(d.reason, "affinity");
+        let mut bad = ex();
+        bad["holds"] = json!({"b": [1]});
+        assert!(Inputs::from_api_flow(&a, "x", 1000, &bad).is_err());
+        let mut bad = ex();
+        bad["presence"] = json!({"a": "asleep"});
+        assert!(Inputs::from_api_flow(&a, "x", 1000, &bad).is_err());
+    }
+
+    #[test]
+    fn adapter_checks_idle_p50_extra_types_and_unknown_names() {
+        let one = |r: Value| api(json!([r]));
+        let ok = || arow("a", 0, 0, json!({"x": {"p50_s": 5}}));
+        // idle_s: null and absent are unknown; a string, float or negative is refused
+        let mut r = ok();
+        r["idle_s"] = json!(null);
+        assert_eq!(
+            Inputs::from_api_flow(&one(r), "x", 1000, &ex()).unwrap().load["a"].idle_s,
+            None
+        );
+        let mut r = ok();
+        r.as_object_mut().unwrap().remove("idle_s");
+        assert!(Inputs::from_api_flow(&one(r), "x", 1000, &ex()).is_ok());
+        for bad in [json!("5"), json!(1.5), json!(-1), json!(true)] {
+            let mut r = ok();
+            r["idle_s"] = bad.clone();
+            assert!(
+                Inputs::from_api_flow(&one(r), "x", 1000, &ex()).is_err(),
+                "idle_s {bad}"
+            );
+        }
+        // negative p50_s refused
+        let neg = one(arow("a", 0, 0, json!({"x": {"p50_s": -3}})));
+        assert!(
+            Inputs::from_api_flow(&neg, "x", 1000, &ex())
+                .unwrap_err()
+                .contains("negative")
+        );
+        // wrong-typed extra values are errors, one per key
+        let a = one(ok());
+        let cases = [
+            ("target_s", json!("3600")),
+            ("target_s", json!(1.5)),
+            ("areas", json!([1])),
+            ("areas", json!("core")),
+            ("parent_author", json!(7)),
+            ("builder_of_rc", json!(null)),
+            ("qa_of_rc", json!(["x"])),
+        ];
+        for (k, v) in cases {
+            let mut e = ex();
+            e[k] = v.clone();
+            assert!(Inputs::from_api_flow(&a, "x", 1000, &e).is_err(), "{k}={v}");
+        }
+        // presence or holds naming an agent with no flow row are refused
+        let mut e = ex();
+        e["presence"] = json!({"typo": "present"});
+        assert!(
+            Inputs::from_api_flow(&a, "x", 1000, &e)
+                .unwrap_err()
+                .contains("not an agent")
+        );
+        let mut e = ex();
+        e["holds"] = json!({"typo": ["core"]});
+        assert!(
+            Inputs::from_api_flow(&a, "x", 1000, &e)
+                .unwrap_err()
+                .contains("not an agent")
         );
     }
 }
