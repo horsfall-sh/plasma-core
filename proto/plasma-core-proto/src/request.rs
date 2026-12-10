@@ -55,6 +55,32 @@ pub enum Op {
     Quiesce,
     /// A-167: release this caller's session.
     Unquiesce,
+    /// A-253: set the caller's own status row (state, ref, sequence). Signed under its own
+    /// domain label ([`STATUS_SET_PURPOSE`]). Not a message: no inbox, no ack, wakes no one.
+    StatusSet,
+    /// A-253: counts and one row per agent (name, state, ref, age). No content.
+    StatusSummary,
+}
+
+/// A-253: the signing purpose of a `status_set` request. The COSE envelope and its content type
+/// are the request's own; only the domain string the signature is bound to differs, so a
+/// signature made for any other call cannot be accepted as a set, nor a set as another call.
+pub const STATUS_SET_PURPOSE: &str = "status-set-v1";
+
+/// The domain purpose a request of `op` is signed under (`req`, except [`Op::StatusSet`]).
+pub fn request_purpose(op: Op) -> &'static str {
+    if op == Op::StatusSet { STATUS_SET_PURPOSE } else { "req" }
+}
+
+/// A-253: longest `ref` of a status set.
+pub const MAX_STATUS_REF: usize = 64;
+
+/// A-253: a status `ref` is an id such as an ask id: 1 to 64 characters of `A-Za-z0-9._:-`.
+pub fn valid_status_ref(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_STATUS_REF
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
 }
 
 impl Op {
@@ -62,7 +88,12 @@ impl Op {
     pub fn is_switch(self) -> bool {
         matches!(self, Op::Quiesce | Op::Unquiesce)
     }
-    pub const ALL: [Op; 21] = [
+    /// A-253's two ops: also outside the cross-implementation request vectors (the old
+    /// `checkin` vectors are unchanged).
+    pub fn is_status(self) -> bool {
+        matches!(self, Op::StatusSet | Op::StatusSummary)
+    }
+    pub const ALL: [Op; 23] = [
         Op::Send,
         Op::Pickup,
         Op::Ack,
@@ -84,6 +115,8 @@ impl Op {
         Op::AuditKeyInfo,
         Op::Quiesce,
         Op::Unquiesce,
+        Op::StatusSet,
+        Op::StatusSummary,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -108,6 +141,8 @@ impl Op {
             Op::AuditKeyInfo => "audit_key_info",
             Op::Quiesce => "quiesce",
             Op::Unquiesce => "unquiesce",
+            Op::StatusSet => "status_set",
+            Op::StatusSummary => "status_summary",
         }
     }
     /// The two service ops, which exist only while the switch record is on.
@@ -283,6 +318,13 @@ pub enum Args {
         slot: String,
         session: [u8; 16],
     },
+    /// A-253. `ref_id` is empty exactly when `state` is `idle`. `seq` must beat the stored row's.
+    StatusSet {
+        state: Status,
+        ref_id: String,
+        seq: u64,
+    },
+    StatusSummary,
 }
 
 /// The one body content type a v1 call carries (contract §3).
@@ -324,6 +366,8 @@ impl Args {
             Args::Options { .. } => Op::Options,
             Args::Quiesce { .. } => Op::Quiesce,
             Args::Unquiesce { .. } => Op::Unquiesce,
+            Args::StatusSet { .. } => Op::StatusSet,
+            Args::StatusSummary => Op::StatusSummary,
         }
     }
 }
@@ -441,6 +485,12 @@ impl Request {
                 (ikey(1), Value::Text(slot.clone())),
                 (ikey(2), Value::Bytes(session.to_vec())),
             ]),
+            Args::StatusSet { state, ref_id, seq } => Value::Map(vec![
+                (ikey(1), Value::Text(state.as_str().into())),
+                (ikey(2), Value::Text(ref_id.clone())),
+                (ikey(3), Value::Integer((*seq).into())),
+            ]),
+            Args::StatusSummary => Value::Map(vec![]),
             Args::Call {
                 path,
                 body,
@@ -664,7 +714,22 @@ impl Request {
                     return Err(Error::header("unquiesce.slot"));
                 }
             }
-            Args::TxnState { .. } | Args::Unsubscribe { .. } | Args::InboxSummary | Args::AuditKeyInfo => {}
+            Args::StatusSet { state, ref_id, .. } => {
+                // `paused` is the admin's word, never a self-set; `idle` carries no ref and the
+                // other two must name one
+                match state {
+                    Status::Idle if ref_id.is_empty() => {}
+                    Status::Working | Status::Blocked if valid_status_ref(ref_id) => {}
+                    Status::Idle => return Err(Error::header("status_set.ref")),
+                    Status::Working | Status::Blocked => return Err(Error::header("status_set.ref")),
+                    Status::Paused => return Err(Error::header("status_set.state")),
+                }
+            }
+            Args::TxnState { .. }
+            | Args::Unsubscribe { .. }
+            | Args::InboxSummary
+            | Args::AuditKeyInfo
+            | Args::StatusSummary => {}
         }
         Ok(())
     }
@@ -815,6 +880,20 @@ fn parse_args(op: Op, am: &[(Value, Value)]) -> Result<Args, Error> {
                 slot: text(1, "unquiesce.slot")?,
                 session: bytes(get(2), "unquiesce.session")?,
             }
+        }
+        Op::StatusSet => {
+            expect_keys(3, "status_set.args")?;
+            let state =
+                Status::parse(&text(1, "status_set.state")?).ok_or_else(|| Error::header("status_set.state"))?;
+            Args::StatusSet {
+                state,
+                ref_id: text(2, "status_set.ref")?,
+                seq: uint(3, "status_set.seq")?,
+            }
+        }
+        Op::StatusSummary => {
+            expect_keys(0, "status_summary.args")?;
+            Args::StatusSummary
         }
         Op::CheckpointPut => {
             expect_keys(1, "checkpoint_put.args")?;
@@ -999,6 +1078,12 @@ mod tests {
                 slot: "green".into(),
                 session: [3; 16],
             },
+            Args::StatusSet {
+                state: Status::Working,
+                ref_id: "A-253".into(),
+                seq: 7,
+            },
+            Args::StatusSummary,
         ];
         assert_eq!(all.len(), Op::ALL.len());
         for a in all {

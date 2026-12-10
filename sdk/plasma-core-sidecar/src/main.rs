@@ -57,6 +57,8 @@ plasma-core-sidecar clear-halt --by NAME   (the operator's clear of a §9.6 halt
 plasma-core-sidecar selfcheck [--mcp-resume JSON]   (a self-update's preflight; changes nothing)
 plasma-core-sidecar self-update --socket PATH --file NEW --sha256 HEX --version V [--rollback]
                        (asks the running sidecar to switch to NEW, which must sit beside it)
+plasma-core-sidecar status-set --socket PATH <working|idle|blocked> [<ref>]
+                       (a hook sets this sidecar's own status; idle takes no ref)
 plasma-core-sidecar version | help
 
 Every subcommand takes --home (default $HOME/.plasma-core). Flags override config.toml, which
@@ -808,6 +810,18 @@ fn dispatch(cmd: &str, args: Vec<String>, succ: Option<Successor>) -> Result<(),
                 Ok(plasma_core_sidecar::update::Outcome::Refused(m)) => Err(Fail::Refused(m)),
                 Err(m) => Err(Fail::Refused(m)),
             }
+        }
+        "status-set" => {
+            let a = split(args, &["socket"], &[])?;
+            let want = "status-set --socket PATH <working|idle|blocked> [<ref>]";
+            if !(1..=2).contains(&a.positional.len()) {
+                return Err(Fail::Usage(format!("expected {want}")));
+            }
+            let sock = a
+                .flag("socket")
+                .ok_or_else(|| Fail::Usage("status-set needs --socket".into()))?;
+            let r = a.positional.get(1).map(String::as_str).unwrap_or("");
+            plasma_core_sidecar::status::client(&PathBuf::from(sock), &a.positional[0], r).map_err(Fail::Refused)
         }
         "clear-halt" => {
             let a = split(args, &["by"], &[])?;

@@ -18,6 +18,12 @@ use plasma_core_proto::request::Status;
 pub const CHECKIN_PERIOD_S: i64 = 60;
 /// How often the registry view re-confirms this host's own chain (§9.6 self-watch).
 pub const REFRESH_PERIOD_S: i64 = 10 * 60;
+/// A-253 (Hand ruling on ravens 18211113): an idle row is re-sent this often. The bus reads a row
+/// older than 1800 s as silent whatever it says, so an idle agent re-sends under that bound.
+pub const IDLE_REFRESH_PERIOD_S: i64 = 15 * 60;
+
+/// A-253: a task event this recent keeps the status refresh running (15 min).
+pub const TASK_EVENT_WINDOW_S: i64 = 15 * 60;
 /// How old a peer's verified chain may be and still be sealed to **without a bus call**
 /// (client-api §7 "the two registry ages"). Past this the signer must *attempt* a refresh before
 /// it seals; [`REGISTRY_MAX_AGE_S`] is what a refresh that fails on an unreachable bus buys, not
@@ -96,6 +102,17 @@ pub struct Health {
     /// shows: every flush would be `queued` for ever. `summary` reports the time and the name,
     /// never the error (Q5-02c); the next step the journal records as accepted clears it.
     pub journal_trouble: Option<(i64, &'static str, String)>,
+    /// A-253: the ref (a txn id, hex) of the last work message a pickup returned, and when. The
+    /// sidecar sets `working` on it and keeps refreshing only while it is under
+    /// [`TASK_EVENT_WINDOW_S`] old.
+    pub task_ref: Option<String>,
+    pub last_task_event: Option<i64>,
+    /// A-253 (syrio 900f5b7a): an explicit `blocked` or `idle` the agent set through `set_status`.
+    /// It holds until the next explicit set or task event, so the next check-in does not overwrite it.
+    pub explicit: Option<(Status, String)>,
+    /// A-253: the last status row the bus accepted or was sent: state, ref, local time. A row is
+    /// sent when it differs from this, or when a non-idle one is older than [`REFRESH_PERIOD_S`].
+    pub status_sent: Option<(Status, String, i64)>,
     /// A flush is owed because an outage has just ended. Not public: it is taken, not read.
     flush_owed: bool,
 }
@@ -116,6 +133,10 @@ impl Default for Health {
             off_streak: 0,
             last_tool_call: None,
             journal_trouble: None,
+            task_ref: None,
+            last_task_event: None,
+            explicit: None,
+            status_sent: None,
             flush_owed: false,
         }
     }
@@ -176,6 +197,62 @@ impl Health {
         };
         if let Some(c) = task_class {
             self.task_class = c.to_string();
+        }
+    }
+
+    /// A-253: the agent set `state` on `ref_id` itself. Blocked and idle are held as they were set;
+    /// working is a task event on that ref, so it ages out under [`TASK_EVENT_WINDOW_S`] as usual.
+    pub fn note_explicit(&mut self, state: Status, ref_id: &str, now: i64) {
+        match state {
+            Status::Working => {
+                self.explicit = None;
+                self.task_ref = Some(ref_id.to_string());
+                self.last_task_event = Some(now);
+            }
+            Status::Blocked | Status::Idle => self.explicit = Some((state, ref_id.to_string())),
+            Status::Paused => {}
+        }
+    }
+
+    /// A-253: a pickup returned a work message on `txn_hex`.
+    pub fn saw_task(&mut self, txn_hex: &str, now: i64) {
+        self.explicit = None;
+        self.task_ref = Some(txn_hex.to_string());
+        self.last_task_event = Some(now);
+    }
+
+    /// A-253: the status row the sidecar wants on the bus now. A declaration (blocked/paused)
+    /// wins; else `working` on the last task while a task event is under [`TASK_EVENT_WINDOW_S`]
+    /// old; else `idle`.
+    pub fn wire_status(&self, now: i64, halted: bool) -> (Status, String) {
+        if halted {
+            return crate::signer::status_row_for(Status::Blocked, "blocked");
+        }
+        if let Some(e) = &self.explicit {
+            return e.clone();
+        }
+        if let Some(s) = self.declared {
+            return crate::signer::status_row_for(s, &self.task_class);
+        }
+        match (&self.task_ref, self.last_task_event) {
+            (Some(r), Some(t)) if now - t <= TASK_EVENT_WINDOW_S => (Status::Working, r.clone()),
+            _ => (Status::Idle, String::new()),
+        }
+    }
+
+    /// A-253: is a status send due for `row`? True when it differs from what was last sent, or a
+    /// row is older than its period: [`REFRESH_PERIOD_S`], or [`IDLE_REFRESH_PERIOD_S`] for idle.
+    pub fn status_send_due(&self, row: &(Status, String), now: i64) -> bool {
+        match &self.status_sent {
+            None => true,
+            Some((s, r, at)) => {
+                let period = if row.0 == Status::Idle {
+                    IDLE_REFRESH_PERIOD_S
+                } else {
+                    REFRESH_PERIOD_S
+                };
+                (*s, r) != (row.0, &row.1) || now - at >= period
+            }
         }
     }
 

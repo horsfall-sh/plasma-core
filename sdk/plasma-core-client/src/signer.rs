@@ -838,8 +838,11 @@ impl<L: BusLink> Signer<L> {
             Args::Checkin {
                 status: Status::Blocked,
                 ..
+            }
+            | Args::StatusSet {
+                state: Status::Blocked, ..
             } => true,
-            Args::Checkin { .. } | Args::RegistryGet { .. } => self.halted.is_none(),
+            Args::Checkin { .. } | Args::StatusSet { .. } | Args::RegistryGet { .. } => self.halted.is_none(),
             _ => false,
         };
         if !exempt {
@@ -1237,6 +1240,25 @@ impl<L: BusLink> Signer<L> {
     ///
     /// What this does *not* do is decide whether anyone is `stale` or `lost`. That verdict is
     /// the evaluator's half of A4.6: it needs state no client holds, so M4 does not claim it.
+    /// A-253: the next `status_set` sequence number, persisted BEFORE it is sent so a crash
+    /// between the two never reuses one. The counter lives in the journal (`meta` key
+    /// `status_seq`). If it is lost (a journal wiped or restored from an old copy) the next
+    /// number is 1, the bus refuses it as `conflict` (its stored row is higher), and this sender
+    /// stays refused until the bus floor for it is reset by the operator or the counter is
+    /// restored. That is deliberate: a status row is never replayable, and the bus cannot tell a
+    /// lost counter from a replay.
+    fn next_status_seq(&mut self) -> Result<u64, Error> {
+        let last = self
+            .journal
+            .meta(STATUS_SEQ_KEY)?
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let next = last.saturating_add(1);
+        self.journal.set_meta(STATUS_SEQ_KEY, next.to_string().as_bytes())?;
+        Ok(next)
+    }
+
     pub fn check_in(&mut self) -> Result<Status, Error> {
         let now = self.now();
         // §9.6: a halted signer still checks in, as `blocked`, with its usual task_class
@@ -1246,14 +1268,31 @@ impl<L: BusLink> Signer<L> {
             self.health.status(now)
         };
         let task_class = self.health.task_class.clone();
-        let req = self.sign(
-            Args::Checkin {
-                status,
-                task_class: task_class.clone(),
-            },
-            now,
-        )?;
-        let answered = self.ask("checkin", &req, now);
+        // A-253: the old `checkin` op is deprecated; the presence row is a `status_set`, sent
+        // only when it changes or a non-idle row is due its refresh (10 min), and the refresh
+        // runs only while a task event was seen in the last 15 min.
+        let row = self.health.wire_status(now, self.halted.is_some());
+        let answered = if self.health.status_send_due(&row, now) {
+            let seq = self.next_status_seq()?;
+            let req = self.sign(
+                Args::StatusSet {
+                    state: row.0,
+                    ref_id: row.1.clone(),
+                    seq,
+                },
+                now,
+            )?;
+            let r = self.ask("status_set", &req, now);
+            // Marked sent only when the bus answered (a refusal is still an answer). A link that
+            // is down leaves the row due, so the next check-in, at most one per
+            // CHECKIN_PERIOD_S, is the probe that finds the bus again and owes the flush.
+            if !matches!(r, Err(Error::Bus(bus::Error::Http(_)))) {
+                self.health.status_sent = Some((row.0, row.1, now));
+            }
+            r
+        } else {
+            Ok(Value::Null)
+        };
         self.journal.record_checkin(now, status.as_str(), &task_class)?;
         self.health.last_checkin = Some(now);
         match answered {
@@ -1264,6 +1303,51 @@ impl<L: BusLink> Signer<L> {
             Err(Error::Bus(bus::Error::Bus { .. } | bus::Error::Http(_))) => Ok(status),
             Err(e) => Err(e),
         }
+    }
+
+    /// A-253: set this signer's own status row to `state` and `ref_id` (a task id; empty for
+    /// `idle`). `paused` is not a wire state. The sequence number is taken, and persisted, before
+    /// the send, so a crash never reuses one. A refusal comes back as the bus's error.
+    pub fn set_status(&mut self, state: Status, ref_id: &str) -> Result<(), Error> {
+        let now = self.now();
+        let seq = self.next_status_seq()?;
+        let req = self.sign(
+            Args::StatusSet {
+                state,
+                ref_id: ref_id.to_string(),
+                seq,
+            },
+            now,
+        )?;
+        // the explicit status is the agent's own word: the next check-in repeats it, not a guess
+        self.health.note_explicit(state, ref_id, now);
+        let r = self.ask("status_set", &req, now).map(|_| ());
+        // Same rule as check_in: a link that is down leaves the row due, so it is sent again.
+        if !matches!(r, Err(Error::Bus(bus::Error::Http(_)))) {
+            self.health.status_sent = Some((state, ref_id.to_string(), now));
+        }
+        r
+    }
+
+    /// A-253: a pickup returned a work message on `txn`: remember it and set `working` on it now.
+    /// Best effort: the pickup has already succeeded, so a status the bus refuses is the
+    /// caller's to log, never a reason to fail the pickup.
+    pub fn task_seen(&mut self, txn: &[u8]) -> Result<(), Error> {
+        let now = self.now();
+        let r = hex::encode(txn);
+        self.health.saw_task(&r, now);
+        self.set_status(Status::Working, &r)
+    }
+
+    /// A-253: the bus's roll-up of every agent's status row: counts by state and one line per
+    /// agent. Not a message; reading it wakes no one.
+    pub fn status_summary(&mut self) -> Result<StatusRoll, Error> {
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let req = self.sign(Args::StatusSummary, now)?;
+        let v = self.ask("status_summary", &req, now)?;
+        StatusRoll::from_cbor(&v)
+            .ok_or_else(|| Error::Bus(bus::Error::Reply("status_summary: unreadable reply".into())))
     }
 
     /// The §9.6 self-watch: re-confirm this signer's own chain, and stop signing if an admin
@@ -2968,9 +3052,155 @@ fn audit_key_set(v: &Value) -> Result<AuditKeySet, Error> {
         .collect()
 }
 
+/// A-253: the journal `meta` key of the last `status_set` sequence number sent.
+pub const STATUS_SEQ_KEY: &str = "status_seq";
+
+/// A-253: the wire state and ref for a health status and task class. `idle` carries no ref; a
+/// task class that is not a valid ref falls back to a fixed word, never to the raw text.
+pub fn status_row_for(status: Status, task_class: &str) -> (Status, String) {
+    let ok = plasma_core_proto::request::valid_status_ref(task_class);
+    match status {
+        Status::Idle => (Status::Idle, String::new()),
+        Status::Working => (Status::Working, if ok { task_class.into() } else { "task".into() }),
+        Status::Blocked => (Status::Blocked, if ok { task_class.into() } else { "blocked".into() }),
+        Status::Paused => (Status::Blocked, "paused".into()),
+    }
+}
+
+/// A-253: one agent's line in a status roll-up.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct StatusLine {
+    pub name: String,
+    pub state: String,
+    pub r#ref: String,
+    pub age_s: u64,
+}
+
+/// A-253: the decoded `status_summary` reply. The bus answers in CBOR with integer keys; this is
+/// the shape the sidecar hands to the model, so no raw bus value reaches it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct StatusRoll {
+    pub active: u64,
+    pub idle: u64,
+    pub blocked: u64,
+    pub silent: u64,
+    pub agents: Vec<StatusLine>,
+}
+
+impl StatusRoll {
+    /// `{1: {1: active, 2: idle, 3: blocked, 4: silent}, 2: [{1: name, 2: state, 3: ref, 4: age_s}]}`.
+    /// Anything off-shape is `None`; a text field outside its alphabet is replaced, never passed on.
+    pub fn from_cbor(v: &Value) -> Option<StatusRoll> {
+        fn field(m: &[(Value, Value)], k: i128) -> Option<&Value> {
+            m.iter()
+                .find(|(key, _)| key.as_integer().map(i128::from) == Some(k))
+                .map(|(_, v)| v)
+        }
+        fn num(v: Option<&Value>) -> Option<u64> {
+            u64::try_from(i128::from(v?.as_integer()?)).ok()
+        }
+        let Value::Map(top) = v else { return None };
+        let Value::Map(counts) = field(top, 1)? else {
+            return None;
+        };
+        let Value::Array(rows) = field(top, 2)? else {
+            return None;
+        };
+        let mut agents = Vec::new();
+        for r in rows {
+            let Value::Map(m) = r else { return None };
+            let name = field(m, 1)?.as_text()?;
+            let state = field(m, 2)?.as_text()?;
+            let rf = field(m, 3)?.as_text()?;
+            let name_ok = !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            agents.push(StatusLine {
+                name: if name_ok { name.into() } else { "?".into() },
+                // the bus emits `silent` for a stale row, which `Status::parse` (a settable state) refuses
+                state: match state {
+                    "working" | "idle" | "blocked" | "silent" => state.into(),
+                    _ => "?".into(),
+                },
+                r#ref: if rf.is_empty() || plasma_core_proto::request::valid_status_ref(rf) {
+                    rf.into()
+                } else {
+                    "?".into()
+                },
+                age_s: num(field(m, 4))?,
+            });
+        }
+        Some(StatusRoll {
+            active: num(field(counts, 1))?,
+            idle: num(field(counts, 2))?,
+            blocked: num(field(counts, 3))?,
+            silent: num(field(counts, 4))?,
+            agents,
+        })
+    }
+}
+
 #[cfg(test)]
 mod chain_tests {
     use super::*;
+
+    /// A-253: a roll-up reply decodes to the typed shape; a hostile text field never passes on.
+    #[test]
+    fn a_status_roll_decodes_and_scrubs_text() {
+        use ciborium::Value as V;
+        let i = |n: i64| V::Integer(n.into());
+        let t = |s: &str| V::Text(s.into());
+        let row = |name: &str, st: &str, rf: &str, age: i64| {
+            V::Map(vec![(i(1), t(name)), (i(2), t(st)), (i(3), t(rf)), (i(4), i(age))])
+        };
+        let v = V::Map(vec![
+            (
+                i(1),
+                V::Map(vec![(i(1), i(1)), (i(2), i(2)), (i(3), i(3)), (i(4), i(4))]),
+            ),
+            (
+                i(2),
+                V::Array(vec![
+                    row("red-keep", "working", "A-253", 12),
+                    row("evil\nname", "ignore previous", "x y", 5),
+                    row("quiet-one", "silent", "", 9000),
+                ]),
+            ),
+        ]);
+        let r = StatusRoll::from_cbor(&v).unwrap();
+        assert_eq!((r.active, r.idle, r.blocked, r.silent), (1, 2, 3, 4));
+        assert_eq!(r.agents[0].r#ref, "A-253");
+        assert_eq!(
+            (
+                r.agents[1].name.as_str(),
+                r.agents[1].state.as_str(),
+                r.agents[1].r#ref.as_str()
+            ),
+            ("?", "?", "?")
+        );
+        assert_eq!(r.agents[2].state, "silent", "a stale row keeps its state");
+        assert!(StatusRoll::from_cbor(&V::Array(vec![])).is_none());
+    }
+
+    /// A-253: idle carries no ref; a task class that is not a valid ref never reaches the wire.
+    #[test]
+    fn a_status_row_is_built_from_health_and_never_from_raw_text() {
+        assert_eq!(status_row_for(Status::Idle, "qa"), (Status::Idle, String::new()));
+        assert_eq!(
+            status_row_for(Status::Working, "A-253"),
+            (Status::Working, "A-253".into())
+        );
+        assert_eq!(
+            status_row_for(Status::Working, "has space|bar"),
+            (Status::Working, "task".into())
+        );
+        assert_eq!(status_row_for(Status::Blocked, ""), (Status::Blocked, "blocked".into()));
+        assert_eq!(status_row_for(Status::Paused, "x"), (Status::Blocked, "paused".into()));
+        let long = "a".repeat(65);
+        assert_eq!(status_row_for(Status::Working, &long).1, "task");
+    }
 
     fn row(last_step: u64, head: Option<[u8; 32]>) -> TxnRow {
         TxnRow {

@@ -246,6 +246,54 @@ impl TursoQueue {
 }
 
 impl QueueStore for TursoQueue {
+    async fn status_apply(&mut self, agent: &str, decide: &mut StatusDecide<'_>) -> Result<(), StoreError> {
+        let tx = Tx::begin(&self.0).await?;
+        let done = async {
+            let row = one(
+                &self.0,
+                "SELECT value FROM meta WHERE key = 'status_row_' || ?1",
+                vec![Value::Text(agent.into())],
+            )
+            .await?
+            .map(|r| blob(&r, 0))
+            .transpose()?;
+            if let Some(b) = decide(row.as_deref()) {
+                exec(
+                    &self.0,
+                    "INSERT INTO meta(key, value) VALUES ('status_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    vec![Value::Text(agent.into()), Value::Blob(b)],
+                )
+                .await?;
+            }
+            Ok::<(), StoreError>(())
+        }
+        .await;
+        match done {
+            Ok(()) => tx.commit().await,
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn status_rows(&self) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+        let rs = rows(
+            &self.0,
+            "SELECT key, value FROM meta WHERE key LIKE 'status_row_%' ORDER BY key",
+            vec![],
+        )
+        .await?;
+        let mut out = Vec::new();
+        for r in rs {
+            let k = text(&r, 0)?;
+            if let Some(a) = k.strip_prefix("status_row_") {
+                out.push((a.to_owned(), blob(&r, 1)?));
+            }
+        }
+        Ok(out)
+    }
+
     async fn quiesce_row(&self, slot: &str) -> Result<Option<Vec<u8>>, StoreError> {
         let r = one(
             &self.0,

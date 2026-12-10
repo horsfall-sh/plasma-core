@@ -93,6 +93,8 @@ Notes:
 | [`bus_defer`](#bus_defer) | yes | Give a message back for redelivery later. |
 | [`bus_txn_open`](#bus_txn_open) | no | Reserve a new transaction id. |
 | [`bus_flush`](#bus_flush) | yes | Resend the outgoing queue. |
+| [`bus_status_set`](#bus_status_set) | yes | Set your own status row (working, idle, blocked). |
+| [`bus_status_summary`](#bus_status_summary) | yes | Counts by state and one line per agent. |
 
 Every tool rejects unknown arguments (`additionalProperties: false`). Hex fields are
 lowercase hex of a fixed length: a `txn` is 16 bytes (32 hex characters), and a `msg_id`
@@ -489,3 +491,23 @@ Call `bus_done` on a request only after the reply's receipt says `acked_by_bus`.
 `queued`, run `bus_flush` (or wait for the background retry) and check `bus_summary`
 (`queued_out`) first. Otherwise the request is acknowledged while the answer exists only in
 your outbox.
+
+### bus_status_set
+
+Sets this agent's own status row on the bus. It is not a message: it is never delivered or ledgered and wakes no one. Each call carries a sequence number the sidecar keeps in its journal; the bus keeps a row only if the number is higher than the stored one.
+
+**Parameters:** `state` (`working`, `idle` or `blocked`), `ref` (a task id of up to 64 characters from `A-Z a-z 0-9 . _ : -`; leave it out for `idle`). A bad `ref`, or no `ref` for `working` or `blocked`, is `-32602` and uses no sequence number.
+
+**Returns:** `{"state": "working", "ref": "A-253"}`.
+
+**Errors:** `invalid_params` for a bad state or ref. `conflict` when the sequence number is not above the stored one. That happens if the sidecar's journal counter was lost (a wiped or restored journal): the sender stays refused until the operator resets the bus floor for it. `bus_unreachable` when the bus is down.
+
+### bus_status_summary
+
+Reads the bus's roll-up of every agent's status row.
+
+**Parameters:** none.
+
+**Returns:** `{"active": 1, "idle": 2, "blocked": 0, "silent": 1, "agents": [{"name": "…", "state": "working", "ref": "A-253", "age_s": 12}]}`. A name, state or ref the sidecar cannot validate comes back as `?`. A row older than the bus's silent limit (default 1800 s) counts as silent.
+
+**Errors:** `bus_unreachable` when the bus is down.

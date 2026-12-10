@@ -680,6 +680,8 @@ mod fence_tests {
                 let keys = [
                     "'quiesce_row_' ||",
                     "'quiesce_journal_' ||",
+                    "'status_row_' ||",
+                    "'status_row_%'",
                     "'checkpoint'",
                     "'nonce_epoch'",
                     "'schema_v'",

@@ -562,3 +562,127 @@ fn a_send_whose_key_read_fails_at_the_transport_is_not_reported_as_queued() {
     assert_eq!(err.code(), "registry", "got {err:?}");
     assert_eq!(alice.summary().unwrap().queued_out, 0, "the outbox is empty");
 }
+
+/// A-253: an idle host says so, and repeats it every IDLE_REFRESH_PERIOD_S (under the bus's 1800 s
+/// silent bound), not every check-in period.
+#[test]
+fn an_idle_status_is_resent_every_idle_period_not_every_checkin() {
+    use plasma_core_client::health::IDLE_REFRESH_PERIOD_S;
+    let w = world("upkeep-status-idle");
+    let mut alice = signer(&w, "alice", 1);
+    assert_eq!(alice.tick().checked_in, Some(Status::Idle));
+    assert_eq!(w.link.status_sets.get(), 1, "the first row goes out");
+    for i in 1..=5 {
+        w.link.clock.set(T0 + i * CHECKIN_PERIOD_S);
+        alice.tick();
+    }
+    assert_eq!(w.link.status_sets.get(), 1, "idle is not repeated every check-in");
+    w.link.clock.set(T0 + IDLE_REFRESH_PERIOD_S - CHECKIN_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 1, "not yet");
+    w.link.clock.set(T0 + IDLE_REFRESH_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 2, "re-sent at the idle period");
+    const { assert!(IDLE_REFRESH_PERIOD_S < 1800, "under the bus's silent bound") };
+}
+
+/// A-253 (ravens 18211113 finding 1): a set that hit a down link is not marked sent, so the next
+/// check-in sends it again rather than waiting out a refresh period.
+#[test]
+fn a_status_set_lost_to_a_down_link_is_sent_again_at_the_next_checkin() {
+    let w = world("upkeep-status-down");
+    let mut alice = signer(&w, "alice", 1);
+    w.link.knob.set(Knob::Down);
+    assert!(alice.task_seen(&[7u8; 16]).is_err(), "the link is down");
+    let after_fail = w.link.status_sets.get();
+    w.link.knob.set(Knob::Live);
+    w.link.clock.set(T0 + CHECKIN_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), after_fail + 1, "the lost set goes out again");
+}
+
+/// A-253: a pickup that returned work sets `working` on its txn at once; the refresh runs every
+/// REFRESH_PERIOD_S only while a task event is under 15 min old, then one `idle` and no more.
+#[test]
+fn working_refreshes_only_while_a_task_event_is_recent() {
+    use plasma_core_client::health::TASK_EVENT_WINDOW_S;
+    let w = world("upkeep-status-working");
+    let mut alice = signer(&w, "alice", 1);
+    alice.task_seen(&[7u8; 16]).unwrap();
+    assert_eq!(w.link.status_sets.get(), 1, "working is set on the pickup itself");
+    // under the refresh period: nothing is sent
+    w.link.clock.set(T0 + CHECKIN_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 1);
+    // at the refresh period and still inside the window: one refresh
+    w.link.clock.set(T0 + REFRESH_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 2, "refresh while the task event is recent");
+    // past the window: one idle row; it is re-sent only at the idle period, and never as working
+    use plasma_core_client::health::IDLE_REFRESH_PERIOD_S;
+    let idle_at = T0 + TASK_EVENT_WINDOW_S + 1;
+    w.link.clock.set(idle_at);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 3, "one idle after the window");
+    w.link.clock.set(idle_at + REFRESH_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 3, "idle is not re-sent at the working period");
+    w.link.clock.set(idle_at + IDLE_REFRESH_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 4, "idle re-sent at the idle period");
+}
+
+/// A-253: a lost sequence counter. The next number restarts at 1, and the bus keeps the higher
+/// stored row, so the set is refused `conflict`; the signer does not loop on it: the next send
+/// is a period away, and the counter is restored by the operator.
+#[test]
+fn a_lost_status_counter_is_refused_and_does_not_retry_hot() {
+    use plasma_core_client::signer::STATUS_SEQ_KEY;
+    let w = world("upkeep-status-lost-seq");
+    let mut alice = signer(&w, "alice", 1);
+    alice.task_seen(&[7u8; 16]).unwrap(); // seq 1
+    alice.set_status(Status::Idle, "").unwrap(); // seq 2
+    alice.journal_mut().set_meta(STATUS_SEQ_KEY, b"0").unwrap(); // the counter is lost
+    let before = w.link.status_sets.get();
+    assert!(
+        alice.task_seen(&[8u8; 16]).is_err(),
+        "seq 1 is not above the stored row: conflict"
+    );
+    assert_eq!(w.link.status_sets.get(), before + 1, "one attempt, not a loop");
+}
+
+/// A-253 (syrio 900f5b7a, Hand 52fcc01e434c): an explicit blocked or idle holds across check-ins
+/// until the next explicit set or task event; it is not overwritten by the derived row.
+#[test]
+fn an_explicit_status_holds_until_the_next_set_or_task_event() {
+    let w = world("upkeep-status-explicit");
+    let mut alice = signer(&w, "alice", 1);
+    alice.task_seen(&[7u8; 16]).unwrap();
+    alice.set_status(Status::Blocked, "quota").unwrap();
+    let sent = w.link.status_sets.get();
+    for i in 1..=3 {
+        w.link.clock.set(T0 + i * CHECKIN_PERIOD_S);
+        alice.tick();
+    }
+    let now = T0 + 3 * CHECKIN_PERIOD_S;
+    assert_eq!(
+        alice.health_mut().wire_status(now, false),
+        (Status::Blocked, "quota".to_string()),
+        "blocked is held while the task event is still recent"
+    );
+    assert_eq!(w.link.status_sets.get(), sent, "nothing new to say yet");
+    // an explicit idle holds too, even with a recent task event
+    alice.set_status(Status::Idle, "").unwrap();
+    w.link.clock.set(now + CHECKIN_PERIOD_S);
+    alice.tick();
+    assert_eq!(
+        alice.health_mut().wire_status(now + CHECKIN_PERIOD_S, false),
+        (Status::Idle, String::new())
+    );
+    // a task event hands the row back
+    alice.task_seen(&[8u8; 16]).unwrap();
+    assert_eq!(
+        alice.health_mut().wire_status(now + CHECKIN_PERIOD_S, false).0,
+        Status::Working
+    );
+}
