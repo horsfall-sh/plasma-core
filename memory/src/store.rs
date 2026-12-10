@@ -528,6 +528,31 @@ pub async fn find_live_keyed(
     Ok(keys_from_search(&res))
 }
 
+/// W-10 M5: WATCH the keys a check was made on, so a concurrent change aborts the EXEC.
+async fn watch(conn: &Connection, keys: &[&str]) -> Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    conn.execute("WATCH", keys.iter().map(|k| p(k)).collect())
+        .await
+        .map_err(|e| anyhow!("WATCH: {e:?}"))?;
+    Ok(())
+}
+
+/// W-10 M5: leave no half-queued MULTI behind on error (best effort).
+async fn discard(conn: &Connection) {
+    let _ = conn.execute("DISCARD", vec![]).await;
+}
+
+/// W-10 M5: an EXEC aborted by WATCH answers nil (no replies). An empty or Nil
+/// reply means NOTHING was written, so it is an error, never success.
+fn exec_ok(res: &[RedisResult]) -> Result<()> {
+    match res.first() {
+        None | Some(RedisResult::Nil) => Err(anyhow!("EXEC aborted (WATCHed key changed); nothing written")),
+        Some(_) => Ok(()),
+    }
+}
+
 /// CU2 keyed-write step 4: **atomically** stamp each prior live record
 /// (`active=0, valid_to=now, superseded_by=<newkey>, superseded=true`) and write
 /// the new live doc, in one `MULTI`/`EXEC` (Redis is single-threaded, so the
@@ -560,23 +585,36 @@ pub async fn stamp_and_write(
         write_hashes(conn, Some(seen), writes).await?;
         return Ok(newkey);
     }
+    // W-10 M5: WATCH the priors and the new key, so a concurrent change aborts the EXEC.
+    let mut wk: Vec<&str> = priors.iter().map(|s| s.as_str()).collect();
+    wk.push(&newkey);
+    watch(conn, &wk).await?;
     conn.execute("MULTI", vec![])
         .await
         .map_err(|e| anyhow!("MULTI: {e:?}"))?;
-    for pkey in priors {
-        if pkey == &newkey {
-            continue; // never supersede self (idempotent re-write)
+    let txn: Result<()> = async {
+        for pkey in priors {
+            if pkey == &newkey {
+                continue; // never supersede self (idempotent re-write)
+            }
+            conn.execute("HSET", stamp_args(pkey, &newkey, &now))
+                .await
+                .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
         }
-        conn.execute("HSET", stamp_args(pkey, &newkey, &now))
+        conn.execute("HSET", new_args)
             .await
-            .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
+            .map_err(|e| anyhow!("HSET(new) queue: {e:?}"))?;
+        let res = conn
+            .execute("EXEC", vec![])
+            .await
+            .map_err(|e| anyhow!("EXEC: {e:?}"))?;
+        exec_ok(&res)
     }
-    conn.execute("HSET", new_args)
-        .await
-        .map_err(|e| anyhow!("HSET(new) queue: {e:?}"))?;
-    conn.execute("EXEC", vec![])
-        .await
-        .map_err(|e| anyhow!("EXEC: {e:?}"))?;
+    .await;
+    if let Err(e) = txn {
+        discard(conn).await;
+        return Err(e);
+    }
     Ok(newkey)
 }
 
@@ -760,36 +798,45 @@ pub async fn brief_keys(conn: &Connection, scope: &str, entity_type: &str, cap: 
     Ok(keys_from_search(&res))
 }
 
+/// The fields `fetch_record` reads, in HMGET order. `record_from_fields` indexes this reply
+/// by position, so the two stay in step through this one list (W-10 H1).
+const RECORD_FIELDS: [&str; 10] = [
+    "text", "entity_type", "created_at", "decay_exempt",
+    // CU2 additive reads.
+    "subject", "relation", "active", "valid_to", "superseded_by", "confidence",
+];
+
+/// A record from an HMGET reply laid out as `RECORD_FIELDS`.
+fn record_from_fields(key: &str, f: &[RedisResult]) -> Record {
+    let at = |name: &str| {
+        let i = RECORD_FIELDS.iter().position(|n| *n == name).expect("field is listed");
+        field_str(f, i)
+    };
+    // `active` missing => live (a pre-QW2 record has no `active` field but must
+    // not vanish from history/as_of reads); only an explicit "0" is inactive.
+    Record {
+        key: key.to_string(),
+        text: at("text"),
+        entity_type: at("entity_type"),
+        created_at: at("created_at").parse().unwrap_or(0),
+        decay_exempt: at("decay_exempt") == "1",
+        subject: at("subject"),
+        relation: at("relation"),
+        active: at("active") != "0",
+        valid_to: at("valid_to").parse().unwrap_or(0),
+        superseded_by: at("superseded_by"),
+        confidence: at("confidence").parse().unwrap_or(1.0),
+    }
+}
+
 pub async fn fetch_record(conn: &Connection, key: &str) -> Result<Record> {
+    let mut args = vec![p(key)];
+    args.extend(RECORD_FIELDS.iter().map(|n| p(n)));
     let f = conn
-        .execute(
-            "HMGET",
-            vec![
-                p(key),
-                p("text"), p("entity_type"), p("created_at"), p("decay_exempt"),
-                // CU2 additive reads.
-                p("subject"), p("relation"), p("active"), p("valid_to"), p("superseded_by"),
-                p("confidence"),
-            ],
-        )
+        .execute("HMGET", args)
         .await
         .map_err(|e| anyhow!("HMGET: {e:?}"))?;
-    // `active` missing ⇒ live (a pre-QW2 record has no `active` field but must
-    // not vanish from history/as_of reads); only an explicit "0" is inactive.
-    let active_raw = field_str(&f, 7);
-    Ok(Record {
-        key: key.to_string(),
-        text: field_str(&f, 0),
-        entity_type: field_str(&f, 1),
-        created_at: field_str(&f, 2).parse().unwrap_or(0),
-        decay_exempt: field_str(&f, 3) == "1",
-        subject: field_str(&f, 4),
-        relation: field_str(&f, 5),
-        active: active_raw != "0",
-        valid_to: field_str(&f, 8).parse().unwrap_or(0),
-        superseded_by: field_str(&f, 9),
-        confidence: field_str(&f, 10).parse().unwrap_or(1.0),
-    })
+    Ok(record_from_fields(key, &f))
 }
 
 // FT.SEARCH NOCONTENT reply is flat: [count, key, key, ...].
@@ -1180,6 +1227,7 @@ pub async fn promote(
     now: i64,
     who: Option<&Provenance>,
 ) -> Result<PromoteOutcome> {
+    watch(conn, &[key]).await?;
     let f = conn
         .execute(
             "HMGET",
@@ -1202,6 +1250,9 @@ pub async fn promote(
     if etype == "current_state" && !subject.is_empty() && !relation.is_empty() {
         priors = find_live_keyed(conn, scope, &subject, &relation).await?;
         priors.retain(|k| k != key);
+        // W-10 M5: watch the priors BEFORE they are read, so a change after the check aborts.
+        let wk: Vec<&str> = priors.iter().map(|s| s.as_str()).collect();
+        watch(conn, &wk).await?;
         for pk in &priors {
             let r = fetch_record(conn, pk).await?;
             if r.entity_type == "invariant" {
@@ -1212,26 +1263,34 @@ pub async fn promote(
     let now_s = now.to_string();
     let lineage = merge_lineage(&df, merge_df);
     conn.execute("MULTI", vec![]).await.map_err(|e| anyhow!("MULTI: {e:?}"))?;
-    for pk in &priors {
-        conn.execute(
-            "HSET",
-            vec![
-                p(pk), p("active"), p("0"), p("valid_to"), p(&now_s), p("superseded_by"), p(key),
-                p("superseded_by_run"), p(run_id), p("updated_at"), p(&now_s), p("superseded"), p("true"),
-            ],
-        )
-        .await
-        .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
+    let txn: Result<()> = async {
+        for pk in &priors {
+            conn.execute(
+                "HSET",
+                vec![
+                    p(pk), p("active"), p("0"), p("valid_to"), p(&now_s), p("superseded_by"), p(key),
+                    p("superseded_by_run"), p(run_id), p("updated_at"), p(&now_s), p("superseded"), p("true"),
+                ],
+            )
+            .await
+            .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
+        }
+        let mut promoted = vec![
+            p(key), p("kind"), p("curated"), p("resolution"), p("promoted"), p("promotion_run"), p(run_id),
+            p("gate"), p(gate), p("distilled_at"), p(&created), p("created_at"), p(&now_s),
+            p("updated_at"), p(&now_s), p("valid_from"), p(&now_s), p("valid_to"), p("0"),
+            p("active"), p("1"), p("superseded"), p("false"), p("derived_from"), p(&lineage),
+        ];
+        promoted.extend(promotion_stamp(who));
+        conn.execute("HSET", promoted).await.map_err(|e| anyhow!("HSET(promote) queue: {e:?}"))?;
+        let res = conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
+        exec_ok(&res)
     }
-    let mut promoted = vec![
-        p(key), p("kind"), p("curated"), p("resolution"), p("promoted"), p("promotion_run"), p(run_id),
-        p("gate"), p(gate), p("distilled_at"), p(&created), p("created_at"), p(&now_s),
-        p("updated_at"), p(&now_s), p("valid_from"), p(&now_s), p("valid_to"), p("0"),
-        p("active"), p("1"), p("superseded"), p("false"), p("derived_from"), p(&lineage),
-    ];
-    promoted.extend(promotion_stamp(who));
-    conn.execute("HSET", promoted).await.map_err(|e| anyhow!("HSET(promote) queue: {e:?}"))?;
-    conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
+    .await;
+    if let Err(e) = txn {
+        discard(conn).await;
+        return Err(e);
+    }
     let sup = priors.join("|");
     let _ = audit(conn, scope, &with_by(&[("run", run_id), ("action", "promote"), ("key", key), ("gate", gate), ("superseded", &sup), ("ts", &now_s)], who)).await;
     Ok(PromoteOutcome { superseded: priors })
@@ -1352,6 +1411,7 @@ pub async fn rollback(
     let now_s = now.to_string();
     let mut rep = RollbackReport::default();
     for pk in targets {
+        watch(conn, &[pk.as_str()]).await?;
         let f = conn
             .execute("HMGET", vec![p(&pk), p("resolution"), p("active"), p("promotion_run"), p("deleted_at")])
             .await
@@ -1386,20 +1446,32 @@ pub async fn rollback(
             p("rolled_back_at"), p(&now_s), p("rollback_reason"), p(reason), p("updated_at"), p(&now_s),
         ];
         demoted.extend(lifecycle_stamp(who, "rolled_back_by"));
+        // W-10 M5: watch the record and every prior the check read.
+        let mut wk: Vec<&str> = priors.iter().map(|s| s.as_str()).collect();
+        wk.push(&pk);
+        watch(conn, &wk).await?;
         conn.execute("MULTI", vec![]).await.map_err(|e| anyhow!("MULTI: {e:?}"))?;
-        conn.execute("HSET", demoted).await.map_err(|e| anyhow!("HSET(rollback) queue: {e:?}"))?;
-        for prior in &priors {
-            conn.execute(
-                "HSET",
-                vec![p(prior), p("active"), p("1"), p("valid_to"), p("0"), p("superseded"), p("false"), p("updated_at"), p(&now_s)],
-            )
-            .await
-            .map_err(|e| anyhow!("HSET(restore) queue: {e:?}"))?;
-            conn.execute("HDEL", vec![p(prior), p("superseded_by"), p("superseded_by_run")])
+        let txn: Result<()> = async {
+            conn.execute("HSET", demoted).await.map_err(|e| anyhow!("HSET(rollback) queue: {e:?}"))?;
+            for prior in &priors {
+                conn.execute(
+                    "HSET",
+                    vec![p(prior), p("active"), p("1"), p("valid_to"), p("0"), p("superseded"), p("false"), p("updated_at"), p(&now_s)],
+                )
                 .await
-                .map_err(|e| anyhow!("HDEL(restore) queue: {e:?}"))?;
+                .map_err(|e| anyhow!("HSET(restore) queue: {e:?}"))?;
+                conn.execute("HDEL", vec![p(prior), p("superseded_by"), p("superseded_by_run")])
+                    .await
+                    .map_err(|e| anyhow!("HDEL(restore) queue: {e:?}"))?;
+            }
+            let res = conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
+            exec_ok(&res)
         }
-        conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
+        .await;
+        if let Err(e) = txn {
+            discard(conn).await;
+            return Err(e);
+        }
         let restored = priors.join("|");
         let _ = audit(conn, scope, &with_by(&[("run", &prun), ("action", "rollback"), ("key", &pk), ("restored", &restored), ("reason", reason), ("ts", &now_s)], who)).await;
         rep.restored.extend(priors);
@@ -1424,6 +1496,48 @@ pub async fn episode_texts(conn: &Connection, refs: &[EpisodeRef]) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_ok_refuses_aborted_exec() {
+        assert!(exec_ok(&[]).is_err());
+        assert!(exec_ok(&[RedisResult::Nil]).is_err());
+        assert!(exec_ok(&[RedisResult::Int64(1), RedisResult::Int64(1)]).is_ok());
+        assert!(exec_ok(&[RedisResult::Status("OK".into())]).is_ok());
+    }
+
+    /// W-10 H1: the HMGET reply is read by position. `active` is the 7th field (index 6),
+    /// not the 8th; before the fix every CU2 field was read one slot late.
+    #[test]
+    fn h1_record_fields_are_read_from_their_own_slots() {
+        let b = |s: &str| RedisResult::Binary(s.as_bytes().to_vec());
+        let reply = vec![
+            b("body"), b("host"), b("123"), b("1"), b("subj"), b("rel"),
+            b("0"), b("77"), b("key:next"), b("0.5"),
+        ];
+        let r = record_from_fields("k", &reply);
+        assert_eq!(
+            (r.text.as_str(), r.entity_type.as_str(), r.created_at, r.decay_exempt),
+            ("body", "host", 123, true)
+        );
+        assert_eq!((r.subject.as_str(), r.relation.as_str()), ("subj", "rel"));
+        assert!(!r.active, "active=0 must read as superseded");
+        assert_eq!(r.valid_to, 77);
+        assert_eq!(r.superseded_by, "key:next");
+        assert!((r.confidence - 0.5).abs() < 1e-9);
+        assert_eq!(RECORD_FIELDS[6], "active");
+        assert_eq!(RECORD_FIELDS.len(), reply.len());
+    }
+
+    /// W-10 H2 as ruled: the W-1 write path stores an episode with NO `active` field;
+    /// the recall filter (lib.rs) finds it by lane instead.
+    #[test]
+    fn a188_episode_is_written_without_active() {
+        for who in [None, Some(&who())] {
+            let f = flat(&episode_args("k", "site", "s", 1, "t", &[0.0], who));
+            assert_eq!(field(&f, "kind").as_deref(), Some("episodic"));
+            assert_eq!(field(&f, "active"), None, "an episode carries no `active` field");
+        }
+    }
     #[test]
     fn little_endian_f32_blob() {
         // 1.0f32 LE = 00 00 80 3F ; -2.0f32 LE = 00 00 00 C0

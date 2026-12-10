@@ -4,7 +4,7 @@ authors = ["plasma-core authors"]
 license = "AGPL-3.0-only"
 description = "Pure-Wasm agent memory MCP service on Spin/SpinKube"
 rust-version = "1.93"
-version = "0.1.0"
+version = "1.5.0"
 edition = "2024"
 
 [lib]

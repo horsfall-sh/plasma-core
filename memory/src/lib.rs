@@ -23,6 +23,36 @@ use spin_sdk::http_service;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
+/// W-10 M4: largest JSON-RPC body accepted.
+const MAX_BODY_BYTES: usize = 1 << 20;
+/// W-10 M4: ceiling for every caller-supplied count (same as memory_candidates).
+const MAX_LIMIT: usize = 500;
+
+/// W-10 M4: clamp a caller-supplied count to 1..=MAX_LIMIT. Pure.
+fn clamp_limit(n: usize) -> usize {
+    n.clamp(1, MAX_LIMIT)
+}
+
+/// W-10 M4: a delete key must be this scope's record key (hex) or episode key
+/// (`ep:` + hex). Exact, not just a prefix. Pure.
+fn delete_key_ok(scope: &str, key: &str) -> bool {
+    let Some(rest) = key.strip_prefix(&format!("mem:{scope}:")) else { return false };
+    let id = rest.strip_prefix("ep:").unwrap_or(rest);
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// W-10 H3: first Invariant among the priors; a fetch error is an error, never
+/// "not an Invariant". Pure.
+fn first_invariant(priors: &[String], recs: Vec<Result<String, String>>) -> Result<Option<String>, String> {
+    for (k, r) in priors.iter().zip(recs) {
+        let etype = r.map_err(|e| format!("invariant check failed for {k}: {e}"))?;
+        if is_carveout_invariant(&etype) {
+            return Ok(Some(k.clone()));
+        }
+    }
+    Ok(None)
+}
+
 #[http_service]
 async fn handle(req: Request) -> impl IntoResponse {
     // Capture metadata before consuming the streaming body.
@@ -42,7 +72,7 @@ async fn handle(req: Request) -> impl IntoResponse {
     let (h_id, h_entry, h_squire) = (header(H_IDENTITY), header(H_LEDGER_ENTRY), header(H_SQUIRE));
 
     // Route: MCP lives at /mcp (the trigger is a catch-all).
-    if !path.ends_with("/mcp") {
+    if path != "/mcp" {
         return resp(StatusCode::NOT_FOUND, "text/plain", "not found".into());
     }
     if !is_post {
@@ -83,6 +113,10 @@ async fn handle(req: Request) -> impl IntoResponse {
         Ok(b) => b.to_bytes(),
         Err(_) => return resp(StatusCode::BAD_REQUEST, "text/plain", "body read error".into()),
     };
+    // W-10 M4: bound the request body (read happens after auth).
+    if body.len() > MAX_BODY_BYTES {
+        return resp(StatusCode::PAYLOAD_TOO_LARGE, "text/plain", "body too large".into());
+    }
     let rpc: Value = match serde_json::from_slice(body.as_ref()) {
         Ok(v) => v,
         Err(_) => return json_resp(rpc_error(Value::Null, -32700, "parse error")),
@@ -100,7 +134,7 @@ async fn handle(req: Request) -> impl IntoResponse {
         "initialize" => Ok(json!({
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": { "tools": {} },
-            "serverInfo": { "name": "claude-memory", "version": "0.1.0" }
+            "serverInfo": { "name": "claude-memory", "version": "1.5.0" }
         })),
         "tools/list" => Ok(tools_list()),
         "tools/call" => tools_call(params, caller.as_ref(), door).await,
@@ -1045,15 +1079,13 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 // (today Invariants are the only decay-exempt keyed prior, so this is
                 // behavior-identical for CU2) while letting a prior ProjectState be
                 // superseded normally. Invariant protection is NOT weakened.
-                let mut invariant_prior: Option<String> = None;
+                // W-10 H3: fail closed. A fetch error must not read as "not an
+                // Invariant" (that let the supersession through); propagate it.
+                let mut recs = Vec::new();
                 for pkey in &priors {
-                    if let Ok(rec) = store::fetch_record(&conn, pkey).await {
-                        if is_carveout_invariant(&rec.entity_type) {
-                            invariant_prior = Some(pkey.clone());
-                            break;
-                        }
-                    }
+                    recs.push(store::fetch_record(&conn, pkey).await.map(|r| r.entity_type).map_err(|e| e.to_string()));
                 }
+                let invariant_prior = first_invariant(&priors, recs)?;
                 if let Some(inv_key) = invariant_prior {
                     let cand = store::remember_candidate(&conn, scope, etype, exempt, now, &a.text, src, &meta, &vec)
                         .await
@@ -1101,7 +1133,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let qvec = embedder_from_vars().await?.embed(&qtext).await.map_err(|e| e.to_string())?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, qvec.len()).await;
-            let pool = a.limit.max(1) * 4; // candidate pool per lane
+            let pool = clamp_limit(a.limit) * 4; // candidate pool per lane
             // CU2 election mode: as_of (time-travel) > include_history > default (live).
             let mode = if let Some(t) = a.as_of {
                 Election::AsOf(t)
@@ -1143,7 +1175,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 scored.push((base * w * cw, rec, note));
             }
             scored.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
-            scored.truncate(a.limit);
+            scored.truncate(clamp_limit(a.limit));
             if scored.is_empty() {
                 return Ok(tool_text(format!("no memories found in scope={}", a.scope.as_str())));
             }
@@ -1203,12 +1235,8 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             }
             // Scope-isolation guard: the key MUST carry this scope's prefix, so a
             // caller can never delete across scopes (esp. hard-isolated project-b).
-            let prefix = format!("mem:{}:", a.scope.as_str());
-            if !a.key.starts_with(&prefix) {
-                return Err(format!(
-                    "key '{}' is not in scope '{}' (must start with '{}')",
-                    a.key, a.scope.as_str(), prefix
-                ));
+            if !delete_key_ok(a.scope.as_str(), &a.key) {
+                return Err(format!("key '{}' is not a '{}' record or episode key", a.key, a.scope.as_str()));
             }
             let conn = redis_conn().await?;
             let rec = store::fetch_record(&conn, &a.key).await.map_err(|e| e.to_string())?;
@@ -1308,7 +1336,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             a.validate()?;
             // ADR 0016 no-embed: deterministic time-sorted enumeration.
             let conn = redis_conn().await?;
-            let eps = store::episodes_since(&conn, a.scope.as_str(), a.since, a.limit)
+            let eps = store::episodes_since(&conn, a.scope.as_str(), a.since, clamp_limit(a.limit))
                 .await
                 .map_err(|e| e.to_string())?;
             if eps.is_empty() {
@@ -1355,7 +1383,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             } else {
                 recall_filter(false, Election::Live)
             };
-            let neighbors = store::knn_scored(&conn, a.scope.as_str(), &filter, &qvec, a.k.max(1))
+            let neighbors = store::knn_scored(&conn, a.scope.as_str(), &filter, &qvec, clamp_limit(a.k))
                 .await
                 .map_err(|e| e.to_string())?;
             if neighbors.is_empty() {
@@ -1969,7 +1997,12 @@ enum Election {
 /// live version (`@active:{1}`); `include_history` / `as_of` (any non-`Live`
 /// mode) drop `@active:{1}` so the whole timeline reaches the election. Pure.
 fn recall_filter(include_episodes: bool, mode: Election) -> String {
-    let base = if include_episodes { "" } else { "-@kind:{episodic|candidate} " };
+    // W-10 H2: candidates are quarantined in EVERY mode; include_episodes only lifts
+    // the episodic exclusion.
+    let base = if include_episodes { "-@kind:{candidate} " } else { "-@kind:{episodic|candidate} " };
+    // W-10 H2 as ruled: an episode is written with NO `active` field,
+    // so once episodes are asked for, the live clause must admit them by lane.
+    let live = if include_episodes { "(@active:{1}|@kind:{episodic})" } else { "@active:{1}" };
     if matches!(mode, Election::Live) {
         // ADR 0019 (decision 6): exclude `project_state` checkpoints from DEFAULT
         // recall — a checkpoint blob is a brief/resume artifact, not an atomic fact
@@ -1977,7 +2010,7 @@ fn recall_filter(include_episodes: bool, mode: Election) -> String {
         // (this is what keeps CU1 green). `memory_nn` (dedup) reuses this filter, so
         // a checkpoint is never a dedup neighbour either. `include_history`/`as_of`
         // (non-Live) DROP the exclusion so the checkpoint timeline is auditable.
-        format!("{base}-@entity_type:{{project_state}} @active:{{1}} ")
+        format!("{base}-@entity_type:{{project_state}} {live} ")
     } else {
         base.to_string()
     }
@@ -2999,6 +3032,29 @@ mod tests {
     }
 
     #[test]
+    fn a188_h3_fetch_error_fails_closed() {
+        let priors = vec!["a".to_string(), "b".to_string()];
+        assert!(first_invariant(&priors, vec![Ok("fact".into()), Err("boom".into())]).is_err());
+        assert_eq!(first_invariant(&priors, vec![Ok("fact".into()), Ok("fact".into())]), Ok(None));
+        assert_eq!(
+            first_invariant(&priors, vec![Ok("fact".into()), Ok("invariant".into())]),
+            Ok(Some("b".to_string()))
+        );
+    }
+
+    #[test]
+    fn a188_m4_limits_body_and_delete_key() {
+        assert_eq!((clamp_limit(0), clamp_limit(7), clamp_limit(usize::MAX)), (1, 7, 500));
+        assert!(delete_key_ok("site", "mem:site:00ab"));
+        assert!(delete_key_ok("site", "mem:site:ep:00ab"));
+        assert!(!delete_key_ok("site", "mem:site:"));
+        assert!(!delete_key_ok("site", "mem:site:zz"));
+        assert!(!delete_key_ok("site", "mem:project-b:00ab"));
+        assert!(!delete_key_ok("site", "mem:site:00ab*"));
+        assert_eq!(MAX_BODY_BYTES, 1 << 20);
+    }
+
+    #[test]
     fn recall_filter_assembly() {
         // Default (Live): exclude episodic+candidate, exclude project_state
         // checkpoints (ADR 0019), and filter to live.
@@ -3016,8 +3072,17 @@ mod tests {
         assert!(!recall_filter(false, Election::History).contains("project_state"));
         // include_episodes drops the lane exclusions (but Live still excludes
         // project_state + filters to live).
-        assert_eq!(recall_filter(true, Election::Live), "-@entity_type:{project_state} @active:{1} ");
-        assert_eq!(recall_filter(true, Election::History), "");
+        assert_eq!(
+            recall_filter(true, Election::Live),
+            "-@kind:{candidate} -@entity_type:{project_state} (@active:{1}|@kind:{episodic}) "
+        );
+        // W-10 recall test: a new episode has kind=episodic and no `active` field, so it
+        // matches include_episodes recall only through the episodic alternative; and the
+        // default (curated) recall still never reaches it.
+        assert!(recall_filter(true, Election::Live).contains("|@kind:{episodic}"));
+        assert!(recall_filter(false, Election::Live).contains("-@kind:{episodic|candidate}"));
+        assert!(!recall_filter(false, Election::Live).contains("|@kind:{episodic})"));
+        assert_eq!(recall_filter(true, Election::History), "-@kind:{candidate} ");
     }
 
     #[test]

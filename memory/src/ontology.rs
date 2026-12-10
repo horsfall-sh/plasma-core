@@ -170,38 +170,36 @@ impl RememberArgs {
         }
         // QW2 optional-field gates (validated at the door, same as rationale/
         // root_cause). Absent fields pass; malformed present fields are rejected.
-        if let Some(c) = self.confidence {
-            if !(0.0..=1.0).contains(&c) {
-                return Err("confidence must be in [0.0, 1.0]".into());
-            }
+        if self.confidence.is_some_and(|c| !(0.0..=1.0).contains(&c)) {
+            return Err("confidence must be in [0.0, 1.0]".into());
         }
-        if let Some(t) = &self.transformation {
-            if !TRANSFORMATIONS.contains(&t.as_str()) {
-                return Err(
-                    "transformation must be one of verbatim|distilled|summarized|inferred".into(),
-                );
-            }
+        if let Some(t) = &self.transformation
+            && !TRANSFORMATIONS.contains(&t.as_str())
+        {
+            return Err(
+                "transformation must be one of verbatim|distilled|summarized|inferred".into(),
+            );
         }
-        if let Some(ps) = &self.paths {
-            if ps.iter().any(|s| s.trim().is_empty()) {
-                return Err("paths entries must be non-empty".into());
-            }
+        if let Some(ps) = &self.paths
+            && ps.iter().any(|s| s.trim().is_empty())
+        {
+            return Err("paths entries must be non-empty".into());
         }
-        if let Some(es) = &self.entities {
-            if es.iter().any(|s| s.trim().is_empty()) {
-                return Err("entities entries must be non-empty".into());
-            }
+        if let Some(es) = &self.entities
+            && es.iter().any(|s| s.trim().is_empty())
+        {
+            return Err("entities entries must be non-empty".into());
         }
         // BB1: door-validate lineage/route the same way (absent passes).
-        if let Some(df) = &self.derived_from {
-            if df.iter().any(|s| s.trim().is_empty()) {
-                return Err("derived_from entries must be non-empty".into());
-            }
+        if let Some(df) = &self.derived_from
+            && df.iter().any(|s| s.trim().is_empty())
+        {
+            return Err("derived_from entries must be non-empty".into());
         }
-        if let Some(r) = &self.route {
-            if !route_valid(r) {
-                return Err("route must be one of add|update|delete".into());
-            }
+        if let Some(r) = &self.route
+            && !route_valid(r)
+        {
+            return Err("route must be one of add|update|delete".into());
         }
         match self.entity_type {
             EntityType::Decision if self.rationale.as_deref().unwrap_or("").trim().is_empty() => {
@@ -514,17 +512,17 @@ impl DistillCandidateArgs {
         if self.evidence.trim().is_empty() {
             return Err("evidence span must not be empty (evidence-or-drop)".into());
         }
-        if let Some(t) = &self.transformation {
-            if !TRANSFORMATIONS.contains(&t.as_str()) {
-                return Err(
-                    "transformation must be one of verbatim|distilled|summarized|inferred".into(),
-                );
-            }
+        if let Some(t) = &self.transformation
+            && !TRANSFORMATIONS.contains(&t.as_str())
+        {
+            return Err(
+                "transformation must be one of verbatim|distilled|summarized|inferred".into(),
+            );
         }
-        if let Some(es) = &self.entities {
-            if es.iter().any(|s| s.trim().is_empty()) {
-                return Err("entities entries must be non-empty".into());
-            }
+        if let Some(es) = &self.entities
+            && es.iter().any(|s| s.trim().is_empty())
+        {
+            return Err("entities entries must be non-empty".into());
         }
         // An update/delete candidate must name its curated target key.
         if matches!(self.route.as_str(), "update" | "delete")
