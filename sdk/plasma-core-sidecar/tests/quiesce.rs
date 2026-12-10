@@ -375,7 +375,9 @@ fn a_second_enter_cannot_slip_in_while_a_flight_is_held_on_the_error_paths() {
     );
     drop(f);
     // The drop is the single release: one caller gets in, a second is still refused.
-    let g2 = gate.enter().ok().expect("free once the flight drops");
+    let Ok(g2) = gate.enter() else {
+        panic!("free once the flight drops");
+    };
     assert!(matches!(gate.enter(), Err(Deferred::Busy)));
     drop(g2);
     assert!(gate.enter().is_ok());
