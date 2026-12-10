@@ -881,7 +881,7 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
                     .as_i64()
                     .map(|t| now.saturating_sub(t))
                     .ok_or_else(|| RpcError::params("flow: as_of_ts is not an integer"))?;
-                if age > crate::route::FLOW_MAX_AGE_S || age < -60 {
+                if !(-60..=crate::route::FLOW_MAX_AGE_S).contains(&age) {
                     return Err(RpcError::params(format!("flow: as_of_ts out of bounds ({age}s)")));
                 }
             }
