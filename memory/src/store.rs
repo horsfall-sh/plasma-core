@@ -533,7 +533,7 @@ async fn watch(conn: &Connection, keys: &[&str]) -> Result<()> {
     if keys.is_empty() {
         return Ok(());
     }
-    conn.execute("WATCH", keys.iter().map(|k| p(k)).collect())
+    conn.execute("WATCH", keys.iter().map(|k| p(k)).collect::<Vec<RedisParameter>>())
         .await
         .map_err(|e| anyhow!("WATCH: {e:?}"))?;
     Ok(())
