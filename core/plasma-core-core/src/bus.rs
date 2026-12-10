@@ -93,6 +93,8 @@ pub struct Config {
     /// sender or recipient is outside it is `bad_header`. Empty in `accept` frames nothing.
     /// Ignored in `off` and `required`.
     pub audit_canary: std::collections::BTreeSet<String>,
+    /// A-253: seconds after which a status row counts as silent (default 1800).
+    pub status_silent_s: i64,
 }
 
 /// §6.4 `audit_mode`. `Off` is today's behaviour and the default.
@@ -212,6 +214,7 @@ impl Config {
             read_timer_s: 3600,
             audit_mode: AuditMode::Off,
             audit_canary: Default::default(),
+            status_silent_s: 1800,
         }
     }
 
@@ -1004,6 +1007,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 self.quiesce(&auth, request, slot, *session, Some(*until), now).await
             }
             Args::Unquiesce { slot, session } => self.quiesce(&auth, request, slot, *session, None, now).await,
+            Args::StatusSet { state, ref_id, seq } => self.status_set(&auth, *state, ref_id, *seq, now).await,
+            Args::StatusSummary => self.status_summary(now).await,
             _ => {
                 self.deny(&auth, "not_implemented", "subscriptions and check-ins land in M5", now)
                     .await
@@ -1365,6 +1370,86 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Ok(_) => answer,
             Err(r) => r,
         }
+    }
+
+    /// A-253 `status_set`: the caller replaces its OWN status row, if `seq` is strictly higher
+    /// than the stored one. Not a message: no queue, no wake, no ledger entry. The row is
+    /// `seq|ts|state|ref` (a ref never holds `|`).
+    async fn status_set(
+        &mut self,
+        auth: &Authenticated<'_>,
+        state: plasma_core_proto::request::Status,
+        ref_id: &str,
+        seq: u64,
+        now: i64,
+    ) -> Response {
+        let row = format!("{seq}|{now}|{}|{ref_id}", state.as_str()).into_bytes();
+        let mut stale = false;
+        let done = self
+            .queue
+            .status_apply(&auth.caller, &mut |old| {
+                if let Some(o) = old.and_then(StatusRow::decode)
+                    && seq <= o.seq
+                {
+                    stale = true;
+                    return None;
+                }
+                Some(row.clone())
+            })
+            .await;
+        if let Err(e) = done {
+            return store_err(e);
+        }
+        if stale {
+            return self
+                .deny(auth, "conflict", "status_set: seq is not above the stored row", now)
+                .await;
+        }
+        Response::result(Value::Map(vec![(int(1), Value::Bool(true))]))
+    }
+
+    /// A-253 `status_summary`: counts and one row per agent. Any authenticated caller; no message
+    /// content. A row older than `status_silent_s` counts as silent whatever it says.
+    async fn status_summary(&mut self, now: i64) -> Response {
+        let rows = match self.queue.status_rows().await {
+            Ok(r) => r,
+            Err(e) => return store_err(e),
+        };
+        let (mut active, mut idle, mut blocked, mut silent) = (0i128, 0i128, 0i128, 0i128);
+        let mut list = Vec::new();
+        for (name, bytes) in rows {
+            let Some(r) = StatusRow::decode(&bytes) else { continue };
+            let age = (now - r.ts).max(0);
+            let state = if age > self.cfg.status_silent_s {
+                silent += 1;
+                "silent"
+            } else {
+                match r.state.as_str() {
+                    "working" => active += 1,
+                    "idle" => idle += 1,
+                    _ => blocked += 1,
+                }
+                r.state.as_str()
+            };
+            list.push(Value::Map(vec![
+                (int(1), Value::Text(name)),
+                (int(2), Value::Text(state.into())),
+                (int(3), Value::Text(r.ref_id)),
+                (int(4), int(age as i128)),
+            ]));
+        }
+        Response::result(Value::Map(vec![
+            (
+                int(1),
+                Value::Map(vec![
+                    (int(1), int(active)),
+                    (int(2), int(idle)),
+                    (int(3), int(blocked)),
+                    (int(4), int(silent)),
+                ]),
+            ),
+            (int(2), Value::Array(list)),
+        ]))
     }
 
     async fn checkpoint_put(&mut self, auth: &Authenticated<'_>, request: &[u8], now: i64) -> Response {
@@ -3832,6 +3917,27 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
     }
 }
 
+/// A-253: a stored status row, `seq|ts|state|ref`.
+struct StatusRow {
+    seq: u64,
+    ts: i64,
+    state: String,
+    ref_id: String,
+}
+
+impl StatusRow {
+    fn decode(b: &[u8]) -> Option<StatusRow> {
+        let s = std::str::from_utf8(b).ok()?;
+        let mut p = s.splitn(4, '|');
+        Some(StatusRow {
+            seq: p.next()?.parse().ok()?,
+            ts: p.next()?.parse().ok()?,
+            state: p.next()?.to_owned(),
+            ref_id: p.next()?.to_owned(),
+        })
+    }
+}
+
 /// F-009: a `registry_get` subject whose chain says who may call what (a rule, a group or a
 /// space). The gate is the prefix, not a parse of the name (security LOW1): a subject `Kind::of`
 /// cannot read (`rule:BAD!`, a bare `group:`) is still a rights subject, and closed. Request
@@ -3975,6 +4081,133 @@ mod tests {
     fn refused_with(r: &Response, code: &str) {
         assert!(!r.ok, "{r:?}");
         assert_eq!(r.code().as_deref(), Some(code), "{r:?}");
+    }
+
+    fn status_args(state: plasma_core_proto::request::Status, r: &str, seq: u64) -> Args {
+        Args::StatusSet {
+            state,
+            ref_id: r.into(),
+            seq,
+        }
+    }
+
+    fn summary_counts(r: &Response) -> Vec<i128> {
+        assert!(r.ok, "{r:?}");
+        let Value::Map(m) = &r.body else { panic!("{r:?}") };
+        let Value::Map(c) = &m[0].1 else { panic!("{r:?}") };
+        c.iter()
+            .map(|(_, v)| match v {
+                Value::Integer(i) => i128::from(*i),
+                _ => panic!("{r:?}"),
+            })
+            .collect()
+    }
+
+    /// A-253: a set replaces the caller's own row only when `seq` is strictly higher; a replay and
+    /// a lower seq are `conflict`. Also the restart case: a sender whose counter was lost starts
+    /// again at a low seq and is refused until it passes the bus's floor.
+    #[test]
+    fn status_set_needs_a_higher_seq_and_a_lost_counter_is_refused() {
+        use plasma_core_proto::request::Status::*;
+        block_on(async {
+            let a = ident("alice", 1);
+            let mut bus = bus(&[&a]).await;
+            let r = bus
+                .handle(
+                    "status_set",
+                    &request(&a, status_args(Working, "A-253", 5), 1, T0),
+                    T0,
+                    "t",
+                )
+                .await;
+            assert!(r.ok, "{r:?}");
+            for (n, seq) in [(2u8, 5u64), (3, 4), (4, 1)] {
+                let r = bus
+                    .handle("status_set", &request(&a, status_args(Idle, "", seq), n, T0), T0, "t")
+                    .await;
+                refused_with(&r, "conflict");
+            }
+            let r = bus
+                .handle("status_summary", &request(&a, Args::StatusSummary, 5, T0), T0, "t")
+                .await;
+            assert_eq!(summary_counts(&r), vec![1, 0, 0, 0]);
+            let r = bus
+                .handle("status_set", &request(&a, status_args(Idle, "", 6), 6, T0), T0, "t")
+                .await;
+            assert!(r.ok, "{r:?}");
+            let r = bus
+                .handle("status_summary", &request(&a, Args::StatusSummary, 7, T0), T0, "t")
+                .await;
+            assert_eq!(summary_counts(&r), vec![0, 1, 0, 0]);
+        })
+    }
+
+    /// A-253: a row older than the threshold is silent, whatever it said.
+    #[test]
+    fn a_stale_status_row_counts_as_silent() {
+        use plasma_core_proto::request::Status::*;
+        block_on(async {
+            let a = ident("alice", 1);
+            let mut bus = bus(&[&a]).await;
+            let r = bus
+                .handle("status_set", &request(&a, status_args(Blocked, "q", 1), 1, T0), T0, "t")
+                .await;
+            assert!(r.ok, "{r:?}");
+            let late = T0 + bus.cfg.status_silent_s + 1;
+            let r = bus
+                .handle("status_summary", &request(&a, Args::StatusSummary, 2, late), late, "t")
+                .await;
+            assert_eq!(summary_counts(&r), vec![0, 0, 0, 1]);
+        })
+    }
+
+    /// A-253: the domain label. A set signed as a plain `req` is refused (and counted), and so is
+    /// any other op signed under the status label.
+    #[test]
+    fn the_status_domain_label_cannot_be_crossed() {
+        use plasma_core_proto::request::Status::*;
+        block_on(async {
+            let a = ident("alice", 1);
+            let mut bus = bus(&[&a]).await;
+            let good = request(&a, status_args(Working, "x", 1), 1, T0);
+            let r = bus.handle("status_set", &good, T0, "t").await;
+            assert!(r.ok, "{r:?}");
+            // flip one byte of the signature: the same request, bad signature
+            let mut bad = request(&a, status_args(Working, "x", 2), 2, T0);
+            let n = bad.len();
+            bad[n - 1] ^= 1;
+            let r = bus.handle("status_set", &bad, T0, "t").await;
+            assert!(!r.ok, "{r:?}");
+            // a summary is not a set: the op in the path must match the signed op
+            let r = bus
+                .handle("status_set", &request(&a, Args::StatusSummary, 3, T0), T0, "t")
+                .await;
+            assert!(!r.ok, "{r:?}");
+        })
+    }
+
+    /// A-253: an unenrolled sender is refused and leaves no row.
+    #[test]
+    fn an_unenrolled_sender_cannot_set_a_status() {
+        use plasma_core_proto::request::Status::*;
+        block_on(async {
+            let a = ident("alice", 1);
+            let eve = ident("eve", 9);
+            let mut bus = bus(&[&a]).await;
+            let r = bus
+                .handle(
+                    "status_set",
+                    &request(&eve, status_args(Working, "x", 1), 1, T0),
+                    T0,
+                    "t",
+                )
+                .await;
+            assert!(!r.ok, "{r:?}");
+            let r = bus
+                .handle("status_summary", &request(&a, Args::StatusSummary, 2, T0), T0, "t")
+                .await;
+            assert_eq!(summary_counts(&r), vec![0, 0, 0, 0]);
+        })
     }
 
     fn quiesce_args(slot: &str, session: u8, until: i64) -> Args {

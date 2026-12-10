@@ -1288,9 +1288,11 @@ mod tests {
         fn transfer(from: &[&str], to: Option<&str>, msg_id: MsgId, now: i64) -> bool;
         fn record_step(txn: &[u8; 16], rec: &StepRecord) -> ();
         fn nonce_once(sender: &str, nonce: &[u8; 16], now: i64, ttl_s: i64) -> bool;
+        fn status_apply(agent: &str, decide: &mut plasma_core_store::StatusDecide<'_>) -> ();
         fn quiesce_apply(slot: &str, key: &str, decide: &mut plasma_core_store::QuiesceDecide<'_>) -> ();
         ref:
         fn quiesce_row(slot: &str) -> Option<Vec<u8>>;
+        fn status_rows() -> Vec<(String, Vec<u8>)>;
         fn peek(channel: &str, max: usize, now: i64) -> Vec<MsgId>;
         fn stats(channel: &str, now: i64) -> ChannelStats;
         fn txn_head(txn: &[u8; 16]) -> TxnHead;

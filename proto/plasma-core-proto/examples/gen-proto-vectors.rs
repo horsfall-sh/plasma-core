@@ -354,7 +354,10 @@ fn request_vectors(dir: &Path, heidi: &Signer, message: &Message) {
     // The two service ops (call, options) have their own set, `call/request.json` (F-169).
     assert_eq!(
         positives.len(),
-        Op::ALL.iter().filter(|o| !o.is_svc() && !o.is_switch()).count()
+        Op::ALL
+            .iter()
+            .filter(|o| !o.is_svc() && !o.is_switch() && !o.is_status())
+            .count()
     );
     let mut vectors = Vec::new();
     for (name, r, note) in &positives {

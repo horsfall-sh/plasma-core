@@ -31,6 +31,8 @@ struct Entry {
 pub struct MemQueue {
     /// A-167: the `meta` rows of quiesce (`row_<slot>`, `journal_<key>`).
     quiesce: HashMap<String, Vec<u8>>,
+    /// A-253: the status rows, by agent.
+    status: BTreeMap<String, Vec<u8>>,
     channels: HashMap<String, Vec<Entry>>,
     dead: HashMap<String, Vec<MsgId>>,
     /// Q3-23: the ids acked on each channel. With `dead` it is the channel's tombstone set: an
@@ -152,6 +154,17 @@ impl MemQueue {
 }
 
 impl QueueStore for MemQueue {
+    async fn status_apply(&mut self, agent: &str, decide: &mut StatusDecide<'_>) -> Result<(), StoreError> {
+        if let Some(b) = decide(self.status.get(agent).map(Vec::as_slice)) {
+            self.status.insert(agent.to_owned(), b);
+        }
+        Ok(())
+    }
+
+    async fn status_rows(&self) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+        Ok(self.status.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+    }
+
     async fn quiesce_row(&self, slot: &str) -> Result<Option<Vec<u8>>, StoreError> {
         Ok(self.quiesce.get(&format!("row_{slot}")).cloned())
     }

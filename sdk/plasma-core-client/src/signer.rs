@@ -838,8 +838,11 @@ impl<L: BusLink> Signer<L> {
             Args::Checkin {
                 status: Status::Blocked,
                 ..
+            }
+            | Args::StatusSet {
+                state: Status::Blocked, ..
             } => true,
-            Args::Checkin { .. } | Args::RegistryGet { .. } => self.halted.is_none(),
+            Args::Checkin { .. } | Args::StatusSet { .. } | Args::RegistryGet { .. } => self.halted.is_none(),
             _ => false,
         };
         if !exempt {
@@ -1237,6 +1240,25 @@ impl<L: BusLink> Signer<L> {
     ///
     /// What this does *not* do is decide whether anyone is `stale` or `lost`. That verdict is
     /// the evaluator's half of A4.6: it needs state no client holds, so M4 does not claim it.
+    /// A-253: the next `status_set` sequence number, persisted BEFORE it is sent so a crash
+    /// between the two never reuses one. The counter lives in the journal (`meta` key
+    /// `status_seq`). If it is lost (a journal wiped or restored from an old copy) the next
+    /// number is 1, the bus refuses it as `conflict` (its stored row is higher), and this sender
+    /// stays refused until the bus floor for it is reset by the operator or the counter is
+    /// restored. That is deliberate: a status row is never replayable, and the bus cannot tell a
+    /// lost counter from a replay.
+    fn next_status_seq(&mut self) -> Result<u64, Error> {
+        let last = self
+            .journal
+            .meta(STATUS_SEQ_KEY)?
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let next = last.saturating_add(1);
+        self.journal.set_meta(STATUS_SEQ_KEY, next.to_string().as_bytes())?;
+        Ok(next)
+    }
+
     pub fn check_in(&mut self) -> Result<Status, Error> {
         let now = self.now();
         // §9.6: a halted signer still checks in, as `blocked`, with its usual task_class
@@ -1246,14 +1268,11 @@ impl<L: BusLink> Signer<L> {
             self.health.status(now)
         };
         let task_class = self.health.task_class.clone();
-        let req = self.sign(
-            Args::Checkin {
-                status,
-                task_class: task_class.clone(),
-            },
-            now,
-        )?;
-        let answered = self.ask("checkin", &req, now);
+        // A-253: the old `checkin` op is deprecated; the presence row is a `status_set`.
+        let (state, ref_id) = status_row_for(status, &task_class);
+        let seq = self.next_status_seq()?;
+        let req = self.sign(Args::StatusSet { state, ref_id, seq }, now)?;
+        let answered = self.ask("status_set", &req, now);
         self.journal.record_checkin(now, status.as_str(), &task_class)?;
         self.health.last_checkin = Some(now);
         match answered {
@@ -2958,9 +2977,42 @@ fn audit_key_set(v: &Value) -> Result<AuditKeySet, Error> {
         .collect()
 }
 
+/// A-253: the journal `meta` key of the last `status_set` sequence number sent.
+pub const STATUS_SEQ_KEY: &str = "status_seq";
+
+/// A-253: the wire state and ref for a health status and task class. `idle` carries no ref; a
+/// task class that is not a valid ref falls back to a fixed word, never to the raw text.
+pub fn status_row_for(status: Status, task_class: &str) -> (Status, String) {
+    let ok = plasma_core_proto::request::valid_status_ref(task_class);
+    match status {
+        Status::Idle => (Status::Idle, String::new()),
+        Status::Working => (Status::Working, if ok { task_class.into() } else { "task".into() }),
+        Status::Blocked => (Status::Blocked, if ok { task_class.into() } else { "blocked".into() }),
+        Status::Paused => (Status::Blocked, "paused".into()),
+    }
+}
+
 #[cfg(test)]
 mod chain_tests {
     use super::*;
+
+    /// A-253: idle carries no ref; a task class that is not a valid ref never reaches the wire.
+    #[test]
+    fn a_status_row_is_built_from_health_and_never_from_raw_text() {
+        assert_eq!(status_row_for(Status::Idle, "qa"), (Status::Idle, String::new()));
+        assert_eq!(
+            status_row_for(Status::Working, "A-253"),
+            (Status::Working, "A-253".into())
+        );
+        assert_eq!(
+            status_row_for(Status::Working, "has space|bar"),
+            (Status::Working, "task".into())
+        );
+        assert_eq!(status_row_for(Status::Blocked, ""), (Status::Blocked, "blocked".into()));
+        assert_eq!(status_row_for(Status::Paused, "x"), (Status::Blocked, "paused".into()));
+        let long = "a".repeat(65);
+        assert_eq!(status_row_for(Status::Working, &long).1, "task");
+    }
 
     fn row(last_step: u64, head: Option<[u8; 32]>) -> TxnRow {
         TxnRow {

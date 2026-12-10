@@ -174,11 +174,13 @@ pub fn sign_request(identity: &Identity, bus_id: &str, args: Args, now: i64) -> 
         args,
         att: None,
     };
+    // A-253: a status set is signed under its own domain label; every other op under `req`
+    let purpose = plasma_core_proto::request::request_purpose(r.op());
     Ok(sign::sign1(
         &identity.sk,
         &identity.kid,
         &sign::content_type("req"),
-        &plasma_core_crypto::domain(bus_id, "req"),
+        &plasma_core_crypto::domain(bus_id, purpose),
         &r.encode()?,
     )?)
 }

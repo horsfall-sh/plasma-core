@@ -225,7 +225,7 @@ pub fn request_att(bus_id: &str, id: &Id, args: Args, nonce: u8, ts: i64, att: O
         &id.sk,
         &id.kid,
         &plasma_core_crypto::sign::content_type("req"),
-        &plasma_core_crypto::domain(bus_id, "req"),
+        &plasma_core_crypto::domain(bus_id, plasma_core_proto::request::request_purpose(r.op())),
         &r.encode().unwrap(),
     )
     .unwrap()

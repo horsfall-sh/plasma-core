@@ -28,6 +28,10 @@ pub const WIRE: &[&str] = &[
     "INSERT INTO meta(key, value) VALUES ('quiesce_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     "INSERT INTO meta(key, value) VALUES ('quiesce_journal_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     "DELETE FROM meta WHERE key = 'quiesce_row_' || ?1",
+    // A-253 status rows
+    "SELECT value FROM meta WHERE key = 'status_row_' || ?1",
+    "INSERT INTO meta(key, value) VALUES ('status_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    "SELECT key, value FROM meta WHERE key LIKE 'status_row_%' ORDER BY key",
     "BEGIN IMMEDIATE",
     "COMMIT",
     "DELETE FROM blobs WHERE expires IS NOT NULL AND expires <= ?1",

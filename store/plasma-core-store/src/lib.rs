@@ -117,10 +117,18 @@ pub struct QuiesceWrite {
 /// A-167: the decision, over (the slot's row, the caller key's journal).
 pub type QuiesceDecide<'a> = dyn FnMut(Option<&[u8]>, Option<&[u8]>) -> QuiesceWrite + 'a;
 
+/// A-253: the decision over a status row: the stored row in, the row to store out (`None` keeps it).
+pub type StatusDecide<'a> = dyn FnMut(Option<&[u8]>) -> Option<Vec<u8>> + 'a;
+
 /// The queue: inboxes, subscriptions and shared queues, with leases.
 ///
 /// Every method is atomic with respect to the others for the same channel.
 pub trait QueueStore {
+    /// A-253: read the status row of `agent`, ask `decide`, write what it returns, in one write
+    /// transaction. A status row is not a message: it never enters a queue or the ledger.
+    async fn status_apply(&mut self, agent: &str, decide: &mut StatusDecide<'_>) -> Result<(), StoreError>;
+    /// A-253: every status row, as (agent, row), ordered by agent.
+    async fn status_rows(&self) -> Result<Vec<(String, Vec<u8>)>, StoreError>;
     /// A-167: the quiesce row of `slot`, if any.
     async fn quiesce_row(&self, slot: &str) -> Result<Option<Vec<u8>>, StoreError>;
     /// A-167: read the row of `slot` and the journal of `key`, ask `decide`, write what it

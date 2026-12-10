@@ -187,7 +187,7 @@ fn authenticate_parsed<'a>(
     // step 4
     let vk = ed25519_dalek::VerifyingKey::from_bytes(&key.pk)
         .map_err(|_| Reject::new("bad_signature", "registry key bytes", false, claimed.clone()))?;
-    let aad = plasma_core_crypto::domain(bus_id, "req");
+    let aad = plasma_core_crypto::domain(bus_id, crate::request::request_purpose(request.op()));
     sign::verify(&sign1, &vk, &aad).map_err(|_| Reject::new("bad_signature", "signature", false, claimed.clone()))?;
     if request.snd != key.owner {
         return Err(Reject::new(

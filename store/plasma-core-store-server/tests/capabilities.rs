@@ -252,6 +252,10 @@ fn every_statement_the_server_serves_has_the_grants_this_table_names() {
         ("INSERT INTO meta(key, value) VALUES ('quiesce_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
         ("INSERT INTO meta(key, value) VALUES ('quiesce_journal_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
         ("DELETE FROM meta WHERE key = 'quiesce_row_' || ?1", &["meta:write"]),
+        // A-253 status rows
+        ("SELECT value FROM meta WHERE key = 'status_row_' || ?1", &["meta:read"]),
+        ("INSERT INTO meta(key, value) VALUES ('status_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
+        ("SELECT key, value FROM meta WHERE key LIKE 'status_row_%' ORDER BY key", &["meta:read"]),
         ("UPDATE fence SET prev = slot, slot = ?1, epoch = epoch + 1 WHERE id = 1 AND epoch = ?2 AND slot <> ?1", &["fence:write"]),
     ];
 
