@@ -154,6 +154,12 @@ impl Labels {
                     reserved: reserved.ok_or_else(|| "no reserved".to_string())?,
                     backup: backup.unwrap_or(None),
                 };
+                if !name_ok(k)
+                    || def.members.iter().any(|m| !name_ok(m))
+                    || def.backup.as_deref().is_some_and(|b| !name_ok(b))
+                {
+                    return Err("bad name".into());
+                }
                 if !def.reserved && def.members.is_empty() {
                     return Err("empty members on a non-reserved label".into());
                 }
@@ -255,26 +261,50 @@ impl Inputs {
             qa_of_rc: s(v, "qa_of_rc"),
             ..Default::default()
         };
-        i.target_s = v.get("target_s").and_then(Value::as_i64);
-        if let Some(a) = v.get("areas").and_then(Value::as_array) {
-            i.areas = a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        // fail closed: a present value of the wrong type is an error, never a silent drop
+        if let Some(x) = v.get("target_s") {
+            let n = x.as_i64().ok_or("target_s: an integer is required")?;
+            if n < 0 {
+                return Err("target_s: negative".to_string());
+            }
+            i.target_s = Some(n);
         }
-        if let Some(m) = v.get("agents").and_then(Value::as_object) {
+        if let Some(x) = v.get("areas") {
+            i.areas = str_list(x, "areas")?;
+        }
+        for k in ["parent_author", "builder_of_rc", "qa_of_rc"] {
+            if let Some(x) = v.get(k)
+                && !x.is_string()
+            {
+                return Err(format!("{k}: a string is required"));
+            }
+        }
+        if let Some(a) = v.get("agents") {
+            let m = a.as_object().ok_or("agents: an object is required")?;
             for (name, row) in m {
+                let idle_s = match row.get("idle_s") {
+                    None | Some(Value::Null) => None,
+                    Some(x) => match x.as_i64() {
+                        Some(n) if n >= 0 => Some(n),
+                        _ => return Err(format!("agents.{name}.idle_s: not a non-negative integer or null")),
+                    },
+                };
+                let p50_s = p50_field(row, name)?;
+                if p50_s.is_some_and(|n| n < 0) {
+                    return Err(format!("agents.{name}.p50_s: negative"));
+                }
                 i.load.insert(
                     name.clone(),
                     Load {
                         open_claims: num_u(row, name, "open_claims")?,
                         queued: num_u(row, name, "queued")?,
-                        idle_s: row.get("idle_s").and_then(Value::as_i64),
-                        p50_s: p50_field(row, name)?,
+                        idle_s,
+                        p50_s,
                     },
                 );
-                if let Some(a) = row.get("areas").and_then(Value::as_array) {
-                    i.holds.insert(
-                        name.clone(),
-                        a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
-                    );
+                if let Some(x) = row.get("areas") {
+                    i.holds
+                        .insert(name.clone(), str_list(x, &format!("agents.{name}.areas"))?);
                 }
             }
         }
@@ -290,8 +320,20 @@ impl Inputs {
                 i.presence.insert(name.clone(), p);
             }
         }
+        // a presence for an agent with no row applies to nobody: refuse it
+        if let Some(n) = i.presence.keys().find(|n| !i.load.contains_key(*n)) {
+            return Err(format!("presence.{n}: not an agent in the flow"));
+        }
         Ok(i)
     }
+}
+
+/// An array of strings, or an error naming `what`.
+fn str_list(x: &Value, what: &str) -> Result<Vec<String>, String> {
+    x.as_array()
+        .filter(|a| a.iter().all(Value::is_string))
+        .map(|a| a.iter().filter_map(|y| y.as_str().map(str::to_string)).collect())
+        .ok_or_else(|| format!("{what}: an array of strings is required"))
 }
 
 /// A flow snapshot older than this is refused: routing on stale load is a guess.
@@ -503,10 +545,10 @@ impl Decision {
             .collect();
         format!(
             "routed: label={} chosen={} table=[{}] reason={}",
-            self.label,
-            chosen,
-            table.join(","),
-            self.reason
+            clean(&self.label),
+            clean(&chosen),
+            clean(&table.join(",")),
+            clean(&self.reason)
         )
     }
 
@@ -709,6 +751,21 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
 }
 
 /// "next: label:<name>" on a DONE line: exactly one label token, nothing else on that item.
+/// A log field with every control or non-ASCII character made `_`: one line, no delimiters.
+fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '_' })
+        .collect()
+}
+
+/// A label key, member or backup name: 1 to 64 bytes of `[A-Za-z0-9_.-]`.
+fn name_ok(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 64
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 pub fn parse_next_label(line: &str) -> Result<String, &'static str> {
     // the handoff line writes `Next:`; a DONE line may write `next:`
     let at = line.to_ascii_lowercase().find("next:").ok_or("no next:")?;
@@ -722,6 +779,8 @@ pub fn parse_next_label(line: &str) -> Result<String, &'static str> {
             let n = n.trim_end_matches([',', ';', '.', '|']);
             if n.is_empty() {
                 Err("empty label")
+            } else if n.len() > 64 {
+                Err("label too long")
             } else if n
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
@@ -948,6 +1007,54 @@ mod tests {
         i.presence.insert("c".into(), Presence::Absent);
         let d = resolve(&lab(), "builder", &i);
         assert_eq!(d.outcome, Outcome::Refuse("no_flow_row:b".into()));
+    }
+
+    #[test]
+    fn p3e1_from_json_is_strict_like_from_api_flow() {
+        let row = json!({"open_claims": 0, "queued": 0, "idle_s": 5, "p50_s": 1});
+        let ok = json!({"agents": {"a": row.clone()}, "areas": ["x"], "target_s": 10});
+        assert!(Inputs::from_json(&ok).is_ok());
+        for bad in [
+            json!({"agents": {"a": row.clone()}, "areas": "x"}),
+            json!({"agents": {"a": row.clone()}, "areas": [1]}),
+            json!({"agents": {"a": row.clone()}, "target_s": "10"}),
+            json!({"agents": {"a": row.clone()}, "target_s": -1}),
+            json!({"agents": {"a": row.clone()}, "parent_author": 7}),
+            json!({"agents": {"a": {"open_claims": 0, "queued": 0, "idle_s": -3, "p50_s": 1}}}),
+            json!({"agents": {"a": {"open_claims": 0, "queued": 0, "idle_s": 5, "p50_s": -1}}}),
+            json!({"agents": {"a": {"open_claims": 0, "queued": 0, "idle_s": "x", "p50_s": 1}}}),
+            json!({"agents": {"a": {"open_claims": 0, "queued": 0, "idle_s": 5, "p50_s": 1, "areas": "x"}}}),
+            json!({"agents": [1]}),
+            json!({"agents": {"a": row.clone()}, "presence": {"ghost": "present"}}),
+        ] {
+            assert!(Inputs::from_json(&bad).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn p3e2_done_line_label_is_capped_at_64() {
+        let ok = format!("DONE | Next: label:{}", "a".repeat(64));
+        assert!(parse_next_label(&ok).is_ok());
+        let long = format!("DONE | Next: label:{}", "a".repeat(65));
+        assert_eq!(parse_next_label(&long), Err("label too long"));
+    }
+
+    #[test]
+    fn p3e3_names_are_checked_and_log_line_is_one_clean_line() {
+        let y = |k: &str, m: &str, b: &str| {
+            format!(
+                "version: 1\nlabels:\n  {k}: {{members: [{m}], exclude: [], gate: false, reserved: false, backup: {b}}}\n"
+            )
+        };
+        assert!(Labels::parse(&y("ok", "a", "null")).is_ok());
+        assert!(Labels::parse(&y("ok", "a\u{1b}b", "null")).is_err());
+        assert!(Labels::parse(&y("ok", "a;b", "null")).is_err());
+        assert!(Labels::parse(&y("o=k", "a", "null")).is_err());
+        assert!(Labels::parse(&y("ok", &"a".repeat(65), "null")).is_err());
+        let mut d = resolve(&lab(), "builder", &inp(&[("a", 0, 0, 5, 0)]));
+        d.reason = "x\ny\u{1b}[0m".into();
+        let l = d.log_line();
+        assert!(!l.contains('\n') && !l.contains('\u{1b}'), "{l:?}");
     }
 
     #[test]
