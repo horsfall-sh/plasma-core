@@ -899,7 +899,7 @@ mod tests {
 
     #[test]
     fn work_arguments_become_refs_and_gaps_are_named() {
-        let w = |kind, v: Value| work_refs(&args(v.clone()), kind, "me", refs_of(&args(v)).unwrap());
+        let w = |kind, v: Value| refs_of(&args(v.clone())).and_then(|refs| work_refs(&args(v), kind, "me", refs));
         let get = |r: &[(String, String)], k: &str| r.iter().find(|(rk, _)| rk == k).map(|(_, v)| v.clone());
         // a handoff with all three: refs ask, reply, due; nothing missing
         let r = w(
