@@ -302,3 +302,52 @@ fn the_drain_hold_fault_holds_the_drain_between_its_markers() {
     };
     assert!(at("end") - at("start") >= 300, "{err}");
 }
+
+#[test]
+fn a_second_quiesce_while_one_holds_the_gate_is_deferred_busy_until_resumed() {
+    let gate = Gate::new(None);
+    gate.quiesce(&plan(100, 100, 0), || true).unwrap();
+    // Two callers cannot both stop and reopen the lanes under each other.
+    assert_eq!(gate.quiesce(&plan(100, 100, 0), || true).unwrap_err(), Deferred::Busy);
+    gate.resume();
+    gate.quiesce(&plan(100, 100, 0), || true).expect("free after resume");
+}
+
+#[test]
+fn concurrent_quiesces_let_exactly_one_through() {
+    let gate = Arc::new(Gate::new(None));
+    let wins: usize = (0..8)
+        .map(|_| {
+            let g = gate.clone();
+            thread::spawn(move || g.quiesce(&plan(50, 50, 0), || true).is_ok())
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| usize::from(h.join().unwrap()))
+        .sum();
+    assert_eq!(wins, 1);
+}
+
+struct Boom;
+impl Dispatch for Boom {
+    fn call(&mut self, _m: &str, _p: Value) -> Result<Value, RpcError> {
+        panic!("dispatcher panic");
+    }
+}
+
+#[test]
+fn a_panicking_call_gives_its_busy_count_back_so_a_drain_does_not_wait_for_it() {
+    let gate = Arc::new(Gate::new(None));
+    let (a, b) = UnixStream::pair().unwrap();
+    let g = gate.clone();
+    let h = thread::spawn(move || {
+        let w = a.try_clone().unwrap();
+        serve_gated(&g, Lane::Socket, &mut Boom, &a, w)
+    });
+    (&b).write_all(req(1, "x", json!({})).as_bytes()).unwrap();
+    let _ = h.join(); // the panic, or an error: either way the call is over
+    let t = Instant::now();
+    gate.quiesce(&plan(100, 1500, 0), || true)
+        .expect("no call in flight, so no drain wait");
+    assert!(t.elapsed() < Duration::from_millis(1000), "drained at once");
+}
