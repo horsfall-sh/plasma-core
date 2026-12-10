@@ -818,10 +818,9 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
                 .items
                 .iter()
                 .find(|i| matches!(i.kind, Kind::Request | Kind::Urgent | Kind::Handoff))
+                && let Err(e) = sg.task_seen(&it.txn)
             {
-                if let Err(e) = sg.task_seen(&it.txn) {
-                    eprintln!("plasma-core-sidecar: status_set on pickup refused: {e}");
-                }
+                eprintln!("plasma-core-sidecar: status_set on pickup refused: {e}");
             }
             Ok(Output::items(render::fenced(&p.items, now), extra))
         }

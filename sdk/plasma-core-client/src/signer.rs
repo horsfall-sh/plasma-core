@@ -1283,9 +1283,12 @@ impl<L: BusLink> Signer<L> {
                 now,
             )?;
             let r = self.ask("status_set", &req, now);
-            // Marked sent even when the bus did not answer: the next due row is the refresh,
-            // not a retry storm (cap: one send per row per period).
-            self.health.status_sent = Some((row.0, row.1, now));
+            // Marked sent only when the bus answered (a refusal is still an answer). A link that
+            // is down leaves the row due, so the next check-in, at most one per
+            // CHECKIN_PERIOD_S, is the probe that finds the bus again and owes the flush.
+            if !matches!(r, Err(Error::Bus(bus::Error::Http(_)))) {
+                self.health.status_sent = Some((row.0, row.1, now));
+            }
             r
         } else {
             Ok(Value::Null)
