@@ -168,6 +168,24 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+/// The stored `schema_version`, written as an integer or as text/blob digits.
+fn read_schema_version(conn: &Connection) -> Result<Option<i64>, Error> {
+    conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
+        r.get::<_, rusqlite::types::Value>(0)
+    })
+    .optional()
+    .map_err(db)?
+    .map(|v| match v {
+        rusqlite::types::Value::Integer(i) => Ok(i),
+        rusqlite::types::Value::Text(t) => t.parse::<i64>().map_err(|_| Error::Db("schema_version".into())),
+        rusqlite::types::Value::Blob(b) => String::from_utf8_lossy(&b)
+            .parse::<i64>()
+            .map_err(|_| Error::Db("schema_version".into())),
+        _ => Err(Error::Db("schema_version".into())),
+    })
+    .transpose()
+}
+
 fn db(e: rusqlite::Error) -> Error {
     Error::Db(e.to_string())
 }
@@ -836,25 +854,16 @@ impl Journal {
             c.execute_batch(SCHEMA).map_err(db)?;
             c
         };
+        // A-201: a newer schema is refused BEFORE any migration step touches it.
+        if let Some(v) = read_schema_version(&conn)?
+            && v > SCHEMA_VERSION
+        {
+            return Err(Error::SchemaVersion(v));
+        }
         if !inspect {
             migrate(&conn)?;
         }
-        // the value may have been written as an integer or as text/blob digits
-        let version: Option<i64> = conn
-            .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
-                r.get::<_, rusqlite::types::Value>(0)
-            })
-            .optional()
-            .map_err(db)?
-            .map(|v| match v {
-                rusqlite::types::Value::Integer(i) => Ok(i),
-                rusqlite::types::Value::Text(t) => t.parse::<i64>().map_err(|_| Error::Db("schema_version".into())),
-                rusqlite::types::Value::Blob(b) => String::from_utf8_lossy(&b)
-                    .parse::<i64>()
-                    .map_err(|_| Error::Db("schema_version".into())),
-                _ => Err(Error::Db("schema_version".into())),
-            })
-            .transpose()?;
+        let version = read_schema_version(&conn)?;
         match version {
             // A read-only open writes nothing, so a journal no writer initialised is refused.
             None if read_only => return Err(Error::Db("journal has no schema_version".into())),

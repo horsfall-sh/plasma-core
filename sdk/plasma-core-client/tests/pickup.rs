@@ -1031,8 +1031,16 @@ fn a_step_for_a_transaction_on_another_bus_is_refused_not_a_gap() {
     assert_eq!(picked.items.len(), 1, "{picked:?}");
     assert_eq!(picked.items[0].txn, ours.to_vec());
     let row = bob.journal().txn(&theirs).unwrap().unwrap();
-    assert_eq!((row.last_step, row.bus_id.as_str()), (1, "otherbus"), "the other bus's chain did not move");
-    assert_eq!(bob.journal().txn(&ours).unwrap().unwrap().bus_id, "", "this journal is not adopted here");
+    assert_eq!(
+        (row.last_step, row.bus_id.as_str()),
+        (1, "otherbus"),
+        "the other bus's chain did not move"
+    );
+    assert_eq!(
+        bob.journal().txn(&ours).unwrap().unwrap().bus_id,
+        "",
+        "this journal is not adopted here"
+    );
 }
 
 /// A-139 S10: a step stays on its transaction's bus. A send into a transaction held on another
@@ -1052,4 +1060,37 @@ fn a_send_into_a_transaction_on_another_bus_is_refused_before_signing() {
     assert_eq!(err.code(), "txn_other_bus");
     let row = bob.journal().txn(&txn).unwrap().unwrap();
     assert_eq!((row.my_last_seq, row.my_hwm), (0, 0), "nothing was reserved");
+}
+
+/// A-201: an ordinary `rcpt=true` step on a transaction this signer abandoned must not stop the
+/// pickup. The receipt is skipped (nothing is signed on an abandoned txn), the item still
+/// reaches the agent, the second item in the batch is delivered, and a redelivery repeats no
+/// error.
+#[test]
+fn a_receipt_step_on_an_abandoned_txn_does_not_stop_the_batch() {
+    let w = world("pickup-abandoned-rcpt");
+    let mut alice = signer(&w, "alice", 1);
+    let txn = alice.txn_open(Some("ask"), &["alice", "bob"]).unwrap();
+    alice
+        .send(
+            "bob",
+            Kind::Request,
+            b"please confirm",
+            SendOpts {
+                txn: Some(txn),
+                deadline: Some(T0 + 3600),
+                receipt: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    alice.send("bob", Kind::Fyi, b"second", Default::default()).unwrap();
+
+    let mut bob = signer(&w, "bob", 2);
+    bob.journal_mut().abandon_txn(&txn, T0).unwrap();
+    let before = ledger_len(&w);
+    let picked = bob.pickup(8, 0).expect("one abandoned txn must not fail the batch");
+    assert_eq!(picked.items.len(), 2, "both items are delivered");
+    assert!(picked.rejected.is_empty(), "nothing is rejected: {:?}", picked.rejected);
+    assert_eq!(ledger_len(&w), before, "bob signed nothing on the abandoned txn");
 }

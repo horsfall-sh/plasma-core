@@ -2895,13 +2895,23 @@ impl<L: BusLink> Signer<L> {
             .journal
             .txn(&received.txn)?
             .ok_or(Error::State("no transaction row for a receipt"))?;
+        // A-201: a receipt is owed only on a live chain this signer has not already moved past.
+        // An abandoned txn (a burned reservation), a number reserved at or past the step after
+        // the one received, or a step whose successor does not fit an i64 each mean "nothing to
+        // sign": the item still reaches the agent, and a redelivery repeats nothing. Returning
+        // an error here would stop the whole pickup batch on an ordinary rcpt=true step.
+        if row.abandoned || row.my_hwm > received.step {
+            return Ok(());
+        }
+        let Some(step) = received.step.checked_add(1).filter(|s| i64::try_from(*s).is_ok()) else {
+            return Ok(());
+        };
         if self.journal.seq_in_doubt(&received.txn)?.is_some() {
             // No receipt while a number is in doubt: it would be signed with a number that may
             // be wrong, and the item must still reach the agent.
             return Ok(());
         }
-        let step = received.step + 1;
-        let seq = row.my_last_seq + 1;
+        let seq = row.my_last_seq.saturating_add(1);
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce)?;
         let header = Header {

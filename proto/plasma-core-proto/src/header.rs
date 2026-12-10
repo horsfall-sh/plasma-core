@@ -517,7 +517,9 @@ impl Header {
             (_, Rcp::Topic(k)) if !topic::valid_key(k) => return Err(Error::header("rcp")),
             _ => {}
         }
-        if self.step == 0 {
+        // A-201: a step is stored as an i64 and the next one is step + 1, so a step above i64::MAX
+        // is not a step.
+        if self.step == 0 || self.step > i64::MAX as u64 {
             return Err(Error::header("step"));
         }
         if self.seq == 0 || self.seq > self.step {
@@ -637,6 +639,17 @@ pub(crate) mod tests {
             assert!(seen.contains(s), "Kind::ALL leaves out {s}");
         }
         assert_eq!(Kind::parse("ack"), None);
+    }
+
+    /// A-201: a step above i64::MAX is not a step (the next one would not fit).
+    #[test]
+    fn a_huge_step_is_refused() {
+        let mut h = Header::sample();
+        h.step = i64::MAX as u64 + 1;
+        h.seq = 1;
+        assert!(h.validate().is_err(), "step above i64::MAX is refused");
+        h.step = i64::MAX as u64;
+        assert!(h.validate().is_ok(), "the largest storable step is still valid");
     }
 
     pub(crate) fn sample() -> Header {

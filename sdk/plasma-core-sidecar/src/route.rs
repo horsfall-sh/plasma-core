@@ -308,7 +308,11 @@ impl Inputs {
                 }
             }
         }
-        if let Some(m) = v.get("presence").and_then(Value::as_object) {
+        if let Some(pv) = v.get("presence") {
+            // A-201: a presence that is not an object is refused, not skipped.
+            let Some(m) = pv.as_object() else {
+                return Err("presence: not an object".to_string());
+            };
             for (name, p) in m {
                 let p = match p.as_str() {
                     Some("present") => Presence::Present,
@@ -997,6 +1001,16 @@ mod tests {
         );
         let d = resolve(&lab(), "builder", &i);
         assert!(d.chosen().is_some() && d.reason.contains("presence unknown"));
+    }
+
+    #[test]
+    fn a201_a_presence_that_is_not_an_object_is_refused() {
+        let row = json!({"open_claims": 0, "queued": 0, "idle_s": 5, "p50_s": 1});
+        let bad = json!({"agents": {"a": row}, "areas": ["x"], "target_s": 10, "presence": "present"});
+        assert!(
+            Inputs::from_json(&bad).is_err(),
+            "a string presence is refused, not skipped"
+        );
     }
 
     #[test]
