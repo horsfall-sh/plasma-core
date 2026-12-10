@@ -844,7 +844,7 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             };
             let path = req_str(m, "labels_path")?;
             let text =
-                std::fs::read_to_string(path).map_err(|e| RpcError::params(format!("labels_path: {}", e.kind())))?;
+                crate::route::read_labels_file(path).map_err(|e| RpcError::params(format!("labels_path: {e}")))?;
             let labels = crate::route::Labels::parse(&text).map_err(|e| RpcError::params(format!("labels: {e}")))?;
             let flow = m
                 .get("flow")

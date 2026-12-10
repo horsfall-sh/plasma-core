@@ -57,7 +57,7 @@ fn list(v: &str) -> Result<Vec<String>, String> {
     let inner = v
         .strip_prefix('[')
         .and_then(|x| x.strip_suffix(']'))
-        .ok_or_else(|| format!("not a list: {v}"))?;
+        .ok_or_else(|| "not a list".to_string())?;
     Ok(split_top(inner)
         .into_iter()
         .map(unq)
@@ -67,12 +67,16 @@ fn list(v: &str) -> Result<Vec<String>, String> {
 
 /// Exactly `true` or `false`; anything else (True, yes, 1, a typo) is a parse
 /// error, so a typo can never turn a reserved label routable.
-fn parse_bool(label: &str, field: &str, v: &str) -> Result<bool, String> {
+fn parse_bool(field: &str, v: &str) -> Result<bool, String> {
     match v {
         "true" => Ok(true),
         "false" => Ok(false),
-        other => Err(format!("{label}: {field} must be true or false, got {other}")),
+        _ => Err(format!("{field} must be true or false")),
     }
+}
+
+fn has_dup(v: &[String]) -> bool {
+    v.iter().enumerate().any(|(i, a)| v[..i].contains(a))
 }
 
 fn exclude_ok(e: &str) -> bool {
@@ -81,11 +85,19 @@ fn exclude_ok(e: &str) -> bool {
 }
 
 impl Labels {
+    /// Errors name a line number and a fixed reason only. They never echo file content: the
+    /// error travels back in the RPC, so echoing would turn a wrong `labels_path` into an oracle.
     pub fn parse(text: &str) -> Result<Labels, String> {
+        let mut lineno = 0usize;
+        Labels::parse_inner(text, &mut lineno).map_err(|e| format!("line {lineno}: {e}"))
+    }
+
+    fn parse_inner(text: &str, lineno: &mut usize) -> Result<Labels, String> {
         let mut default_exclude = vec![];
         let mut labels = BTreeMap::new();
         let (mut in_labels, mut in_defaults, mut version) = (false, false, false);
         for raw in text.lines() {
+            *lineno += 1;
             let line = raw.split('#').next().unwrap_or("");
             if line.trim().is_empty() {
                 continue;
@@ -96,66 +108,71 @@ impl Labels {
                 in_defaults = line.trim_end() == "defaults:";
                 if let Some(v) = line.strip_prefix("version:") {
                     if v.trim() != "1" {
-                        return Err(format!("unsupported version {}", v.trim()));
+                        return Err("unsupported version".into());
                     }
                     version = true;
                 } else if !in_labels && !in_defaults {
-                    return Err(format!("unknown top-level key: {}", line.trim()));
+                    return Err("unknown top-level key".into());
                 }
                 continue;
             }
-            let (k, v) = line
-                .trim()
-                .split_once(':')
-                .ok_or_else(|| format!("bad line: {}", line.trim()))?;
+            let (k, v) = line.trim().split_once(':').ok_or_else(|| "bad line".to_string())?;
             let (k, v) = (k.trim(), v.trim());
             if in_defaults {
                 match k {
-                    "exclude" => default_exclude = list(v)?,
+                    "exclude" => {
+                        default_exclude = list(v)?;
+                        if default_exclude.iter().any(|e| !exclude_ok(e)) {
+                            return Err("bad exclude".into());
+                        }
+                    }
                     "backup_after" | "stall" => {}
-                    _ => return Err(format!("unknown defaults key: {k}")),
+                    _ => return Err("unknown defaults key".into()),
                 }
             } else if in_labels {
                 let body = v
                     .strip_prefix('{')
                     .and_then(|x| x.strip_suffix('}'))
-                    .ok_or_else(|| format!("{k}: not a map"))?;
+                    .ok_or_else(|| "label is not a map".to_string())?;
                 let (mut members, mut exclude, mut gate, mut reserved, mut backup) = (None, None, None, None, None);
                 for kv in split_top(body) {
-                    let (fk, fv) = kv.split_once(':').ok_or_else(|| format!("{k}: bad field {kv}"))?;
+                    let (fk, fv) = kv.split_once(':').ok_or_else(|| "bad field".to_string())?;
                     let fv = fv.trim();
                     match fk.trim() {
                         "members" => members = Some(list(fv)?),
                         "exclude" => exclude = Some(list(fv)?),
-                        "gate" => gate = Some(parse_bool(k, "gate", fv)?),
-                        "reserved" => reserved = Some(parse_bool(k, "reserved", fv)?),
+                        "gate" => gate = Some(parse_bool("gate", fv)?),
+                        "reserved" => reserved = Some(parse_bool("reserved", fv)?),
                         "backup" => backup = Some(if fv == "null" { None } else { Some(unq(fv)) }),
-                        other => return Err(format!("{k}: unknown field {other}")),
+                        _ => return Err("unknown field".into()),
                     }
                 }
                 let def = LabelDef {
-                    members: members.ok_or_else(|| format!("{k}: no members"))?,
+                    members: members.ok_or_else(|| "no members".to_string())?,
                     exclude: exclude.unwrap_or_default(),
-                    gate: gate.ok_or_else(|| format!("{k}: no gate"))?,
-                    reserved: reserved.ok_or_else(|| format!("{k}: no reserved"))?,
+                    gate: gate.ok_or_else(|| "no gate".to_string())?,
+                    reserved: reserved.ok_or_else(|| "no reserved".to_string())?,
                     backup: backup.unwrap_or(None),
                 };
                 if !def.reserved && def.members.is_empty() {
-                    return Err(format!("{k}: empty members on a non-reserved label"));
+                    return Err("empty members on a non-reserved label".into());
                 }
                 if let Some(b) = &def.backup
                     && !def.members.contains(b)
                 {
-                    return Err(format!("{k}: backup {b} is not a member"));
+                    return Err("backup is not a member".into());
                 }
-                if let Some(bad) = def.exclude.iter().find(|e| !exclude_ok(e)) {
-                    return Err(format!("{k}: bad exclude {bad}"));
+                if def.exclude.iter().any(|e| !exclude_ok(e)) {
+                    return Err("bad exclude".into());
+                }
+                if has_dup(&def.members) {
+                    return Err("duplicate member".into());
                 }
                 if labels.insert(k.to_string(), def).is_some() {
-                    return Err(format!("duplicate label {k}"));
+                    return Err("duplicate label".into());
                 }
             } else {
-                return Err(format!("stray line: {}", line.trim()));
+                return Err("stray line".into());
             }
         }
         if !version {
@@ -203,7 +220,18 @@ pub struct Inputs {
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
-    v.get(k).and_then(Value::as_str).map(str::to_string)
+    // an empty or blank role input is absent, so the fail-closed check sees it
+    v.get(k)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string)
+}
+
+fn num_u(row: &Value, name: &str, k: &str) -> Result<u64, String> {
+    row.get(k)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("agents.{name}.{k}: missing or not a non-negative integer"))
 }
 
 impl Inputs {
@@ -224,10 +252,14 @@ impl Inputs {
                 i.load.insert(
                     name.clone(),
                     Load {
-                        open_claims: row.get("open_claims").and_then(Value::as_u64).unwrap_or(0),
-                        queued: row.get("queued").and_then(Value::as_u64).unwrap_or(0),
+                        open_claims: num_u(row, name, "open_claims")?,
+                        queued: num_u(row, name, "queued")?,
                         idle_s: row.get("idle_s").and_then(Value::as_i64),
-                        p50_s: row.get("p50_s").and_then(Value::as_i64),
+                        p50_s: Some(
+                            row.get("p50_s")
+                                .and_then(Value::as_i64)
+                                .ok_or_else(|| format!("agents.{name}.p50_s: missing or not an integer"))?,
+                        ),
                     },
                 );
                 if let Some(a) = row.get("areas").and_then(Value::as_array) {
@@ -366,6 +398,9 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
             "author-of(parent)" => i.parent_author.is_none(),
             "builder-of(rc)" => i.builder_of_rc.is_none(),
             "qa-of(rc)" => i.qa_of_rc.is_none(),
+            x if x.contains('(') => {
+                return Decision::refuse(label, &format!("unknown_role_token:{x}"), gate, backup, vec![]);
+            }
             _ => false,
         };
         if missing {
@@ -505,6 +540,7 @@ pub fn parse_next_label(line: &str) -> Result<String, &'static str> {
     // the handoff line writes `Next:`; a DONE line may write `next:`
     let at = line.to_ascii_lowercase().find("next:").ok_or("no next:")?;
     let rest = &line[at + "next:".len()..];
+    let rest = rest.split('|').next().unwrap_or("");
     let toks: Vec<&str> = rest.split_whitespace().filter(|t| t.starts_with("label:")).collect();
     match toks.as_slice() {
         [] => Err("no label"),
@@ -524,6 +560,32 @@ pub fn parse_next_label(line: &str) -> Result<String, &'static str> {
         }
         _ => Err("more than one label"),
     }
+}
+
+/// Largest `labels.yaml` the resolver will read.
+pub const LABELS_MAX_BYTES: u64 = 64 * 1024;
+
+/// Read a labels file for `bus_route`. Fails closed: the resolved path must be a regular
+/// file named exactly `labels.yaml`, at most `LABELS_MAX_BYTES`, valid UTF-8. Errors are
+/// fixed words and never carry file content.
+pub fn read_labels_file(path: &str) -> Result<String, &'static str> {
+    use std::io::Read;
+    let p = std::fs::canonicalize(path).map_err(|_| "cannot resolve")?;
+    if p.file_name().and_then(|n| n.to_str()) != Some("labels.yaml") {
+        return Err("not named labels.yaml");
+    }
+    let f = std::fs::File::open(&p).map_err(|_| "cannot open")?;
+    if !f.metadata().map_err(|_| "cannot stat")?.is_file() {
+        return Err("not a regular file");
+    }
+    let mut buf = Vec::new();
+    f.take(LABELS_MAX_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "cannot read")?;
+    if buf.len() as u64 > LABELS_MAX_BYTES {
+        return Err("too large");
+    }
+    String::from_utf8(buf).map_err(|_| "not utf-8")
 }
 
 #[cfg(test)]
@@ -764,5 +826,124 @@ mod tests {
     fn the_shipped_shape_parses() {
         let t = "version: 1\ndefaults:\n  exclude: [agent-x]\n  stall: {offered_m1: 1h, to_hand: 4h}\nlabels:\n  money: {members: [], exclude: [], gate: true, reserved: true, backup: null}   # never routed\n";
         assert!(Labels::parse(t).is_ok());
+    }
+
+    // ---- A-243 P3b fix batch (order 6b54aa0cec1f) ----
+
+    #[test]
+    fn f1_parse_errors_never_echo_file_content() {
+        let secret = "SECRETVALUE123";
+        for t in [
+            format!("{secret}\n"),
+            format!("version: {secret}\nlabels:\n"),
+            format!("version: 1\n{secret}: x\n"),
+            format!(
+                "version: 1\nlabels:\n  x: {{members: [a], exclude: [], gate: {secret}, reserved: false, backup: null}}\n"
+            ),
+            format!(
+                "version: 1\nlabels:\n  x: {{members: [a], exclude: [], gate: false, reserved: false, backup: null, {secret}: 1}}\n"
+            ),
+        ] {
+            let e = Labels::parse(&t).unwrap_err();
+            assert!(!e.contains(secret), "echoed: {e}");
+        }
+    }
+
+    #[test]
+    fn f2_empty_role_input_is_absent_and_refuses() {
+        let v = serde_json::json!({"parent_author": "", "builder_of_rc": "  ", "qa_of_rc": "q"});
+        let mut i = Inputs::from_json(&v).unwrap();
+        assert_eq!(i.parent_author, None);
+        assert_eq!(i.builder_of_rc, None);
+        i.load.insert(
+            "a".into(),
+            Load {
+                open_claims: 0,
+                queued: 0,
+                idle_s: Some(0),
+                p50_s: Some(0),
+            },
+        );
+        i.presence.insert("a".into(), Presence::Present);
+        let d = resolve(&lab(), "builder", &i);
+        assert!(matches!(d.outcome, Outcome::Refuse(_)), "{d:?}");
+    }
+
+    #[test]
+    fn f3_default_exclude_is_validated_and_unknown_token_refuses() {
+        let bad = "version: 1\ndefaults:\n  exclude: [\"wat(parent)\"]\nlabels:\n  x: {members: [a], exclude: [], gate: false, reserved: false, backup: null}\n";
+        assert!(Labels::parse(bad).is_err());
+        let mut l = lab();
+        l.labels.get_mut("builder").unwrap().exclude = vec!["wat(parent)".into()];
+        let d = resolve(
+            &l,
+            "builder",
+            &inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]),
+        );
+        assert!(matches!(d.outcome, Outcome::Refuse(_)), "{d:?}");
+    }
+
+    #[test]
+    fn f4_broken_agent_rows_are_errors_not_idle() {
+        for row in [
+            serde_json::json!({"queued": 0, "p50_s": 1}),
+            serde_json::json!({"open_claims": null, "queued": 0, "p50_s": 1}),
+            serde_json::json!({"open_claims": "0", "queued": 0, "p50_s": 1}),
+            serde_json::json!({"open_claims": 0, "p50_s": 1}),
+            serde_json::json!({"open_claims": 0, "queued": 0}),
+            serde_json::json!({"open_claims": 0, "queued": 0, "p50_s": "x"}),
+            serde_json::json!({"open_claims": -1, "queued": 0, "p50_s": 1}),
+        ] {
+            let v = serde_json::json!({"agents": {"a": row}});
+            assert!(Inputs::from_json(&v).is_err(), "{v}");
+        }
+        let ok = serde_json::json!({"agents": {"a": {"open_claims": 0, "queued": 0, "p50_s": 1}}});
+        assert!(Inputs::from_json(&ok).is_ok());
+    }
+
+    #[test]
+    fn f5_next_label_stops_at_pipe() {
+        assert!(parse_next_label("DONE x | next: kingsguard | taking: label:peer-reviewer").is_err());
+        assert_eq!(
+            parse_next_label("DONE x | next: label:a | taking: label:b").as_deref(),
+            Ok("a")
+        );
+    }
+
+    #[test]
+    fn f6_duplicate_members_rejected() {
+        let t =
+            "version: 1\nlabels:\n  x: {members: [a, a], exclude: [], gate: false, reserved: false, backup: null}\n";
+        assert!(Labels::parse(t).is_err());
+    }
+
+    #[test]
+    fn f1_labels_file_is_confined_and_capped() {
+        let d = std::env::temp_dir().join(format!("p3b-f1-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let ok = d.join("labels.yaml");
+        std::fs::write(&ok, Y).unwrap();
+        assert_eq!(read_labels_file(ok.to_str().unwrap()).as_deref(), Ok(Y));
+        // wrong basename: a secret-looking file is never opened
+        let other = d.join("secret.txt");
+        std::fs::write(&other, "SECRETVALUE123\n").unwrap();
+        assert_eq!(read_labels_file(other.to_str().unwrap()), Err("not named labels.yaml"));
+        // a symlink named labels.yaml that points elsewhere resolves to the target name
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let link = sub.join("labels.yaml");
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        assert_eq!(read_labels_file(link.to_str().unwrap()), Err("not named labels.yaml"));
+        // a directory named labels.yaml is not a regular file
+        let dd = d.join("dir").join("labels.yaml");
+        std::fs::create_dir_all(&dd).unwrap();
+        assert!(read_labels_file(dd.to_str().unwrap()).is_err());
+        // oversize
+        let big = d.join("big").join("labels.yaml");
+        std::fs::create_dir_all(big.parent().unwrap()).unwrap();
+        std::fs::write(&big, vec![b'a'; (LABELS_MAX_BYTES + 1) as usize]).unwrap();
+        assert_eq!(read_labels_file(big.to_str().unwrap()), Err("too large"));
+        assert!(read_labels_file(d.join("missing").join("labels.yaml").to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
