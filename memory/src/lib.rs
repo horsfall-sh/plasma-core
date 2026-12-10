@@ -72,7 +72,7 @@ async fn handle(req: Request) -> impl IntoResponse {
     let (h_id, h_entry, h_squire) = (header(H_IDENTITY), header(H_LEDGER_ENTRY), header(H_SQUIRE));
 
     // Route: MCP lives at /mcp (the trigger is a catch-all).
-    if path != "/mcp" {
+    if !path.ends_with("/mcp") {
         return resp(StatusCode::NOT_FOUND, "text/plain", "not found".into());
     }
     if !is_post {
