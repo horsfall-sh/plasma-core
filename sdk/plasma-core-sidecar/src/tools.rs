@@ -252,6 +252,20 @@ fn s_txn_open() -> Value {
 fn s_flush() -> Value {
     json!({"type": "object", "properties": {}, "additionalProperties": false})
 }
+fn s_status_set() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "state": {"enum": ["working", "idle", "blocked"]},
+            "ref": {"type": "string", "description": "task id, up to 64 characters of A-Z a-z 0-9 . _ -; leave out for idle"}
+        },
+        "required": ["state"],
+        "additionalProperties": false
+    })
+}
+fn s_status_summary() -> Value {
+    json!({"type": "object", "properties": {}, "additionalProperties": false})
+}
 
 fn s_route() -> Value {
     json!({
@@ -344,6 +358,18 @@ pub const TOOLS: &[Tool] = &[
         name: "bus_flush",
         description: "Resend anything queued while the bus was unreachable. Returns how many went out.",
         schema: s_flush,
+    },
+    Tool {
+        name: "bus_status_set",
+        description: "Set your own status row: working, idle or blocked, with a task id (none for idle). \
+                      Not a message: it is never delivered or ledgered and wakes no one.",
+        schema: s_status_set,
+    },
+    Tool {
+        name: "bus_status_summary",
+        description: "Counts of active, idle, blocked and silent agents, and one line per agent with its \
+                      state, task id and age. Not a message; wakes no one.",
+        schema: s_status_summary,
     },
 ];
 
@@ -876,6 +902,19 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             let d = crate::route::resolve(&labels, &label, &inputs);
             eprintln!("plasma-core-sidecar: {}", d.log_line());
             Ok(Output::data(d.to_json()))
+        }
+        "bus_status_set" => {
+            let state = plasma_core_proto::request::Status::parse(req_str(m, "state")?)
+                .filter(|s| *s != plasma_core_proto::request::Status::Paused)
+                .ok_or_else(|| RpcError::params("state must be working, idle or blocked"))?;
+            let r = opt_str(m, "ref")?.unwrap_or("");
+            sg.set_status(state, r).map_err(signer_err)?;
+            Ok(Output::data(json!({"state": state.as_str(), "ref": r})))
+        }
+        "bus_status_summary" => {
+            let v = sg.status_summary().map_err(signer_err)?;
+            let v = serde_json::to_value(&v).map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
+            Ok(Output::data(v))
         }
         "bus_flush" => {
             let n = sg.flush().map_err(signer_err)?;

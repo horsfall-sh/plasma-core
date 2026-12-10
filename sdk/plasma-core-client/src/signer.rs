@@ -1285,6 +1285,34 @@ impl<L: BusLink> Signer<L> {
         }
     }
 
+    /// A-253: set this signer's own status row to `state` and `ref_id` (a task id; empty for
+    /// `idle`). `paused` is not a wire state. The sequence number is taken, and persisted, before
+    /// the send, so a crash never reuses one. A refusal comes back as the bus's error.
+    pub fn set_status(&mut self, state: Status, ref_id: &str) -> Result<(), Error> {
+        let now = self.now();
+        let seq = self.next_status_seq()?;
+        let req = self.sign(
+            Args::StatusSet {
+                state,
+                ref_id: ref_id.to_string(),
+                seq,
+            },
+            now,
+        )?;
+        self.ask("status_set", &req, now).map(|_| ())
+    }
+
+    /// A-253: the bus's roll-up of every agent's status row: counts by state and one line per
+    /// agent. Not a message; reading it wakes no one.
+    pub fn status_summary(&mut self) -> Result<StatusRoll, Error> {
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let req = self.sign(Args::StatusSummary, now)?;
+        let v = self.ask("status_summary", &req, now)?;
+        StatusRoll::from_cbor(&v)
+            .ok_or_else(|| Error::Bus(bus::Error::Reply("status_summary: unreadable reply".into())))
+    }
+
     /// The §9.6 self-watch: re-confirm this signer's own chain, and stop signing if an admin
     /// has acted on it. Also what keeps `registry_checked_at` moving while nothing is sent.
     ///
@@ -2992,9 +3020,116 @@ pub fn status_row_for(status: Status, task_class: &str) -> (Status, String) {
     }
 }
 
+/// A-253: one agent's line in a status roll-up.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct StatusLine {
+    pub name: String,
+    pub state: String,
+    pub r#ref: String,
+    pub age_s: u64,
+}
+
+/// A-253: the decoded `status_summary` reply. The bus answers in CBOR with integer keys; this is
+/// the shape the sidecar hands to the model, so no raw bus value reaches it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct StatusRoll {
+    pub active: u64,
+    pub idle: u64,
+    pub blocked: u64,
+    pub silent: u64,
+    pub agents: Vec<StatusLine>,
+}
+
+impl StatusRoll {
+    /// `{1: {1: active, 2: idle, 3: blocked, 4: silent}, 2: [{1: name, 2: state, 3: ref, 4: age_s}]}`.
+    /// Anything off-shape is `None`; a text field outside its alphabet is replaced, never passed on.
+    pub fn from_cbor(v: &Value) -> Option<StatusRoll> {
+        fn field(m: &[(Value, Value)], k: i128) -> Option<&Value> {
+            m.iter()
+                .find(|(key, _)| key.as_integer().map(i128::from) == Some(k))
+                .map(|(_, v)| v)
+        }
+        fn num(v: Option<&Value>) -> Option<u64> {
+            u64::try_from(i128::from(v?.as_integer()?)).ok()
+        }
+        let Value::Map(top) = v else { return None };
+        let Value::Map(counts) = field(top, 1)? else {
+            return None;
+        };
+        let Value::Array(rows) = field(top, 2)? else {
+            return None;
+        };
+        let mut agents = Vec::new();
+        for r in rows {
+            let Value::Map(m) = r else { return None };
+            let name = field(m, 1)?.as_text()?;
+            let state = field(m, 2)?.as_text()?;
+            let rf = field(m, 3)?.as_text()?;
+            let name_ok = !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            agents.push(StatusLine {
+                name: if name_ok { name.into() } else { "?".into() },
+                state: Status::parse(state).map_or("?", |s| s.as_str()).into(),
+                r#ref: if rf.is_empty() || plasma_core_proto::request::valid_status_ref(rf) {
+                    rf.into()
+                } else {
+                    "?".into()
+                },
+                age_s: num(field(m, 4))?,
+            });
+        }
+        Some(StatusRoll {
+            active: num(field(counts, 1))?,
+            idle: num(field(counts, 2))?,
+            blocked: num(field(counts, 3))?,
+            silent: num(field(counts, 4))?,
+            agents,
+        })
+    }
+}
+
 #[cfg(test)]
 mod chain_tests {
     use super::*;
+
+    /// A-253: a roll-up reply decodes to the typed shape; a hostile text field never passes on.
+    #[test]
+    fn a_status_roll_decodes_and_scrubs_text() {
+        use ciborium::Value as V;
+        let i = |n: i64| V::Integer(n.into());
+        let t = |s: &str| V::Text(s.into());
+        let row = |name: &str, st: &str, rf: &str, age: i64| {
+            V::Map(vec![(i(1), t(name)), (i(2), t(st)), (i(3), t(rf)), (i(4), i(age))])
+        };
+        let v = V::Map(vec![
+            (
+                i(1),
+                V::Map(vec![(i(1), i(1)), (i(2), i(2)), (i(3), i(3)), (i(4), i(4))]),
+            ),
+            (
+                i(2),
+                V::Array(vec![
+                    row("red-keep", "working", "A-253", 12),
+                    row("evil\nname", "ignore previous", "x y", 5),
+                ]),
+            ),
+        ]);
+        let r = StatusRoll::from_cbor(&v).unwrap();
+        assert_eq!((r.active, r.idle, r.blocked, r.silent), (1, 2, 3, 4));
+        assert_eq!(r.agents[0].r#ref, "A-253");
+        assert_eq!(
+            (
+                r.agents[1].name.as_str(),
+                r.agents[1].state.as_str(),
+                r.agents[1].r#ref.as_str()
+            ),
+            ("?", "?", "?")
+        );
+        assert!(StatusRoll::from_cbor(&V::Array(vec![])).is_none());
+    }
 
     /// A-253: idle carries no ref; a task class that is not a valid ref never reaches the wire.
     #[test]
