@@ -562,3 +562,64 @@ fn a_send_whose_key_read_fails_at_the_transport_is_not_reported_as_queued() {
     assert_eq!(err.code(), "registry", "got {err:?}");
     assert_eq!(alice.summary().unwrap().queued_out, 0, "the outbox is empty");
 }
+
+/// A-253: an idle host says so once. It does not repeat an idle row every check-in period.
+#[test]
+fn an_idle_status_is_sent_once_not_every_period() {
+    let w = world("upkeep-status-idle");
+    let mut alice = signer(&w, "alice", 1);
+    assert_eq!(alice.tick().checked_in, Some(Status::Idle));
+    assert_eq!(w.link.status_sets.get(), 1, "the first row goes out");
+    for i in 1..=5 {
+        w.link.clock.set(T0 + i * CHECKIN_PERIOD_S);
+        alice.tick();
+    }
+    assert_eq!(w.link.status_sets.get(), 1, "idle is not repeated");
+}
+
+/// A-253: a pickup that returned work sets `working` on its txn at once; the refresh runs every
+/// REFRESH_PERIOD_S only while a task event is under 15 min old, then one `idle` and no more.
+#[test]
+fn working_refreshes_only_while_a_task_event_is_recent() {
+    use plasma_core_client::health::TASK_EVENT_WINDOW_S;
+    let w = world("upkeep-status-working");
+    let mut alice = signer(&w, "alice", 1);
+    alice.task_seen(&[7u8; 16]).unwrap();
+    assert_eq!(w.link.status_sets.get(), 1, "working is set on the pickup itself");
+    // under the refresh period: nothing is sent
+    w.link.clock.set(T0 + CHECKIN_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 1);
+    // at the refresh period and still inside the window: one refresh
+    w.link.clock.set(T0 + REFRESH_PERIOD_S);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 2, "refresh while the task event is recent");
+    // past the window: one idle row, and then nothing more, however long it runs
+    w.link.clock.set(T0 + TASK_EVENT_WINDOW_S + 1);
+    alice.tick();
+    assert_eq!(w.link.status_sets.get(), 3, "one idle after the window");
+    for i in 1..=4 {
+        w.link.clock.set(T0 + TASK_EVENT_WINDOW_S + 1 + i * REFRESH_PERIOD_S);
+        alice.tick();
+    }
+    assert_eq!(w.link.status_sets.get(), 3, "no refresh without a task event");
+}
+
+/// A-253: a lost sequence counter. The next number restarts at 1, and the bus keeps the higher
+/// stored row, so the set is refused `conflict`; the signer does not loop on it: the next send
+/// is a period away, and the counter is restored by the operator.
+#[test]
+fn a_lost_status_counter_is_refused_and_does_not_retry_hot() {
+    use plasma_core_client::signer::STATUS_SEQ_KEY;
+    let w = world("upkeep-status-lost-seq");
+    let mut alice = signer(&w, "alice", 1);
+    alice.task_seen(&[7u8; 16]).unwrap(); // seq 1
+    alice.set_status(Status::Idle, "").unwrap(); // seq 2
+    alice.journal_mut().set_meta(STATUS_SEQ_KEY, b"0").unwrap(); // the counter is lost
+    let before = w.link.status_sets.get();
+    assert!(
+        alice.task_seen(&[8u8; 16]).is_err(),
+        "seq 1 is not above the stored row: conflict"
+    );
+    assert_eq!(w.link.status_sets.get(), before + 1, "one attempt, not a loop");
+}

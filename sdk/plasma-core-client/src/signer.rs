@@ -1268,11 +1268,28 @@ impl<L: BusLink> Signer<L> {
             self.health.status(now)
         };
         let task_class = self.health.task_class.clone();
-        // A-253: the old `checkin` op is deprecated; the presence row is a `status_set`.
-        let (state, ref_id) = status_row_for(status, &task_class);
-        let seq = self.next_status_seq()?;
-        let req = self.sign(Args::StatusSet { state, ref_id, seq }, now)?;
-        let answered = self.ask("status_set", &req, now);
+        // A-253: the old `checkin` op is deprecated; the presence row is a `status_set`, sent
+        // only when it changes or a non-idle row is due its refresh (10 min), and the refresh
+        // runs only while a task event was seen in the last 15 min.
+        let row = self.health.wire_status(now, self.halted.is_some());
+        let answered = if self.health.status_send_due(&row, now) {
+            let seq = self.next_status_seq()?;
+            let req = self.sign(
+                Args::StatusSet {
+                    state: row.0,
+                    ref_id: row.1.clone(),
+                    seq,
+                },
+                now,
+            )?;
+            let r = self.ask("status_set", &req, now);
+            // Marked sent even when the bus did not answer: the next due row is the refresh,
+            // not a retry storm (cap: one send per row per period).
+            self.health.status_sent = Some((row.0, row.1, now));
+            r
+        } else {
+            Ok(Value::Null)
+        };
         self.journal.record_checkin(now, status.as_str(), &task_class)?;
         self.health.last_checkin = Some(now);
         match answered {
@@ -1299,7 +1316,19 @@ impl<L: BusLink> Signer<L> {
             },
             now,
         )?;
-        self.ask("status_set", &req, now).map(|_| ())
+        let r = self.ask("status_set", &req, now).map(|_| ());
+        self.health.status_sent = Some((state, ref_id.to_string(), now));
+        r
+    }
+
+    /// A-253: a pickup returned a work message on `txn`: remember it and set `working` on it now.
+    /// Best effort: the pickup has already succeeded, so a status the bus refuses is the
+    /// caller's to log, never a reason to fail the pickup.
+    pub fn task_seen(&mut self, txn: &[u8]) -> Result<(), Error> {
+        let now = self.now();
+        let r = hex::encode(txn);
+        self.health.saw_task(&r, now);
+        self.set_status(Status::Working, &r)
     }
 
     /// A-253: the bus's roll-up of every agent's status row: counts by state and one line per

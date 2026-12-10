@@ -812,6 +812,17 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             if pending {
                 extra["reason"] = json!("bus_pending");
             }
+            // A-253: a pickup that returned work sets `working` on its txn. A refusal is logged
+            // and never fails the pickup (the items are already journaled).
+            if let Some(it) = p
+                .items
+                .iter()
+                .find(|i| matches!(i.kind, Kind::Request | Kind::Urgent | Kind::Handoff))
+            {
+                if let Err(e) = sg.task_seen(&it.txn) {
+                    eprintln!("plasma-core-sidecar: status_set on pickup refused: {e}");
+                }
+            }
             Ok(Output::items(render::fenced(&p.items, now), extra))
         }
         "bus_send" => {

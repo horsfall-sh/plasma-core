@@ -31,6 +31,7 @@ pub mod selfcheck;
 pub mod selfupdate;
 pub mod settings;
 pub mod socket;
+pub mod status;
 pub mod tools;
 pub mod update;
 

@@ -63,6 +63,8 @@ pub struct InProc {
     pub reachable: Rc<Cell<Option<bool>>>,
     /// How many `send` calls reached the link, refused or not.
     pub sends: Rc<Cell<u32>>,
+    /// A-253: how many `status_set` calls reached the link.
+    pub status_sets: Rc<Cell<u32>>,
 }
 
 pub fn cbor(v: &Value) -> Vec<u8> {
@@ -77,6 +79,9 @@ pub fn int(i: i128) -> Value {
 impl BusLink for InProc {
     fn call(&mut self, op: &str, request: &[u8]) -> Result<Vec<u8>, bus::Error> {
         self.reachable.set(Some(self.knob.get() != Knob::Down));
+        if op == "status_set" {
+            self.status_sets.set(self.status_sets.get() + 1);
+        }
         if op == "send" {
             self.sends.set(self.sends.get() + 1);
         }
@@ -226,6 +231,7 @@ fn world_of(tag: &str, carol: bool) -> World {
             knob: Rc::new(Cell::new(Knob::Live)),
             reachable: Rc::new(Cell::new(None)),
             sends: Rc::new(Cell::new(0)),
+            status_sets: Rc::new(Cell::new(0)),
         },
         pins: Pins {
             bus_id: BUS.into(),
