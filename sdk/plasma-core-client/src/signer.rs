@@ -1319,6 +1319,8 @@ impl<L: BusLink> Signer<L> {
             },
             now,
         )?;
+        // the explicit status is the agent's own word: the next check-in repeats it, not a guess
+        self.health.note_explicit(state, ref_id, now);
         let r = self.ask("status_set", &req, now).map(|_| ());
         // Same rule as check_in: a link that is down leaves the row due, so it is sent again.
         if !matches!(r, Err(Error::Bus(bus::Error::Http(_)))) {

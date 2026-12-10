@@ -650,3 +650,39 @@ fn a_lost_status_counter_is_refused_and_does_not_retry_hot() {
     );
     assert_eq!(w.link.status_sets.get(), before + 1, "one attempt, not a loop");
 }
+
+/// A-253 (syrio 900f5b7a, Hand 52fcc01e434c): an explicit blocked or idle holds across check-ins
+/// until the next explicit set or task event; it is not overwritten by the derived row.
+#[test]
+fn an_explicit_status_holds_until_the_next_set_or_task_event() {
+    let w = world("upkeep-status-explicit");
+    let mut alice = signer(&w, "alice", 1);
+    alice.task_seen(&[7u8; 16]).unwrap();
+    alice.set_status(Status::Blocked, "quota").unwrap();
+    let sent = w.link.status_sets.get();
+    for i in 1..=3 {
+        w.link.clock.set(T0 + i * CHECKIN_PERIOD_S);
+        alice.tick();
+    }
+    let now = T0 + 3 * CHECKIN_PERIOD_S;
+    assert_eq!(
+        alice.health_mut().wire_status(now, false),
+        (Status::Blocked, "quota".to_string()),
+        "blocked is held while the task event is still recent"
+    );
+    assert_eq!(w.link.status_sets.get(), sent, "nothing new to say yet");
+    // an explicit idle holds too, even with a recent task event
+    alice.set_status(Status::Idle, "").unwrap();
+    w.link.clock.set(now + CHECKIN_PERIOD_S);
+    alice.tick();
+    assert_eq!(
+        alice.health_mut().wire_status(now + CHECKIN_PERIOD_S, false),
+        (Status::Idle, String::new())
+    );
+    // a task event hands the row back
+    alice.task_seen(&[8u8; 16]).unwrap();
+    assert_eq!(
+        alice.health_mut().wire_status(now + CHECKIN_PERIOD_S, false).0,
+        Status::Working
+    );
+}

@@ -107,6 +107,9 @@ pub struct Health {
     /// [`TASK_EVENT_WINDOW_S`] old.
     pub task_ref: Option<String>,
     pub last_task_event: Option<i64>,
+    /// A-253 (syrio 900f5b7a): an explicit `blocked` or `idle` the agent set through `set_status`.
+    /// It holds until the next explicit set or task event, so the next check-in does not overwrite it.
+    pub explicit: Option<(Status, String)>,
     /// A-253: the last status row the bus accepted or was sent: state, ref, local time. A row is
     /// sent when it differs from this, or when a non-idle one is older than [`REFRESH_PERIOD_S`].
     pub status_sent: Option<(Status, String, i64)>,
@@ -132,6 +135,7 @@ impl Default for Health {
             journal_trouble: None,
             task_ref: None,
             last_task_event: None,
+            explicit: None,
             status_sent: None,
             flush_owed: false,
         }
@@ -196,8 +200,23 @@ impl Health {
         }
     }
 
+    /// A-253: the agent set `state` on `ref_id` itself. Blocked and idle are held as they were set;
+    /// working is a task event on that ref, so it ages out under [`TASK_EVENT_WINDOW_S`] as usual.
+    pub fn note_explicit(&mut self, state: Status, ref_id: &str, now: i64) {
+        match state {
+            Status::Working => {
+                self.explicit = None;
+                self.task_ref = Some(ref_id.to_string());
+                self.last_task_event = Some(now);
+            }
+            Status::Blocked | Status::Idle => self.explicit = Some((state, ref_id.to_string())),
+            Status::Paused => {}
+        }
+    }
+
     /// A-253: a pickup returned a work message on `txn_hex`.
     pub fn saw_task(&mut self, txn_hex: &str, now: i64) {
+        self.explicit = None;
         self.task_ref = Some(txn_hex.to_string());
         self.last_task_event = Some(now);
     }
@@ -208,6 +227,9 @@ impl Health {
     pub fn wire_status(&self, now: i64, halted: bool) -> (Status, String) {
         if halted {
             return crate::signer::status_row_for(Status::Blocked, "blocked");
+        }
+        if let Some(e) = &self.explicit {
+            return e.clone();
         }
         if let Some(s) = self.declared {
             return crate::signer::status_row_for(s, &self.task_class);
