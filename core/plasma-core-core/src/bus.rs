@@ -4178,6 +4178,22 @@ mod tests {
             bad[n - 1] ^= 1;
             let r = bus.handle("status_set", &bad, T0, "t").await;
             assert!(!r.ok, "{r:?}");
+            // the label itself: a set signed as a plain `req`, and another op signed under the
+            // status label, are each refused
+            let as_req = testkit::request_under(BUS, &a, status_args(Working, "x", 5), 5, T0, None, Some("req"));
+            let r = bus.handle("status_set", &as_req, T0, "t").await;
+            assert!(!r.ok, "a set under `req` must be refused: {r:?}");
+            let as_status = testkit::request_under(
+                BUS,
+                &a,
+                Args::StatusSummary,
+                6,
+                T0,
+                None,
+                Some(plasma_core_proto::request::STATUS_SET_PURPOSE),
+            );
+            let r = bus.handle("status_summary", &as_status, T0, "t").await;
+            assert!(!r.ok, "a summary under the status label must be refused: {r:?}");
             // a summary is not a set: the op in the path must match the signed op
             let r = bus
                 .handle("status_set", &request(&a, Args::StatusSummary, 3, T0), T0, "t")

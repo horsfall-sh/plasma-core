@@ -214,6 +214,20 @@ pub fn request(bus_id: &str, id: &Id, args: Args, nonce: u8, ts: i64) -> Vec<u8>
 
 /// [`request`] with an `att` field (§7.3).
 pub fn request_att(bus_id: &str, id: &Id, args: Args, nonce: u8, ts: i64, att: Option<Vec<u8>>) -> Vec<u8> {
+    request_under(bus_id, id, args, nonce, ts, att, None)
+}
+
+/// [`request_att`] signed under `purpose` instead of the op's own domain label (`None` keeps it).
+/// For tests that cross a domain label on purpose (A-253).
+pub fn request_under(
+    bus_id: &str,
+    id: &Id,
+    args: Args,
+    nonce: u8,
+    ts: i64,
+    att: Option<Vec<u8>>,
+    purpose: Option<&str>,
+) -> Vec<u8> {
     let r = Request {
         snd: id.name.into(),
         nonce: [nonce; 16],
@@ -225,7 +239,10 @@ pub fn request_att(bus_id: &str, id: &Id, args: Args, nonce: u8, ts: i64, att: O
         &id.sk,
         &id.kid,
         &plasma_core_crypto::sign::content_type("req"),
-        &plasma_core_crypto::domain(bus_id, plasma_core_proto::request::request_purpose(r.op())),
+        &plasma_core_crypto::domain(
+            bus_id,
+            purpose.unwrap_or_else(|| plasma_core_proto::request::request_purpose(r.op())),
+        ),
         &r.encode().unwrap(),
     )
     .unwrap()
