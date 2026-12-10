@@ -57,7 +57,7 @@ fn list(v: &str) -> Result<Vec<String>, String> {
     let inner = v
         .strip_prefix('[')
         .and_then(|x| x.strip_suffix(']'))
-        .ok_or_else(|| format!("not a list: {v}"))?;
+        .ok_or_else(|| "not a list".to_string())?;
     Ok(split_top(inner)
         .into_iter()
         .map(unq)
@@ -67,12 +67,16 @@ fn list(v: &str) -> Result<Vec<String>, String> {
 
 /// Exactly `true` or `false`; anything else (True, yes, 1, a typo) is a parse
 /// error, so a typo can never turn a reserved label routable.
-fn parse_bool(label: &str, field: &str, v: &str) -> Result<bool, String> {
+fn parse_bool(field: &str, v: &str) -> Result<bool, String> {
     match v {
         "true" => Ok(true),
         "false" => Ok(false),
-        other => Err(format!("{label}: {field} must be true or false, got {other}")),
+        _ => Err(format!("{field} must be true or false")),
     }
+}
+
+fn has_dup(v: &[String]) -> bool {
+    v.iter().enumerate().any(|(i, a)| v[..i].contains(a))
 }
 
 fn exclude_ok(e: &str) -> bool {
@@ -81,11 +85,19 @@ fn exclude_ok(e: &str) -> bool {
 }
 
 impl Labels {
+    /// Errors name a line number and a fixed reason only. They never echo file content: the
+    /// error travels back in the RPC, so echoing would turn a wrong `labels_path` into an oracle.
     pub fn parse(text: &str) -> Result<Labels, String> {
+        let mut lineno = 0usize;
+        Labels::parse_inner(text, &mut lineno).map_err(|e| format!("line {lineno}: {e}"))
+    }
+
+    fn parse_inner(text: &str, lineno: &mut usize) -> Result<Labels, String> {
         let mut default_exclude = vec![];
         let mut labels = BTreeMap::new();
         let (mut in_labels, mut in_defaults, mut version) = (false, false, false);
         for raw in text.lines() {
+            *lineno += 1;
             let line = raw.split('#').next().unwrap_or("");
             if line.trim().is_empty() {
                 continue;
@@ -96,66 +108,71 @@ impl Labels {
                 in_defaults = line.trim_end() == "defaults:";
                 if let Some(v) = line.strip_prefix("version:") {
                     if v.trim() != "1" {
-                        return Err(format!("unsupported version {}", v.trim()));
+                        return Err("unsupported version".into());
                     }
                     version = true;
                 } else if !in_labels && !in_defaults {
-                    return Err(format!("unknown top-level key: {}", line.trim()));
+                    return Err("unknown top-level key".into());
                 }
                 continue;
             }
-            let (k, v) = line
-                .trim()
-                .split_once(':')
-                .ok_or_else(|| format!("bad line: {}", line.trim()))?;
+            let (k, v) = line.trim().split_once(':').ok_or_else(|| "bad line".to_string())?;
             let (k, v) = (k.trim(), v.trim());
             if in_defaults {
                 match k {
-                    "exclude" => default_exclude = list(v)?,
+                    "exclude" => {
+                        default_exclude = list(v)?;
+                        if default_exclude.iter().any(|e| !exclude_ok(e)) {
+                            return Err("bad exclude".into());
+                        }
+                    }
                     "backup_after" | "stall" => {}
-                    _ => return Err(format!("unknown defaults key: {k}")),
+                    _ => return Err("unknown defaults key".into()),
                 }
             } else if in_labels {
                 let body = v
                     .strip_prefix('{')
                     .and_then(|x| x.strip_suffix('}'))
-                    .ok_or_else(|| format!("{k}: not a map"))?;
+                    .ok_or_else(|| "label is not a map".to_string())?;
                 let (mut members, mut exclude, mut gate, mut reserved, mut backup) = (None, None, None, None, None);
                 for kv in split_top(body) {
-                    let (fk, fv) = kv.split_once(':').ok_or_else(|| format!("{k}: bad field {kv}"))?;
+                    let (fk, fv) = kv.split_once(':').ok_or_else(|| "bad field".to_string())?;
                     let fv = fv.trim();
                     match fk.trim() {
                         "members" => members = Some(list(fv)?),
                         "exclude" => exclude = Some(list(fv)?),
-                        "gate" => gate = Some(parse_bool(k, "gate", fv)?),
-                        "reserved" => reserved = Some(parse_bool(k, "reserved", fv)?),
+                        "gate" => gate = Some(parse_bool("gate", fv)?),
+                        "reserved" => reserved = Some(parse_bool("reserved", fv)?),
                         "backup" => backup = Some(if fv == "null" { None } else { Some(unq(fv)) }),
-                        other => return Err(format!("{k}: unknown field {other}")),
+                        _ => return Err("unknown field".into()),
                     }
                 }
                 let def = LabelDef {
-                    members: members.ok_or_else(|| format!("{k}: no members"))?,
+                    members: members.ok_or_else(|| "no members".to_string())?,
                     exclude: exclude.unwrap_or_default(),
-                    gate: gate.ok_or_else(|| format!("{k}: no gate"))?,
-                    reserved: reserved.ok_or_else(|| format!("{k}: no reserved"))?,
+                    gate: gate.ok_or_else(|| "no gate".to_string())?,
+                    reserved: reserved.ok_or_else(|| "no reserved".to_string())?,
                     backup: backup.unwrap_or(None),
                 };
                 if !def.reserved && def.members.is_empty() {
-                    return Err(format!("{k}: empty members on a non-reserved label"));
+                    return Err("empty members on a non-reserved label".into());
                 }
                 if let Some(b) = &def.backup
                     && !def.members.contains(b)
                 {
-                    return Err(format!("{k}: backup {b} is not a member"));
+                    return Err("backup is not a member".into());
                 }
-                if let Some(bad) = def.exclude.iter().find(|e| !exclude_ok(e)) {
-                    return Err(format!("{k}: bad exclude {bad}"));
+                if def.exclude.iter().any(|e| !exclude_ok(e)) {
+                    return Err("bad exclude".into());
+                }
+                if has_dup(&def.members) {
+                    return Err("duplicate member".into());
                 }
                 if labels.insert(k.to_string(), def).is_some() {
-                    return Err(format!("duplicate label {k}"));
+                    return Err("duplicate label".into());
                 }
             } else {
-                return Err(format!("stray line: {}", line.trim()));
+                return Err("stray line".into());
             }
         }
         if !version {
@@ -203,7 +220,30 @@ pub struct Inputs {
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
-    v.get(k).and_then(Value::as_str).map(str::to_string)
+    // an empty or blank role input is absent, so the fail-closed check sees it
+    v.get(k)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string)
+}
+
+/// `p50_s` must be present: an integer, or null meaning "no data". Missing or any other type errors.
+fn p50_field(row: &Value, name: &str) -> Result<Option<i64>, String> {
+    match row.get("p50_s") {
+        Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("agents.{name}.p50_s: not an integer or null")),
+        None => Err(format!("agents.{name}.p50_s: missing")),
+    }
+}
+
+fn num_u(row: &Value, name: &str, k: &str) -> Result<u64, String> {
+    row.get(k)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("agents.{name}.{k}: missing or not a non-negative integer"))
 }
 
 impl Inputs {
@@ -224,10 +264,10 @@ impl Inputs {
                 i.load.insert(
                     name.clone(),
                     Load {
-                        open_claims: row.get("open_claims").and_then(Value::as_u64).unwrap_or(0),
-                        queued: row.get("queued").and_then(Value::as_u64).unwrap_or(0),
+                        open_claims: num_u(row, name, "open_claims")?,
+                        queued: num_u(row, name, "queued")?,
                         idle_s: row.get("idle_s").and_then(Value::as_i64),
-                        p50_s: row.get("p50_s").and_then(Value::as_i64),
+                        p50_s: p50_field(row, name)?,
                     },
                 );
                 if let Some(a) = row.get("areas").and_then(Value::as_array) {
@@ -248,6 +288,150 @@ impl Inputs {
                     other => return Err(format!("presence.{name}: unknown value {other:?}")),
                 };
                 i.presence.insert(name.clone(), p);
+            }
+        }
+        Ok(i)
+    }
+}
+
+/// A flow snapshot older than this is refused: routing on stale load is a guess.
+pub const FLOW_MAX_AGE_S: i64 = 300;
+
+/// `as_of_ts` may lead `now` by at most this much (clock skew); more is refused.
+const FLOW_MAX_SKEW_S: i64 = 60;
+
+/// Keys the caller may add to the API snapshot; anything else is refused.
+const EXTRA_KEYS: &[&str] = &[
+    "presence",
+    "target_s",
+    "areas",
+    "parent_author",
+    "builder_of_rc",
+    "qa_of_rc",
+    "holds",
+];
+
+impl Inputs {
+    /// Pure adapter from a real `/api/flow` body (`agents` is an ARRAY of
+    /// `{agent, open_txns, queue_depth, idle_s, claim_to_done{label:{p50_s}}}`) to `Inputs`.
+    /// The caller passes the data and `now` (unix s); nothing here does I/O.
+    /// `extra` carries what the API does not: presence, target_s, areas, role inputs, holds.
+    /// Fail closed: stale or future snapshot, duplicate or blank agent names, a
+    /// non-integer count, a negative or non-integer `idle_s`/`p50_s`, a wrong-typed or
+    /// unknown `extra` value, or a presence/hold naming an agent with no flow row are all errors.
+    pub fn from_api_flow(api: &Value, label: &str, now: i64, extra: &Value) -> Result<Inputs, String> {
+        let as_of = api
+            .get("as_of_ts")
+            .and_then(Value::as_i64)
+            .ok_or("flow: as_of_ts missing or not an integer")?;
+        let age = now.saturating_sub(as_of);
+        if age > FLOW_MAX_AGE_S {
+            return Err(format!("flow: stale ({age}s old, max {FLOW_MAX_AGE_S}s)"));
+        }
+        if age < -FLOW_MAX_SKEW_S {
+            return Err("flow: as_of_ts is in the future".to_string());
+        }
+        let extra = extra.as_object().ok_or("extra: an object is required")?;
+        if let Some(k) = extra.keys().find(|k| !EXTRA_KEYS.contains(&k.as_str())) {
+            return Err(format!("extra.{k}: not allowed"));
+        }
+        // from_json drops wrong-typed values silently, so the types are checked here
+        if let Some(v) = extra.get("target_s") {
+            v.as_i64().ok_or("extra.target_s: an integer is required")?;
+        }
+        if let Some(v) = extra.get("areas") {
+            v.as_array()
+                .filter(|a| a.iter().all(Value::is_string))
+                .ok_or("extra.areas: an array of strings is required")?;
+        }
+        for k in ["parent_author", "builder_of_rc", "qa_of_rc"] {
+            if let Some(v) = extra.get(k) {
+                v.as_str().ok_or_else(|| format!("extra.{k}: a string is required"))?;
+            }
+        }
+        let rows = api
+            .get("agents")
+            .and_then(Value::as_array)
+            .ok_or("flow: agents must be an array")?;
+        let mut agents = serde_json::Map::new();
+        for row in rows {
+            let name = row
+                .get("agent")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .ok_or("flow: an agent row has no name")?;
+            if agents.contains_key(name) {
+                return Err(format!("flow: duplicate agent {name}"));
+            }
+            let count = |k: &str| {
+                row.get(k)
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("flow: agents.{name}.{k}: missing or not a non-negative integer"))
+            };
+            let by_label = row
+                .get("claim_to_done")
+                .and_then(Value::as_object)
+                .ok_or_else(|| format!("flow: agents.{name}.claim_to_done: missing or not an object"))?;
+            // no series for this label = no data; a series must say p50_s (null or integer)
+            let p50 = match by_label.get(label) {
+                None => Value::Null,
+                Some(series) => match p50_field(series, name)? {
+                    Some(n) if n < 0 => return Err(format!("flow: agents.{name}.p50_s: negative")),
+                    other => other.map_or(Value::Null, Value::from),
+                },
+            };
+            // idle_s: absent or null is unknown; otherwise a non-negative integer
+            let idle = match row.get("idle_s") {
+                None | Some(Value::Null) => Value::Null,
+                Some(v) => match v.as_i64() {
+                    Some(n) if n >= 0 => Value::from(n),
+                    _ => {
+                        return Err(format!(
+                            "flow: agents.{name}.idle_s: not a non-negative integer or null"
+                        ));
+                    }
+                },
+            };
+            agents.insert(
+                name.to_string(),
+                json!({
+                    "open_claims": count("open_txns")?,
+                    "queued": count("queue_depth")?,
+                    "idle_s": idle,
+                    "p50_s": p50,
+                }),
+            );
+        }
+        let mut merged = serde_json::Map::new();
+        for (k, v) in extra {
+            if k != "holds" {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        merged.insert("agents".to_string(), Value::Object(agents));
+        let mut i = Inputs::from_json(&Value::Object(merged))?;
+        // a presence or hold for an agent with no flow row applies to nobody: refuse it
+        for name in i.presence.keys() {
+            if !i.load.contains_key(name) {
+                return Err(format!("extra.presence.{name}: not an agent in the flow"));
+            }
+        }
+        if let Some(h) = extra.get("holds") {
+            let h = h.as_object().ok_or("extra.holds: an object is required")?;
+            for (name, areas) in h {
+                if !i.load.contains_key(name) {
+                    return Err(format!("extra.holds.{name}: not an agent in the flow"));
+                }
+                let areas = areas
+                    .as_array()
+                    .and_then(|a| {
+                        a.iter()
+                            .map(|x| x.as_str().map(str::to_string))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| format!("extra.holds.{name}: an array of strings is required"))?;
+                i.holds.insert(name.clone(), areas);
             }
         }
         Ok(i)
@@ -366,6 +550,9 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
             "author-of(parent)" => i.parent_author.is_none(),
             "builder-of(rc)" => i.builder_of_rc.is_none(),
             "qa-of(rc)" => i.qa_of_rc.is_none(),
+            x if x.contains('(') => {
+                return Decision::refuse(label, &format!("unknown_role_token:{x}"), gate, backup, vec![]);
+            }
             _ => false,
         };
         if missing {
@@ -429,7 +616,19 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
                 continue;
             }
             match &row.excluded_by {
-                None => pinned = Some((Outcome::Chosen(row.agent.clone()), "affinity".into())),
+                None => {
+                    // The pin is a choice like any other: it takes the same fail-closed checks
+                    // as the scored path (a target, and a flow row for the holder), so a pin
+                    // cannot route on inputs the score would have refused (syrio F8).
+                    pinned = Some(if i.target_s.filter(|t| *t > 0).is_none() {
+                        (Outcome::Refuse("no_target".into()), "no_target".into())
+                    } else if !i.load.contains_key(&row.agent) {
+                        let why = format!("no_flow_row:{}", row.agent);
+                        (Outcome::Refuse(why.clone()), why)
+                    } else {
+                        (Outcome::Chosen(row.agent.clone()), "affinity".into())
+                    });
+                }
                 Some(x)
                     if matches!(
                         x.as_str(),
@@ -466,12 +665,21 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
     let Some(target) = i.target_s.filter(|t| *t > 0) else {
         return Decision::refuse(label, "no_target", gate, backup, table);
     };
+    // "no data" for p50_s scores neutral, never idle: the median of the rows that have
+    // data, or mid-scale (half the target) if none do
+    let mut known: Vec<i64> = i.load.values().filter_map(|l| l.p50_s).map(|p| p.max(0)).collect();
+    known.sort_unstable();
+    let neutral = match known.len() {
+        0 => target as f64 / 2.0,
+        n if n % 2 == 1 => known[n / 2] as f64,
+        n => (known[n / 2 - 1] as f64 + known[n / 2] as f64) / 2.0,
+    };
     let mut scored: Vec<(String, f64, i64)> = vec![];
     for a in &elig {
         let Some(l) = i.load.get(a) else {
             return Decision::refuse(label, &format!("no_flow_row:{a}"), gate, backup, table);
         };
-        let sc = l.open_claims as f64 + l.queued as f64 + l.p50_s.unwrap_or(0).max(0) as f64 / target as f64;
+        let sc = l.open_claims as f64 + l.queued as f64 + l.p50_s.map_or(neutral, |p| p.max(0) as f64) / target as f64;
         scored.push((a.clone(), sc, l.idle_s.unwrap_or(0)));
     }
     for (a, sc, _) in &scored {
@@ -505,6 +713,7 @@ pub fn parse_next_label(line: &str) -> Result<String, &'static str> {
     // the handoff line writes `Next:`; a DONE line may write `next:`
     let at = line.to_ascii_lowercase().find("next:").ok_or("no next:")?;
     let rest = &line[at + "next:".len()..];
+    let rest = rest.split('|').next().unwrap_or("");
     let toks: Vec<&str> = rest.split_whitespace().filter(|t| t.starts_with("label:")).collect();
     match toks.as_slice() {
         [] => Err("no label"),
@@ -524,6 +733,38 @@ pub fn parse_next_label(line: &str) -> Result<String, &'static str> {
         }
         _ => Err("more than one label"),
     }
+}
+
+/// Largest `labels.yaml` the resolver will read.
+pub const LABELS_MAX_BYTES: u64 = 64 * 1024;
+
+/// Read a labels file for `bus_route`. Fails closed: the resolved path must be a regular
+/// file under the configured labels dir, named exactly `labels.yaml`, at most `LABELS_MAX_BYTES`, valid UTF-8. Errors are
+/// fixed words and never carry file content.
+pub fn read_labels_file(dir: Option<&str>, path: &str) -> Result<String, &'static str> {
+    use std::io::Read;
+    // the one fixed labels dir comes from config; unset or unresolvable refuses
+    let dir = dir.filter(|d| !d.is_empty()).ok_or("labels dir not configured")?;
+    let dir = std::fs::canonicalize(dir).map_err(|_| "labels dir unresolvable")?;
+    let p = std::fs::canonicalize(path).map_err(|_| "labels path refused")?;
+    if !p.starts_with(&dir) {
+        return Err("labels path refused");
+    }
+    if p.file_name().and_then(|n| n.to_str()) != Some("labels.yaml") {
+        return Err("not named labels.yaml");
+    }
+    let f = std::fs::File::open(&p).map_err(|_| "cannot open")?;
+    if !f.metadata().map_err(|_| "cannot stat")?.is_file() {
+        return Err("not a regular file");
+    }
+    let mut buf = Vec::new();
+    f.take(LABELS_MAX_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "cannot read")?;
+    if buf.len() as u64 > LABELS_MAX_BYTES {
+        return Err("too large");
+    }
+    String::from_utf8(buf).map_err(|_| "not utf-8")
 }
 
 #[cfg(test)]
@@ -621,6 +862,30 @@ mod tests {
         i.presence.insert("a".into(), Presence::Present);
         i.parent_author = Some("a".into());
         assert_eq!(resolve(&lab(), "builder", &i).chosen(), Some("b"));
+    }
+
+    #[test]
+    fn an_affinity_pin_takes_the_same_fail_closed_checks_as_the_score() {
+        // syrio F8: the pin returned Chosen before the target and flow-row checks
+        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]);
+        i.areas = vec!["x.rs".into()];
+        i.holds.insert("a".into(), vec!["x.rs".into()]);
+        i.target_s = None;
+        assert_eq!(
+            resolve(&lab(), "builder", &i).outcome,
+            Outcome::Refuse("no_target".into())
+        );
+        i.target_s = Some(0);
+        assert_eq!(
+            resolve(&lab(), "builder", &i).outcome,
+            Outcome::Refuse("no_target".into())
+        );
+        i.target_s = Some(3600);
+        i.load.remove("a");
+        assert_eq!(
+            resolve(&lab(), "builder", &i).outcome,
+            Outcome::Refuse("no_flow_row:a".into())
+        );
     }
 
     #[test]
@@ -764,5 +1029,389 @@ mod tests {
     fn the_shipped_shape_parses() {
         let t = "version: 1\ndefaults:\n  exclude: [agent-x]\n  stall: {offered_m1: 1h, to_hand: 4h}\nlabels:\n  money: {members: [], exclude: [], gate: true, reserved: true, backup: null}   # never routed\n";
         assert!(Labels::parse(t).is_ok());
+    }
+
+    // ---- A-243 P3b fix batch (order 6b54aa0cec1f) ----
+
+    #[test]
+    fn f1_parse_errors_never_echo_file_content() {
+        let secret = "SECRETVALUE123";
+        for t in [
+            format!("{secret}\n"),
+            format!("version: {secret}\nlabels:\n"),
+            format!("version: 1\n{secret}: x\n"),
+            format!(
+                "version: 1\nlabels:\n  x: {{members: [a], exclude: [], gate: {secret}, reserved: false, backup: null}}\n"
+            ),
+            format!(
+                "version: 1\nlabels:\n  x: {{members: [a], exclude: [], gate: false, reserved: false, backup: null, {secret}: 1}}\n"
+            ),
+        ] {
+            let e = Labels::parse(&t).unwrap_err();
+            assert!(!e.contains(secret), "echoed: {e}");
+        }
+    }
+
+    #[test]
+    fn f2_empty_role_input_is_absent_and_refuses() {
+        let v = serde_json::json!({"parent_author": "", "builder_of_rc": "  ", "qa_of_rc": "q"});
+        let mut i = Inputs::from_json(&v).unwrap();
+        assert_eq!(i.parent_author, None);
+        assert_eq!(i.builder_of_rc, None);
+        i.load.insert(
+            "a".into(),
+            Load {
+                open_claims: 0,
+                queued: 0,
+                idle_s: Some(0),
+                p50_s: Some(0),
+            },
+        );
+        i.presence.insert("a".into(), Presence::Present);
+        let d = resolve(&lab(), "builder", &i);
+        assert!(matches!(d.outcome, Outcome::Refuse(_)), "{d:?}");
+    }
+
+    #[test]
+    fn f3_default_exclude_is_validated_and_unknown_token_refuses() {
+        let bad = "version: 1\ndefaults:\n  exclude: [\"wat(parent)\"]\nlabels:\n  x: {members: [a], exclude: [], gate: false, reserved: false, backup: null}\n";
+        assert!(Labels::parse(bad).is_err());
+        let mut l = lab();
+        l.labels.get_mut("builder").unwrap().exclude = vec!["wat(parent)".into()];
+        let d = resolve(
+            &l,
+            "builder",
+            &inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]),
+        );
+        assert!(matches!(d.outcome, Outcome::Refuse(_)), "{d:?}");
+    }
+
+    #[test]
+    fn f4_broken_agent_rows_are_errors_not_idle() {
+        for row in [
+            serde_json::json!({"queued": 0, "p50_s": 1}),
+            serde_json::json!({"open_claims": null, "queued": 0, "p50_s": 1}),
+            serde_json::json!({"open_claims": "0", "queued": 0, "p50_s": 1}),
+            serde_json::json!({"open_claims": 0, "p50_s": 1}),
+            serde_json::json!({"open_claims": 0, "queued": 0}),
+            serde_json::json!({"open_claims": 0, "queued": 0, "p50_s": 1.5}),
+            serde_json::json!({"open_claims": 0, "queued": 0, "p50_s": true}),
+            serde_json::json!({"open_claims": 0, "queued": 0, "p50_s": "x"}),
+            serde_json::json!({"open_claims": -1, "queued": 0, "p50_s": 1}),
+        ] {
+            let v = serde_json::json!({"agents": {"a": row}});
+            assert!(Inputs::from_json(&v).is_err(), "{v}");
+        }
+        let ok = serde_json::json!({"agents": {"a": {"open_claims": 0, "queued": 0, "p50_s": 1}}});
+        assert!(Inputs::from_json(&ok).is_ok());
+    }
+
+    #[test]
+    fn f5_next_label_stops_at_pipe() {
+        assert!(parse_next_label("DONE x | next: kingsguard | taking: label:peer-reviewer").is_err());
+        assert_eq!(
+            parse_next_label("DONE x | next: label:a | taking: label:b").as_deref(),
+            Ok("a")
+        );
+    }
+
+    #[test]
+    fn f6_duplicate_members_rejected() {
+        let t =
+            "version: 1\nlabels:\n  x: {members: [a, a], exclude: [], gate: false, reserved: false, backup: null}\n";
+        assert!(Labels::parse(t).is_err());
+    }
+
+    #[test]
+    fn f1_labels_file_is_confined_and_capped() {
+        let d = std::env::temp_dir().join(format!("p3b-f1-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let dir = Some(d.to_str().unwrap());
+        let ok = d.join("labels.yaml");
+        std::fs::write(&ok, Y).unwrap();
+        assert_eq!(read_labels_file(dir, ok.to_str().unwrap()).as_deref(), Ok(Y));
+        // wrong basename: a secret-looking file is never opened
+        let other = d.join("secret.txt");
+        std::fs::write(&other, "SECRETVALUE123\n").unwrap();
+        assert_eq!(
+            read_labels_file(dir, other.to_str().unwrap()),
+            Err("not named labels.yaml")
+        );
+        // a symlink named labels.yaml that points elsewhere resolves to the target name
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let link = sub.join("labels.yaml");
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        assert_eq!(
+            read_labels_file(dir, link.to_str().unwrap()),
+            Err("not named labels.yaml")
+        );
+        // a directory named labels.yaml is not a regular file
+        let dd = d.join("dir").join("labels.yaml");
+        std::fs::create_dir_all(&dd).unwrap();
+        assert!(read_labels_file(dir, dd.to_str().unwrap()).is_err());
+        // oversize
+        let big = d.join("big").join("labels.yaml");
+        std::fs::create_dir_all(big.parent().unwrap()).unwrap();
+        std::fs::write(&big, vec![b'a'; (LABELS_MAX_BYTES + 1) as usize]).unwrap();
+        assert_eq!(read_labels_file(dir, big.to_str().unwrap()), Err("too large"));
+        assert!(read_labels_file(dir, d.join("missing").join("labels.yaml").to_str().unwrap()).is_err());
+        // a path that does not exist and one outside the dir get the same fixed word,
+        // so a caller cannot learn whether a path exists
+        assert_eq!(
+            read_labels_file(dir, d.join("missing").join("labels.yaml").to_str().unwrap()),
+            Err("labels path refused")
+        );
+        // pin: unset dir refuses; a labels.yaml outside the dir refuses; a symlink
+        // inside the dir that points at a labels.yaml outside refuses
+        assert_eq!(
+            read_labels_file(None, ok.to_str().unwrap()),
+            Err("labels dir not configured")
+        );
+        assert_eq!(
+            read_labels_file(Some(""), ok.to_str().unwrap()),
+            Err("labels dir not configured")
+        );
+        let out = std::env::temp_dir().join(format!("p3b-f1-out-{}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("labels.yaml"), Y).unwrap();
+        assert_eq!(
+            read_labels_file(dir, out.join("labels.yaml").to_str().unwrap()),
+            Err("labels path refused")
+        );
+        let esc = d.join("esc");
+        std::fs::create_dir_all(&esc).unwrap();
+        std::os::unix::fs::symlink(out.join("labels.yaml"), esc.join("labels.yaml")).unwrap();
+        assert_eq!(
+            read_labels_file(dir, esc.join("labels.yaml").to_str().unwrap()),
+            Err("labels path refused")
+        );
+        // a dir-symlink escaping the pinned dir
+        std::os::unix::fs::symlink(&out, d.join("lnk")).unwrap();
+        assert_eq!(
+            read_labels_file(dir, d.join("lnk").join("labels.yaml").to_str().unwrap()),
+            Err("labels path refused")
+        );
+        // a dot-dot path out of the dir
+        let dd2 = format!(
+            "{}/sub/../../{}/labels.yaml",
+            d.to_str().unwrap(),
+            out.file_name().unwrap().to_str().unwrap()
+        );
+        assert!(read_labels_file(dir, &dd2).is_err());
+        let _ = std::fs::remove_dir_all(&out);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn f4_null_p50_is_no_data_scored_neutral() {
+        let v = serde_json::json!({"agents": {"a": {"open_claims": 0, "queued": 0, "p50_s": null}}});
+        assert_eq!(Inputs::from_json(&v).unwrap().load["a"].p50_s, None);
+        // a (no data) vs b (p50 = target, the only known row): a takes the median = b's value, so a ties b
+        // and is NOT picked as most idle by virtue of the gap; c with a clearly lower p50 wins
+        let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 3600), ("c", 0, 0, 0, 0)]);
+        i.load.get_mut("a").unwrap().p50_s = None;
+        let d = resolve(&lab(), "builder", &i);
+        assert_eq!(d.chosen(), Some("c"), "{d:?}");
+        let sa = d.table.iter().find(|r| r.agent == "a").unwrap().score.unwrap();
+        let sb = d.table.iter().find(|r| r.agent == "b").unwrap().score.unwrap();
+        let sc = d.table.iter().find(|r| r.agent == "c").unwrap().score.unwrap();
+        assert!(sa > sc && sa <= sb, "{sa} {sb} {sc}");
+        // none known: mid-scale (half the target), not zero
+        let mut j = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]);
+        for l in j.load.values_mut() {
+            l.p50_s = None;
+        }
+        let d = resolve(&lab(), "builder", &j);
+        assert!(
+            d.table.iter().filter_map(|r| r.score).all(|s| (s - 0.5).abs() < 1e-9),
+            "{d:?}"
+        );
+    }
+
+    // ---- A-243 adapter: Inputs::from_api_flow ----
+
+    fn api(agents: Value) -> Value {
+        json!({"as_of_ts": 1000, "agents": agents})
+    }
+
+    fn arow(n: &str, open: u64, q: u64, series: Value) -> Value {
+        json!({"agent": n, "open_txns": open, "queue_depth": q, "last_activity": 990,
+               "idle_s": 10, "idle_with_work": false, "claim_to_done": series})
+    }
+
+    fn ex() -> Value {
+        json!({"target_s": 3600, "parent_author": "nobody", "builder_of_rc": "nobody", "qa_of_rc": "nobody"})
+    }
+
+    #[test]
+    fn adapter_maps_real_flow_rows() {
+        let a = api(json!([
+            arow("a", 2, 1, json!({"builder": {"p50_s": 600}})),
+            arow("b", 0, 0, json!({"other": {"p50_s": 5}})),
+        ]));
+        let i = Inputs::from_api_flow(&a, "builder", 1100, &ex()).unwrap();
+        assert_eq!(i.load["a"].open_claims, 2);
+        assert_eq!(i.load["a"].queued, 1);
+        assert_eq!(i.load["a"].p50_s, Some(600));
+        assert_eq!(i.load["a"].idle_s, Some(10));
+        // no series for this label is "no data", not an error
+        assert_eq!(i.load["b"].p50_s, None);
+        assert_eq!(i.target_s, Some(3600));
+    }
+
+    #[test]
+    fn adapter_refuses_stale_future_and_missing_clock() {
+        let a = api(json!([arow("a", 0, 0, json!({}))]));
+        assert!(Inputs::from_api_flow(&a, "x", 1300, &ex()).is_ok()); // exactly 300 s
+        assert!(
+            Inputs::from_api_flow(&a, "x", 1301, &ex())
+                .unwrap_err()
+                .contains("stale")
+        );
+        assert!(
+            Inputs::from_api_flow(&a, "x", 900, &ex())
+                .unwrap_err()
+                .contains("future")
+        );
+        assert!(Inputs::from_api_flow(&a, "x", 940, &ex()).is_ok()); // 60 s skew ok
+        let no_ts = json!({"as_of_ts": null, "agents": []});
+        assert!(Inputs::from_api_flow(&no_ts, "x", 1000, &ex()).is_err());
+        assert!(Inputs::from_api_flow(&json!({"agents": []}), "x", 1000, &ex()).is_err());
+    }
+
+    #[test]
+    fn adapter_refuses_duplicates_blank_names_and_bad_shapes() {
+        let ok = || arow("a", 0, 0, json!({}));
+        let dup = api(json!([ok(), ok()]));
+        assert!(
+            Inputs::from_api_flow(&dup, "x", 1000, &ex())
+                .unwrap_err()
+                .contains("duplicate")
+        );
+        let dup_ws = api(json!([ok(), arow(" a ", 0, 0, json!({}))]));
+        assert!(Inputs::from_api_flow(&dup_ws, "x", 1000, &ex()).is_err());
+        let blank = api(json!([arow("  ", 0, 0, json!({}))]));
+        assert!(Inputs::from_api_flow(&blank, "x", 1000, &ex()).is_err());
+        // agents as an object (the from_json shape) is not the API shape
+        let obj = json!({"as_of_ts": 1000, "agents": {"a": {}}});
+        assert!(Inputs::from_api_flow(&obj, "x", 1000, &ex()).is_err());
+        // counts: missing, negative, float, string all error
+        for bad in [json!(null), json!(-1), json!(1.5), json!("2")] {
+            let mut r = ok();
+            r["open_txns"] = bad.clone();
+            assert!(
+                Inputs::from_api_flow(&api(json!([r])), "x", 1000, &ex()).is_err(),
+                "{bad}"
+            );
+            let mut r = ok();
+            r["queue_depth"] = bad;
+            assert!(Inputs::from_api_flow(&api(json!([r])), "x", 1000, &ex()).is_err());
+        }
+        let mut r = ok();
+        r.as_object_mut().unwrap().remove("claim_to_done");
+        assert!(Inputs::from_api_flow(&api(json!([r])), "x", 1000, &ex()).is_err());
+    }
+
+    #[test]
+    fn adapter_series_must_state_p50_and_extra_is_closed() {
+        let missing = api(json!([arow("a", 0, 0, json!({"x": {"n": 3}}))]));
+        assert!(Inputs::from_api_flow(&missing, "x", 1000, &ex()).is_err());
+        let null = api(json!([arow("a", 0, 0, json!({"x": {"p50_s": null}}))]));
+        assert_eq!(
+            Inputs::from_api_flow(&null, "x", 1000, &ex()).unwrap().load["a"].p50_s,
+            None
+        );
+        let float = api(json!([arow("a", 0, 0, json!({"x": {"p50_s": 1.5}}))]));
+        assert!(Inputs::from_api_flow(&float, "x", 1000, &ex()).is_err());
+        let a = api(json!([arow("a", 0, 0, json!({}))]));
+        // the caller cannot smuggle agents (or anything unknown) through extra
+        for bad in [json!({"agents": {}}), json!({"surprise": 1}), json!([]), json!(null)] {
+            assert!(Inputs::from_api_flow(&a, "x", 1000, &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn adapter_extra_carries_presence_and_holds_and_resolves() {
+        let a = api(json!([arow("a", 0, 0, json!({})), arow("b", 5, 5, json!({})),]));
+        let mut e = ex();
+        e["presence"] = json!({"a": "present", "b": "present"});
+        e["holds"] = json!({"b": ["core"]});
+        e["areas"] = json!(["core"]);
+        let i = Inputs::from_api_flow(&a, "builder", 1000, &e).unwrap();
+        assert_eq!(i.holds["b"], vec!["core".to_string()]);
+        assert_eq!(i.presence["a"], Presence::Present);
+        // and the resolver accepts what the adapter built
+        let d = resolve(&lab(), "builder", &i);
+        assert_eq!(d.outcome, Outcome::Chosen("b".into()));
+        assert_eq!(d.reason, "affinity");
+        let mut bad = ex();
+        bad["holds"] = json!({"b": [1]});
+        assert!(Inputs::from_api_flow(&a, "x", 1000, &bad).is_err());
+        let mut bad = ex();
+        bad["presence"] = json!({"a": "asleep"});
+        assert!(Inputs::from_api_flow(&a, "x", 1000, &bad).is_err());
+    }
+
+    #[test]
+    fn adapter_checks_idle_p50_extra_types_and_unknown_names() {
+        let one = |r: Value| api(json!([r]));
+        let ok = || arow("a", 0, 0, json!({"x": {"p50_s": 5}}));
+        // idle_s: null and absent are unknown; a string, float or negative is refused
+        let mut r = ok();
+        r["idle_s"] = json!(null);
+        assert_eq!(
+            Inputs::from_api_flow(&one(r), "x", 1000, &ex()).unwrap().load["a"].idle_s,
+            None
+        );
+        let mut r = ok();
+        r.as_object_mut().unwrap().remove("idle_s");
+        assert!(Inputs::from_api_flow(&one(r), "x", 1000, &ex()).is_ok());
+        for bad in [json!("5"), json!(1.5), json!(-1), json!(true)] {
+            let mut r = ok();
+            r["idle_s"] = bad.clone();
+            assert!(
+                Inputs::from_api_flow(&one(r), "x", 1000, &ex()).is_err(),
+                "idle_s {bad}"
+            );
+        }
+        // negative p50_s refused
+        let neg = one(arow("a", 0, 0, json!({"x": {"p50_s": -3}})));
+        assert!(
+            Inputs::from_api_flow(&neg, "x", 1000, &ex())
+                .unwrap_err()
+                .contains("negative")
+        );
+        // wrong-typed extra values are errors, one per key
+        let a = one(ok());
+        let cases = [
+            ("target_s", json!("3600")),
+            ("target_s", json!(1.5)),
+            ("areas", json!([1])),
+            ("areas", json!("core")),
+            ("parent_author", json!(7)),
+            ("builder_of_rc", json!(null)),
+            ("qa_of_rc", json!(["x"])),
+        ];
+        for (k, v) in cases {
+            let mut e = ex();
+            e[k] = v.clone();
+            assert!(Inputs::from_api_flow(&a, "x", 1000, &e).is_err(), "{k}={v}");
+        }
+        // presence or holds naming an agent with no flow row are refused
+        let mut e = ex();
+        e["presence"] = json!({"typo": "present"});
+        assert!(
+            Inputs::from_api_flow(&a, "x", 1000, &e)
+                .unwrap_err()
+                .contains("not an agent")
+        );
+        let mut e = ex();
+        e["holds"] = json!({"typo": ["core"]});
+        assert!(
+            Inputs::from_api_flow(&a, "x", 1000, &e)
+                .unwrap_err()
+                .contains("not an agent")
+        );
     }
 }
