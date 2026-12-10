@@ -40,6 +40,9 @@ type fake struct {
 	serviceBroke bool
 	createRace   bool // another writer creates the slot first
 	calls        []string
+	fence        string // the fence row's slot
+	epoch        uint64
+	noAdvance    bool // every advance is refused
 }
 
 func (f *fake) exec(_ context.Context, _ string, args ...string) Read {
@@ -100,8 +103,8 @@ func (f *fake) get(_ context.Context, url string) Read {
 	default:
 		return Read{Err: errors.New("unexpected: " + url)}
 	}
-	return Read{Out: fmt.Sprintf(`{"crate_version":%q,"wire_major":1,"bus_id":"id","slot":%q,"store_schema":3,"build":"b%s"}`,
-		f.version[s], s, f.version[s])}
+	return Read{Out: fmt.Sprintf(`{"crate_version":%q,"wire_major":1,"bus_id":"id","slot":%q,"store_schema":3,"build":"b%s","fence_slot":%q,"fence_epoch":%d}`,
+		f.version[s], s, f.version[s], f.fence, f.epoch)}
 }
 
 func driver(t *testing.T, f *fake) (*Driver, *int) {
@@ -115,13 +118,21 @@ func driver(t *testing.T, f *fake) (*Driver, *int) {
 		Sleep: func(d time.Duration) { now = now.Add(d) },
 		Quiesce: func(context.Context, string) (Hold, error) {
 			return Hold{Check: func() error { return nil },
-				Held:    func() error { return nil },
-				Release: func() error { released++; return nil }}, nil
+				Held: func() error { return nil },
+				Advance: func(_ context.Context, to string, epoch uint64) error {
+					if f.noAdvance || to == f.fence || epoch != f.epoch {
+						return errors.New("advance refused")
+					}
+					f.fence, f.epoch = to, epoch+1
+					return nil
+				},
+				HandedOver: func() {},
+				Release:    func() error { released++; return nil }}, nil
 		}}, &released
 }
 
 func newFake(version string) *fake {
-	return &fake{selector: "blue", up: map[string]bool{"blue": true},
+	return &fake{selector: "blue", fence: "blue", epoch: 1, up: map[string]bool{"blue": true},
 		version: map[string]string{"blue": "1", "green": version}}
 }
 
@@ -219,7 +230,7 @@ func TestSwapOldSlotNotStoppedFlipsBack(t *testing.T) {
 // The grant is lost while the new slot will not stop: the tool says so and exits.
 func TestSwapNewSlotNotStoppedStaysQuiesced(t *testing.T) {
 	f := newFake("2")
-	f.serviceBroke = true
+	f.noAdvance = true
 	d, released := driver(t, f)
 	failPatch(d, "delete spinapp "+d.Run.App("green"))
 	said := ""
@@ -248,7 +259,7 @@ func TestSwapNewSlotNotStoppedStaysQuiesced(t *testing.T) {
 // The grant ends inside the first wait for the new slot: no waiting out wait_s.
 func TestSwapGrantEndsBeforeWaitDeadline(t *testing.T) {
 	f := newFake("2")
-	f.serviceBroke = true
+	f.noAdvance = true
 	d, released := driver(t, f)
 	d.Run.WaitS = 600
 	failPatch(d, "delete spinapp "+d.Run.App("green"))
@@ -260,8 +271,8 @@ func TestSwapGrantEndsBeforeWaitDeadline(t *testing.T) {
 	d.Quiesce = func(ctx context.Context, slot string) (Hold, error) {
 		h, err := quiesce(ctx, slot)
 		h.Held = func() error {
-			// Ends once the service wait (600 s) is over and 5 s more have passed.
-			if slept > 605*time.Second {
+			// Ends 5 s into the wait for the new slot to stop.
+			if slept > 5*time.Second {
 				lapsed = true
 				return errors.New("session ended")
 			}
@@ -273,7 +284,7 @@ func TestSwapGrantEndsBeforeWaitDeadline(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "QUIESCE LOST") || !lapsed || *released != 0 {
 		t.Fatalf("released=%d err=%v", *released, err)
 	}
-	if said != "" || slept > 620*time.Second {
+	if said != "" || slept > 20*time.Second {
 		t.Fatalf("slept %v, said %q", slept, said)
 	}
 }
@@ -281,7 +292,7 @@ func TestSwapGrantEndsBeforeWaitDeadline(t *testing.T) {
 // The new slot stops late: the tool waits, then finishes the flip back.
 func TestSwapStuckThenGoneFinishesFlipBack(t *testing.T) {
 	f := newFake("2")
-	f.serviceBroke = true
+	f.noAdvance = true
 	d, released := driver(t, f)
 	d.Say = func(string) {}
 	stop := "delete spinapp " + d.Run.App("green")
@@ -341,35 +352,106 @@ func TestRollbackChecksTheTarget(t *testing.T) {
 	}
 }
 
-// The old slot is already deleted when the flip back starts: it is created again.
+// The old slot is already deleted when the flip back starts: it is created again, and
+// the fence goes back to it before the new slot is deleted.
 func TestSwapFlipBackRecreatesDeletedSlot(t *testing.T) {
 	f := newFake("2")
 	d, released := driver(t, f)
+	d.FailAfterOldGone = true
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
+		t.Fatal("want error")
+	}
+	calls := strings.Join(f.calls, "\n")
+	again, gone := strings.Index(calls, "create -f restore-blue"), strings.Index(calls, "delete spinapp bus-green")
+	if again < 0 || gone < 0 || again > gone {
+		t.Fatalf("blue not re-created before green was deleted: %q", f.calls)
+	}
+	if f.fence != "blue" || f.epoch != 3 || f.selector != "blue" || f.up["green"] || *released != 1 {
+		t.Fatalf("after flip back: %+v released=%d", f, *released)
+	}
+}
+
+func TestSwapRefusesUnarmedFence(t *testing.T) {
+	f := newFake("2")
+	f.fence = "green"
+	d, _ := driver(t, f)
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err == nil {
+		t.Fatal("want error")
+	}
+	if calls := strings.Join(f.calls, "\n"); strings.Contains(calls, "create -f") {
+		t.Fatalf("changed: %q", f.calls)
+	}
+}
+
+// The advance takes effect but its answer is lost: the row decides, and the switch goes on.
+func TestSwapLostAdvanceAnswerFollowsTheRow(t *testing.T) {
+	f := newFake("2")
+	d, _ := driver(t, f)
 	quiesce := d.Quiesce
 	d.Quiesce = func(ctx context.Context, slot string) (Hold, error) {
 		h, err := quiesce(ctx, slot)
-		release := h.Release
-		first := true
-		h.Release = func() error {
-			if first {
-				first = false
-				return errors.New("gap")
-			}
-			return release()
+		advance := h.Advance
+		h.Advance = func(ctx context.Context, to string, epoch uint64) error {
+			return errors.Join(advance(ctx, to, epoch), errors.New("timeout"))
 		}
 		return h, err
 	}
+	if _, err := d.Swap(context.Background(), "blue", d.Compatible); err != nil {
+		t.Fatal(err)
+	}
+	if f.fence != "green" || f.selector != "green" {
+		t.Fatalf("%+v", f)
+	}
+}
+
+// The fence cannot be handed back: the route stays with the row and nothing is deleted.
+func TestSwapNoHandBackKeepsTheNewSlot(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, _ := driver(t, f)
+	quiesce := d.Quiesce
+	d.Quiesce = func(ctx context.Context, slot string) (Hold, error) {
+		h, err := quiesce(ctx, slot)
+		handed := h.HandedOver
+		h.HandedOver = func() { f.noAdvance = true; handed() }
+		return h, err
+	}
 	_, err := d.Swap(context.Background(), "blue", d.Compatible)
-	if err == nil || !strings.Contains(err.Error(), "FLIPPED BACK") {
+	if err == nil || !strings.Contains(err.Error(), "NEEDS A PERSON") {
 		t.Fatalf("err=%v", err)
 	}
-	calls := strings.Join(f.calls, "\n")
-	gone, again := strings.Index(calls, "delete spinapp bus-green"), strings.Index(calls, "create -f restore-blue")
-	if again < 0 || gone < 0 || gone > again {
-		t.Fatalf("blue not re-created after green was deleted: %q", f.calls)
+	if f.fence != "green" || f.selector != "green" || !f.up["green"] {
+		t.Fatalf("%+v", f)
 	}
-	if f.selector != "blue" || !f.up["blue"] || f.up["green"] || *released != 1 {
-		t.Fatalf("after flip back: %+v released=%d", f, *released)
+}
+
+// A new slot that cannot hand back: the driver store token moves the fence instead.
+func TestSwapDeadNewSlotFlipsBackByStoreToken(t *testing.T) {
+	f := newFake("2")
+	f.serviceBroke = true
+	d, _ := driver(t, f)
+	quiesce := d.Quiesce
+	d.Quiesce = func(ctx context.Context, slot string) (Hold, error) {
+		h, err := quiesce(ctx, slot)
+		handed := h.HandedOver
+		h.HandedOver = func() { f.noAdvance = true; handed() }
+		return h, err
+	}
+	used := 0
+	d.StoreFlipback = func(_ context.Context, to string, epoch uint64) error {
+		used++
+		if to == f.fence || epoch != f.epoch {
+			return errors.New("flipback refused")
+		}
+		f.fence, f.epoch = to, epoch+1
+		return nil
+	}
+	_, err := d.Swap(context.Background(), "blue", d.Compatible)
+	if err == nil || strings.Contains(err.Error(), "NEEDS A PERSON") {
+		t.Fatalf("err=%v", err)
+	}
+	if used != 1 || f.fence != "blue" || f.up["green"] || !f.up["blue"] {
+		t.Fatalf("used=%d %+v", used, f)
 	}
 }
 

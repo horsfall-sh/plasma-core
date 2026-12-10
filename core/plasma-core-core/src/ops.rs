@@ -30,6 +30,7 @@ pub const OPS: &[&str] = &[
     "unquiesce",
     "status_set",
     "status_summary",
+    "advance",
 ];
 
 /// Ops §7.1 specifies that the request codec does not parse yet (§12 topics, §6.4 auditor key

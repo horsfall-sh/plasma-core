@@ -187,7 +187,7 @@ impl Server {
         let conn = self.db.connect().map_err(|e| exec::engine_error(&e))?;
         control(
             &conn,
-            "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+            "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER, flipback_used_at INTEGER)",
         )?;
         control(&conn, "BEGIN IMMEDIATE")?;
         let done = (|| {
@@ -692,13 +692,20 @@ impl Server {
     fn run_fenced(&self, stream: &Stream, stmt: &Stmt, want_rows: bool) -> Result<exec::Executed, Error> {
         let run = || {
             let done = exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows)?;
-            if done.affected == 1 && self.allow.is_advance(&stmt.sql) {
+            if self.allow.is_advance(&stmt.sql) {
+                // An advance that moves nothing is refused, so what shares its transaction is
+                // never committed without it. A guest cannot count rows, so it is done here.
+                if done.affected != 1 {
+                    stream.fenced.set(true);
+                    return Err(Error::new(
+                        "fenced",
+                        "fenced: the epoch is not the expected one, or the slot is already active",
+                    ));
+                }
                 stream.advanced.set(true);
-            }
-            // the server's clock, in the same transaction, starts the flip-back window
-            if done.affected == 1 && self.allow.is_advance(&stmt.sql) {
+                // the server's clock, in the same transaction, starts the flip-back window
                 let at = [Value::Integer(now_secs())];
-                let stamp = "UPDATE fence SET advanced_at = ?1 WHERE id = 1";
+                let stamp = "UPDATE fence SET advanced_at = ?1, flipback_used_at = NULL WHERE id = 1";
                 if let Err(e) = exec::run(&stream.conn, stamp, &at, false) {
                     stream.fenced.set(true);
                     return Err(e);
@@ -899,7 +906,9 @@ fn flipback(conn: &turso::Connection, stmt: &Stmt, want_rows: bool, now: i64) ->
         if done.affected != 1 {
             return Err(refuse("epoch is not the expected one"));
         }
-        control(conn, "UPDATE fence SET prev = NULL, advanced_at = NULL WHERE id = 1")?;
+        // the restored slot reads this and records that the driver token was used
+        let used = "UPDATE fence SET prev = NULL, advanced_at = NULL, flipback_used_at = ?1 WHERE id = 1";
+        exec::run(conn, used, &[Value::Integer(now)], false)?;
         Ok(done)
     })();
     match done {

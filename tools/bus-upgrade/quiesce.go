@@ -43,6 +43,11 @@ type Hold struct {
 	Check   func() error // nil only before the switch deadline, with no gap and unexpired
 	Held    func() error // nil while a grant is unexpired and not ended, even after a gap
 	Release func() error
+	// Advance asks the active slot to move the store fence to `to`, expecting `epoch`.
+	Advance func(ctx context.Context, to string, epoch uint64) error
+	// HandedOver is called once the row shows the advance: renewals stop, Check keeps
+	// only the switch deadline and Release only unquiesces (A-167).
+	HandedOver func()
 }
 
 type quiesceReply struct {
@@ -50,6 +55,7 @@ type quiesceReply struct {
 	Until   int64  `json:"until"`
 	DrainMs int64  `json:"drain_ms"`
 	Error   string `json:"error"`
+	Epoch   uint64 `json:"epoch"`
 }
 
 // helperQuiesce returns a Driver.Quiesce that calls `helper quiesce|unquiesce`.
@@ -109,6 +115,12 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			return fmt.Errorf("%s expired at %d; last renewal error: %v", grant(), until, renewal)
 		}
 		stop, done := make(chan struct{}), make(chan struct{})
+		var stopping sync.Once
+		stopRenewals := func() {
+			stopping.Do(func() { close(stop) })
+			<-done
+		}
+		handed := false
 		go func() {
 			defer close(done)
 			var retry <-chan time.Time
@@ -157,6 +169,13 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 			if !d.Now().Before(deadline) {
 				return fmt.Errorf("switch deadline passed (%s after the quiesce)", switchBy)
 			}
+			mu.Lock()
+			fenced := handed
+			mu.Unlock()
+			// The held slot is fenced out of the store: its grant no longer matters.
+			if fenced {
+				return nil
+			}
 			return unbroken()
 		}
 		held := func() error {
@@ -174,12 +193,40 @@ func helperQuiesce(d *Driver, helper string, tick <-chan time.Time) func(context
 		var released error
 		release := func() error {
 			once.Do(func() {
-				close(stop)
-				<-done
+				stopRenewals()
+				mu.Lock()
+				fenced := handed
+				mu.Unlock()
+				if fenced {
+					released = unquiesce()
+					return
+				}
 				released = errors.Join(unbroken(), unquiesce())
 			})
 			return released
 		}
-		return Hold{Check: check, Held: held, Release: release}, nil
+		advance := func(ctx context.Context, to string, epoch uint64) error {
+			one, cancel := context.WithTimeout(ctx, renewTimeout)
+			defer cancel()
+			var r quiesceReply
+			rd := d.Exec(one, helper, "advance", "--slot", to, "--epoch", strconv.FormatUint(epoch, 10))
+			if rd.Err != nil {
+				return fmt.Errorf("advance call: %w", rd.Err)
+			}
+			if err := json.Unmarshal([]byte(rd.Out), &r); err != nil {
+				return fmt.Errorf("advance answer not parsed: %w", err)
+			}
+			if !r.OK || r.Epoch != epoch+1 {
+				return fmt.Errorf("advance not confirmed: %q epoch %d", r.Error, r.Epoch)
+			}
+			return nil
+		}
+		handedOver := func() {
+			mu.Lock()
+			handed = true
+			mu.Unlock()
+			stopRenewals()
+		}
+		return Hold{Check: check, Held: held, Release: release, Advance: advance, HandedOver: handedOver}, nil
 	}
 }

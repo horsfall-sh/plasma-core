@@ -4,7 +4,7 @@
 //!
 //!     cargo run -p plasma-core-store-server --example mint-token -- \
 //!         --key-file ./bus.key --identity bus-a \
-//!         --audience 'example@<instance>/<epoch>' [--caps bus] [--seconds 3600]
+//!         --audience 'example@<instance>/<epoch>' [--caps bus] [--seconds 3600] [--slot blue|green]
 //!
 //! The signing key is read from `--key-file`, and generated into it at mode 0600 only when the
 //! file is not there. Minting twice for the same identity therefore produces two tokens the same
@@ -39,7 +39,7 @@ fn fail(message: &str) -> ! {
 }
 
 const USAGE: &str = "usage: mint-token --key-file <path> --identity <name> --audience <aud> \
-                     [--caps bus|<grant,…>] [--seconds <n>]";
+                     [--caps bus|<grant,…>] [--seconds <n>] [--slot blue|green]";
 
 struct Args {
     key_file: PathBuf,
@@ -47,12 +47,14 @@ struct Args {
     audience: String,
     caps: String,
     seconds: i64,
+    slot: Option<String>,
 }
 
 fn parse_args() -> Args {
     let (mut key_file, mut identity, mut audience) = (None, None, None);
     let mut caps = "bus".to_string();
     let mut seconds: i64 = 3600;
+    let mut slot = None;
     let mut argv = std::env::args().skip(1);
     while let Some(flag) = argv.next() {
         let mut value = || argv.next().unwrap_or_else(|| fail(&format!("{flag} wants a value")));
@@ -66,6 +68,13 @@ fn parse_args() -> Args {
                 seconds = raw
                     .parse()
                     .unwrap_or_else(|_| fail(&format!("--seconds {raw} is not a number")));
+            }
+            "--slot" => {
+                let raw = value();
+                if raw != "blue" && raw != "green" {
+                    fail(&format!("--slot {raw}: blue or green"));
+                }
+                slot = Some(raw);
             }
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -81,6 +90,7 @@ fn parse_args() -> Args {
             audience,
             caps,
             seconds,
+            slot,
         },
         _ => fail(&format!(
             "--key-file, --identity and --audience are all required\n{USAGE}"
@@ -179,15 +189,20 @@ fn main() {
         ));
     }
     let grants = expand(&args.caps);
+    // the driver token is `flipback` alone with no slot; the server refuses any other shape
+    if args.slot.is_some() && grants.contains(&Grant::Flipback) {
+        fail("a flipback token carries no slot");
+    }
     let signer = signing_key(&args.key_file);
     let exp = plasma_core_store_server::now_secs() + args.seconds;
 
     let cap: Vec<String> = grants.iter().map(|g| g.to_string()).collect();
     let cap = serde_json::to_string(&cap).expect("a list of strings serializes");
+    let slot = args.slot.map(|s| format!(r#","slot":"{s}""#)).unwrap_or_default();
     let header = b64url(br#"{"alg":"EdDSA","typ":"JWT"}"#);
     let claims = b64url(
         format!(
-            r#"{{"sub":"{}","aud":"{}","exp":{exp},"cap":{cap}}}"#,
+            r#"{{"sub":"{}","aud":"{}","exp":{exp},"cap":{cap}{slot}}}"#,
             args.identity, args.audience
         )
         .as_bytes(),

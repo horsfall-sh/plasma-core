@@ -1310,12 +1310,15 @@ mod tests {
         mut:
         fn append(expected_head: Option<Hash>, entry_hash: Hash, entry_bytes: Vec<u8>) -> u64;
         fn append_pair(expected_head: Option<Hash>, first: (Hash, Vec<u8>), second: (Hash, Vec<u8>)) -> u64;
+        fn append_advancing(expected_head: Option<Hash>, entry: (Hash, Vec<u8>), slot: &str, epoch: u64) -> u64;
         fn set_checkpoint(expected_prev: Option<Vec<u8>>, note: Vec<u8>) -> ();
         ref:
         fn head() -> Option<(u64, Hash)>;
         fn get(index: u64) -> Option<(Hash, Vec<u8>)>;
         fn range(from: u64, to: u64) -> Vec<(u64, Hash, Vec<u8>)>;
         fn checkpoint() -> Option<Vec<u8>>;
+        fn active_fence() -> Option<(String, u64)>;
+        fn fence_flipback_at() -> Option<i64>;
     );
     faulty_impl!(CounterStore;
         mut:

@@ -1244,6 +1244,50 @@ impl LedgerStore for SpinLedger {
         tx.commit().await?;
         Ok(idx as u64)
     }
+    async fn append_advancing(
+        &mut self,
+        expected_head: Option<Hash>,
+        entry: (Hash, Vec<u8>),
+        slot: &str,
+        epoch: u64,
+    ) -> Result<u64, StoreError> {
+        let tx = Tx::begin(&self.0).await?;
+        let head = match one(
+            &self.0,
+            "SELECT idx, hash FROM ledger ORDER BY idx DESC LIMIT 1",
+            vec![],
+        )
+        .await
+        {
+            Ok(h) => h,
+            Err(e) => bail!(tx, e),
+        };
+        let (idx, cur) = match &head {
+            Some(r) => (col!(tx, int(r, 0)) + 1, Some(col!(tx, blob(r, 1)))),
+            None => (0, None),
+        };
+        if cur != expected_head.map(|h| h.to_vec()) {
+            bail!(tx, StoreError::CasConflict);
+        }
+        let (hash, bytes) = entry;
+        if let Err(e) = exec(
+            &self.0,
+            "INSERT INTO ledger(idx, hash, bytes) VALUES (?1, ?2, ?3)",
+            vec![Value::Integer(idx), Value::Blob(hash.to_vec()), Value::Blob(bytes)],
+        )
+        .await
+        {
+            bail!(tx, e);
+        }
+        let args = vec![Value::Text(slot.to_string()), Value::Integer(epoch as i64)];
+        // No row count to check here: the store server refuses an advance that moves nothing.
+        // After an advance it accepts only COMMIT or ROLLBACK, so this stays last.
+        if let Err(e) = exec(&self.0, plasma_core_store::sql::FENCE_ADVANCE, args).await {
+            bail!(tx, e);
+        }
+        tx.commit().await?;
+        Ok(idx as u64)
+    }
     /// Both inserts between one `BEGIN IMMEDIATE` and its `COMMIT`; any failure rolls back.
     async fn append_pair(
         &mut self,
@@ -1305,6 +1349,27 @@ impl LedgerStore for SpinLedger {
         .iter()
         .map(|r| Ok((int(r, 0)? as u64, h32(blob(r, 1)?)?, blob(r, 2)?)))
         .collect()
+    }
+    async fn active_fence(&self) -> Result<Option<(String, u64)>, StoreError> {
+        // only arming creates the table, so ask the schema first
+        let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'fence'";
+        if one(&self.0, table, vec![]).await?.is_none() {
+            return Ok(None);
+        }
+        match one(&self.0, "SELECT slot, epoch FROM fence WHERE id = 1", vec![]).await? {
+            Some(r) => Ok(Some((text(&r, 0)?, int(&r, 1)? as u64))),
+            None => Ok(None),
+        }
+    }
+    async fn fence_flipback_at(&self) -> Result<Option<i64>, StoreError> {
+        if self.active_fence().await?.is_none() {
+            return Ok(None);
+        }
+        let sql = "SELECT flipback_used_at FROM fence WHERE id = 1 AND flipback_used_at IS NOT NULL";
+        match one(&self.0, sql, vec![]).await? {
+            Some(r) => Ok(Some(int(&r, 0)?)),
+            None => Ok(None),
+        }
     }
     async fn checkpoint(&self) -> Result<Option<Vec<u8>>, StoreError> {
         match one(&self.0, "SELECT value FROM meta WHERE key = 'checkpoint'", vec![]).await? {

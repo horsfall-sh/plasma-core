@@ -177,6 +177,16 @@ mod component {
                 }
             }
             let mut info = crate::info::Info::new(&cfg.bus_id, slot.as_deref(), until, t);
+            // only a slotted bus has a route to follow. A token minted before the fence read grants is
+            // refused here: the keys are then absent, and the rest of the answer still stands
+            if slot.is_some() {
+                info.fence = plasma_core_store::LedgerStore::active_fence(&stores.ledger)
+                    .await
+                    .unwrap_or(None);
+                info.fence_flipback_at = plasma_core_store::LedgerStore::fence_flipback_at(&stores.ledger)
+                    .await
+                    .unwrap_or(None);
+            }
             // public values only, from what this process loaded and the chain as it is now
             let fp = |k: &String| parse_verifier_key(k).ok().map(|k| crate::info::fingerprint(&k.pubkey));
             let ledger_public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();

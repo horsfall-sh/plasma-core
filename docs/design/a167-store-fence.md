@@ -96,6 +96,24 @@ retry_after 1, like any store error; matching the string affects logging only.
 - `Server::fence_arm` / `fence_disarm` are the operator path; the tool that calls them is slice 2,
   as are the `info` fields.
 
+## Arm tool (slice 2)
+
+`plasma-core-store-server fence arm <blue|green> <epoch>` and `fence disarm`, with the server's own
+environment, then exit. Run them with the store server **stopped** (one process owns the database),
+so arming is a short store outage and belongs inside the switch window. A missing database is
+refused. `arm` is not repeatable: a used epoch is refused.
+
+## Driver as built (slice 2, tools/bus-upgrade)
+
+- The driver refuses to swap unless the live slot's `info` shows the row naming it.
+- After every advance it reads the row; the answer alone decides nothing.
+- Flip-back after the advance starts the old slot (fenced) **before** asking the new one to advance
+  back. If the hand-back fails, nothing is deleted, the route stays with the row and a person is rung.
+- An unconfirmed unquiesce after a forward hand-over is reported, not flipped back.
+- New slot dead: if the row still names it after an advance request, the driver sends the one
+  statement itself with the driver store token (`--store-url`, `--flipback-token-file`). Without
+  those flags a person is rung. The switch Job needs network reach to the store (kingsguard).
+
 ## Advance and driver token as built (store server)
 
 - The advance is `plasma_core_store::sql::FENCE_ADVANCE`; the server serves it, the bus does not issue it
@@ -105,7 +123,9 @@ retry_after 1, like any store error; matching the string affects logging only.
 - The driver token's `cap` is exactly `["flipback"]`, with no `slot`. It runs the advance alone, in
   the server's own transaction, to `prev` only, within 900 s. Success clears `prev`: one use per advance.
 - Uses and refusals go to the server log. A token that fails verification is not a flipback refusal.
-- Not built here: the switch record entry and the restored slot's ledger entry (slice 2).
+- The server marks a used driver token (`flipback_used_at`, cleared by a forward advance) and `info`
+  shows it as `fence_flipback_at`. Not built yet: the switch record entry and the restored slot's ledger
+  entry (slice 2).
 - The 900 s boundary is tested on the rule function, not by moving the server's clock.
 
 ## Before the first production switch (red-keep PASS of 0a810540, conditions C1 and C5)
@@ -115,6 +135,17 @@ retry_after 1, like any store error; matching the string affects logging only.
   kingsguard builds this, red-keep checks it.
 - **C5, rollout runbook.** The bus role now includes `fence:write` and a write needs a `slot`
   claim. Re-mint the bus tokens, one per slot, **before** arming.
+
+### C5 runbook (before arming)
+1. Mint two bus tokens with the same identity and key: `mint-token ... --caps bus --slot blue`
+   and `--slot green`. Each slot's Secret gets its own; the idle slot's too.
+2. Roll both slots onto the new tokens (still unarmed, so nothing changes in behaviour). Confirm
+   the live slot's `info` answers and a send succeeds.
+3. In the switch window, with no write in flight (a transaction begun unarmed must finish first):
+   stop the store server, `plasma-core-store-server fence arm <live slot> <epoch>`, start it with
+   `PLASMA_CORE_STORE_REQUIRE_FENCE=1`. This is a short store outage.
+4. Confirm `info` reports `fence_slot` = the live slot. The driver refuses to swap otherwise.
+Back out: stop the server, `fence disarm`, start without the flag.
 
 ## Evidence required
 Server tests: non-active slot, no `slot` claim, slot in body ignored, each allowed open statement,

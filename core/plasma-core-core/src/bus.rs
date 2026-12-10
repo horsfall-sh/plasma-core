@@ -51,7 +51,7 @@ pub struct Config {
     pub bootstrap_pin: [u8; 32],
     /// Identities allowed to call `ledger_get` and `checkpoint_put` (§10.3). Empty admits nobody.
     pub auditors: Vec<String>,
-    /// A-167: identities allowed to call `quiesce` and `unquiesce`. Empty admits nobody.
+    /// A-167: identities allowed to call `quiesce`, `unquiesce` and `advance`. Empty admits nobody.
     pub switchers: Vec<String>,
     /// A-167: the slot this backend serves; the gate reads its row. `None` is never gated.
     pub slot: Option<Slot>,
@@ -916,9 +916,9 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 None,
             );
         }
-        // A-167: a quiesced slot answers nothing but info, quiesce and unquiesce, before
+        // A-167: a quiesced slot answers nothing but info and the switch ops, before
         // authentication, so no nonce, counter or ledger entry is written
-        let switch_op = matches!(op, "quiesce" | "unquiesce");
+        let switch_op = matches!(op, "quiesce" | "unquiesce" | "advance");
         if !switch_op && op != "info" {
             match self.quiesced(now).await {
                 Ok(false) => {}
@@ -1009,6 +1009,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::Unquiesce { slot, session } => self.quiesce(&auth, request, slot, *session, None, now).await,
             Args::StatusSet { state, ref_id, seq } => self.status_set(&auth, *state, ref_id, *seq, now).await,
             Args::StatusSummary => self.status_summary(now).await,
+            Args::Advance { slot, epoch } => self.advance(&auth, request, slot, *epoch, now).await,
             _ => {
                 self.deny(&auth, "not_implemented", "subscriptions and check-ins land in M5", now)
                     .await
@@ -1298,6 +1299,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 self.quiesce(&auth, request, slot, *session, Some(*until), now).await
             }
             Args::Unquiesce { slot, session } => self.quiesce(&auth, request, slot, *session, None, now).await,
+            Args::Advance { slot, epoch } => self.advance(&auth, request, slot, *epoch, now).await,
             _ => Response::error("bad_header", "op in path differs from the signed op", None),
         }
     }
@@ -1450,6 +1452,68 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             ),
             (int(2), Value::Array(list)),
         ]))
+    }
+
+    /// A-167 `advance`: the active slot hands over to `to`. The ledger entry and the fence
+    /// advance are one store transaction with the advance last, so nothing is written after
+    /// it: this process may no longer write. `epoch` is the signed one, never read here.
+    async fn advance(&mut self, auth: &Authenticated<'_>, request: &[u8], to: &str, epoch: u64, now: i64) -> Response {
+        // a held slot never gets here with another caller (held_switch)
+        if !self.is_switch_identity(&auth.caller) {
+            return self
+                .deny(auth, "acl_denied", "advance: not a switch identity", now)
+                .await;
+        }
+        let Some(own) = self.cfg.slot else {
+            return Response::error("store_unavailable", "advance: this process has no slot", None);
+        };
+        let Some(to) = Slot::parse(to) else {
+            return Response::error("bad_header", "advance: slot", None);
+        };
+        if to.as_str() == own.as_str() {
+            return Response::error("conflict", "advance: to this process's own slot", None);
+        }
+        if let Err(e) = self.blobs.put(auth.request_hash, request.to_vec(), None).await {
+            return store_err(e);
+        }
+        let next = epoch.saturating_add(1);
+        let mut e = blank_entry(now, Ev::Failover, &auth.caller, "ok");
+        e.ref_ = Some(auth.request_hash);
+        e.labels = vec![
+            "advance".to_string(),
+            format!("slot-{}", to.as_str()),
+            format!("epoch-{next}"),
+        ];
+        for _ in 0..8 {
+            let head = match self.ledger.head().await {
+                Ok(h) => h,
+                Err(x) => return store_err(x),
+            };
+            (e.i, e.prev) = match head {
+                None => (0, [0u8; 32]),
+                Some((i, h)) => (i + 1, h),
+            };
+            let signed = match e.sign(&self.ledger_key, &self.ledger_kid, &self.cfg.bus_id) {
+                Ok(s) => s,
+                Err(x) => return Response::error("internal", &x.to_string(), None),
+            };
+            let entry = (ledger::entry_hash(&signed), signed);
+            match self
+                .ledger
+                .append_advancing(head.map(|(_, h)| h), entry, to.as_str(), epoch)
+                .await
+            {
+                Ok(_) => {
+                    return Response::result(Value::Map(vec![(
+                        Value::Integer(1.into()),
+                        Value::Integer(next.into()),
+                    )]));
+                }
+                Err(StoreError::CasConflict) => {}
+                Err(x) => return store_err(x),
+            }
+        }
+        Response::error("store_unavailable", "ledger head contention", Some(1))
     }
 
     async fn checkpoint_put(&mut self, auth: &Authenticated<'_>, request: &[u8], now: i64) -> Response {
@@ -4234,6 +4298,89 @@ mod tests {
         }
     }
 
+    /// A-167: the active slot, held, hands over once: entry and fence move together, and a
+    /// stale epoch, the own slot or another caller leaves both as they were.
+    #[test]
+    fn an_advance_hands_over_with_its_ledger_entry_or_not_at_all() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let s = ident("switch", 3);
+            let mut bus = bus(&[&a, &s]).await;
+            bus.cfg.slot = Some(Slot::Blue);
+            bus.cfg.switchers = vec!["switch".into()];
+            bus.ledger.arm_fence("blue", 4);
+            let q = quiesce_args("blue", 1, T0 + 20);
+            let r = bus.handle("quiesce", &request(&s, q, 1, T0), T0, "t").await;
+            assert!(r.ok, "{r:?}");
+            let held = entries(&bus).await.len();
+            let to = |slot: &str, epoch| Args::Advance {
+                slot: slot.into(),
+                epoch,
+            };
+
+            for (who, args, nonce, code) in [
+                (&a, to("green", 4), 2, "acl_denied"),
+                (&s, to("blue", 4), 3, "conflict"),
+                (&s, to("green", 3), 4, "store_unavailable"),
+            ] {
+                let r = bus.handle("advance", &request(who, args, nonce, T0), T0, "t").await;
+                refused_with(&r, code);
+            }
+            assert_eq!(entries(&bus).await.len(), held);
+            assert_eq!(bus.ledger.fence(), Some(("blue".to_string(), 4)));
+
+            let r = bus
+                .handle("advance", &request(&s, to("green", 4), 5, T0), T0, "t")
+                .await;
+            assert!(r.ok, "{r:?}");
+            assert_eq!(bus.ledger.fence(), Some(("green".to_string(), 5)));
+            let e = entries(&bus).await.pop().unwrap();
+            assert_eq!(e.labels, ["advance", "slot-green", "epoch-5"]);
+            assert_eq!(entries(&bus).await.len(), held + 1);
+        });
+    }
+
+    /// A-167: after a hand-over the old slot's process is gone, so the slot that is now
+    /// active takes the unquiesce naming the held one, and the held slot opens.
+    #[test]
+    fn the_active_slot_releases_the_held_one() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let s = ident("switch", 3);
+            let mut bus = bus(&[&a, &s]).await;
+            bus.cfg.slot = Some(Slot::Blue);
+            bus.cfg.switchers = vec!["switch".into()];
+            bus.ledger.arm_fence("blue", 4);
+            let q = quiesce_args("blue", 1, T0 + 20);
+            let r = bus.handle("quiesce", &request(&s, q, 1, T0), T0, "t").await;
+            assert!(r.ok, "{r:?}");
+            let to = Args::Advance {
+                slot: "green".into(),
+                epoch: 4,
+            };
+            let r = bus.handle("advance", &request(&s, to, 2, T0), T0, "t").await;
+            assert!(r.ok, "{r:?}");
+
+            bus.cfg.slot = Some(Slot::Green);
+            let release = Args::Unquiesce {
+                slot: "blue".into(),
+                session: [1; 16],
+            };
+            let r = bus
+                .handle("unquiesce", &request(&s, release, 3, T0 + 1), T0 + 1, "t")
+                .await;
+            assert!(r.ok, "{r:?}");
+            let e = entries(&bus).await.pop().unwrap();
+            assert_eq!(e.labels[..2], ["unquiesce", "slot-blue"]);
+
+            // well inside the 20 s window, so only the release can have opened it
+            bus.cfg.slot = Some(Slot::Blue);
+            let summary = request(&a, Args::InboxSummary, 4, T0 + 2);
+            let r = bus.handle("inbox_summary", &summary, T0 + 2, "t").await;
+            assert!(r.ok, "{r:?}");
+        });
+    }
+
     /// A-167: only a switcher may hold a slot; a held slot answers every other op
     /// `quiesced` without writing; unquiesce opens it again.
     #[test]
@@ -6662,6 +6809,18 @@ mod tests {
             }
             self.inner.append_pair(expected_head, first, second).await
         }
+        async fn append_advancing(
+            &mut self,
+            expected_head: Option<plasma_core_store::Hash>,
+            entry: (plasma_core_store::Hash, Vec<u8>),
+            slot: &str,
+            epoch: u64,
+        ) -> Result<u64, StoreError> {
+            if self.down {
+                return Err(StoreError::Unavailable("ledger down (test)".into()));
+            }
+            self.inner.append_advancing(expected_head, entry, slot, epoch).await
+        }
         async fn get(&self, index: u64) -> Result<Option<(plasma_core_store::Hash, Vec<u8>)>, StoreError> {
             if self.hide0 && index == 0 {
                 return Ok(None);
@@ -6673,6 +6832,12 @@ mod tests {
         }
         async fn checkpoint(&self) -> Result<Option<Vec<u8>>, StoreError> {
             self.inner.checkpoint().await
+        }
+        async fn active_fence(&self) -> Result<Option<(String, u64)>, StoreError> {
+            self.inner.active_fence().await
+        }
+        async fn fence_flipback_at(&self) -> Result<Option<i64>, StoreError> {
+            self.inner.fence_flipback_at().await
         }
         async fn set_checkpoint(&mut self, expected_prev: Option<Vec<u8>>, note: Vec<u8>) -> Result<(), StoreError> {
             if !self.races.is_empty() {
@@ -10197,6 +10362,16 @@ mod tests {
             self.race().await?;
             self.inner.append_pair(expected_head, first, second).await
         }
+        async fn append_advancing(
+            &mut self,
+            expected_head: Option<plasma_core_store::Hash>,
+            entry: (plasma_core_store::Hash, Vec<u8>),
+            slot: &str,
+            epoch: u64,
+        ) -> Result<u64, StoreError> {
+            self.race().await?;
+            self.inner.append_advancing(expected_head, entry, slot, epoch).await
+        }
         async fn get(&self, index: u64) -> Result<Option<(plasma_core_store::Hash, Vec<u8>)>, StoreError> {
             self.inner.get(index).await
         }
@@ -10205,6 +10380,12 @@ mod tests {
         }
         async fn checkpoint(&self) -> Result<Option<Vec<u8>>, StoreError> {
             self.inner.checkpoint().await
+        }
+        async fn active_fence(&self) -> Result<Option<(String, u64)>, StoreError> {
+            self.inner.active_fence().await
+        }
+        async fn fence_flipback_at(&self) -> Result<Option<i64>, StoreError> {
+            self.inner.fence_flipback_at().await
         }
         async fn set_checkpoint(&mut self, expected_prev: Option<Vec<u8>>, note: Vec<u8>) -> Result<(), StoreError> {
             self.inner.set_checkpoint(expected_prev, note).await

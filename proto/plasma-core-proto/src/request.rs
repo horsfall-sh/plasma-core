@@ -55,6 +55,8 @@ pub enum Op {
     Quiesce,
     /// A-167: release this caller's session.
     Unquiesce,
+    /// A-167: hand the active slot over (docs/design/a167-store-fence.md); switchers only.
+    Advance,
     /// A-253: set the caller's own status row (state, ref, sequence). Signed under its own
     /// domain label ([`STATUS_SET_PURPOSE`]). Not a message: no inbox, no ack, wakes no one.
     StatusSet,
@@ -84,16 +86,16 @@ pub fn valid_status_ref(s: &str) -> bool {
 }
 
 impl Op {
-    /// The swap driver's two ops: outside the cross-implementation request vectors for now.
+    /// The swap driver's three ops: outside the cross-implementation request vectors for now.
     pub fn is_switch(self) -> bool {
-        matches!(self, Op::Quiesce | Op::Unquiesce)
+        matches!(self, Op::Quiesce | Op::Unquiesce | Op::Advance)
     }
     /// A-253's two ops: also outside the cross-implementation request vectors (the old
     /// `checkin` vectors are unchanged).
     pub fn is_status(self) -> bool {
         matches!(self, Op::StatusSet | Op::StatusSummary)
     }
-    pub const ALL: [Op; 23] = [
+    pub const ALL: [Op; 24] = [
         Op::Send,
         Op::Pickup,
         Op::Ack,
@@ -117,6 +119,7 @@ impl Op {
         Op::Unquiesce,
         Op::StatusSet,
         Op::StatusSummary,
+        Op::Advance,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -143,6 +146,7 @@ impl Op {
             Op::Unquiesce => "unquiesce",
             Op::StatusSet => "status_set",
             Op::StatusSummary => "status_summary",
+            Op::Advance => "advance",
         }
     }
     /// The two service ops, which exist only while the switch record is on.
@@ -325,6 +329,11 @@ pub enum Args {
         seq: u64,
     },
     StatusSummary,
+    /// `slot` takes over; `epoch` is the fence epoch the signer read.
+    Advance {
+        slot: String,
+        epoch: u64,
+    },
 }
 
 /// The one body content type a v1 call carries (contract §3).
@@ -368,6 +377,7 @@ impl Args {
             Args::Unquiesce { .. } => Op::Unquiesce,
             Args::StatusSet { .. } => Op::StatusSet,
             Args::StatusSummary => Op::StatusSummary,
+            Args::Advance { .. } => Op::Advance,
         }
     }
 }
@@ -491,6 +501,10 @@ impl Request {
                 (ikey(3), Value::Integer((*seq).into())),
             ]),
             Args::StatusSummary => Value::Map(vec![]),
+            Args::Advance { slot, epoch } => Value::Map(vec![
+                (ikey(1), Value::Text(slot.clone())),
+                (ikey(2), Value::Integer((*epoch).into())),
+            ]),
             Args::Call {
                 path,
                 body,
@@ -714,6 +728,11 @@ impl Request {
                     return Err(Error::header("unquiesce.slot"));
                 }
             }
+            Args::Advance { slot, .. } => {
+                if slot != "blue" && slot != "green" {
+                    return Err(Error::header("advance.slot"));
+                }
+            }
             Args::StatusSet { state, ref_id, .. } => {
                 // `paused` is the admin's word, never a self-set; `idle` carries no ref and the
                 // other two must name one
@@ -894,6 +913,13 @@ fn parse_args(op: Op, am: &[(Value, Value)]) -> Result<Args, Error> {
         Op::StatusSummary => {
             expect_keys(0, "status_summary.args")?;
             Args::StatusSummary
+        }
+        Op::Advance => {
+            expect_keys(2, "advance.args")?;
+            Args::Advance {
+                slot: text(1, "advance.slot")?,
+                epoch: uint(2, "advance.epoch")?,
+            }
         }
         Op::CheckpointPut => {
             expect_keys(1, "checkpoint_put.args")?;
@@ -1084,6 +1110,10 @@ mod tests {
                 seq: 7,
             },
             Args::StatusSummary,
+            Args::Advance {
+                slot: "green".into(),
+                epoch: 4,
+            },
         ];
         assert_eq!(all.len(), Op::ALL.len());
         for a in all {

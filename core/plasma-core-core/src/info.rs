@@ -97,6 +97,10 @@ pub struct Info {
     pub slot: Option<String>,
     /// The end of this slot's quiesce, when one is in force.
     pub quiesce_until: Option<i64>,
+    /// A-167: the store fence as (active slot, epoch); absent when unarmed or unread.
+    pub fence: Option<(String, u64)>,
+    /// A-167: when the driver store token moved the fence back; absent otherwise.
+    pub fence_flipback_at: Option<i64>,
     pub trust: Trust,
 }
 
@@ -108,15 +112,24 @@ impl Info {
             bus_id: bus_id.to_string(),
             slot: slot.map(str::to_string),
             quiesce_until: quiesce_until.filter(|&u| u > now),
+            fence: None,
+            fence_flipback_at: None,
             trust: Trust::default(),
         }
     }
 
-    /// The trust keys that are known, in the order the table lists them.
-    fn trust_fields(&self) -> Vec<(&'static str, Value)> {
+    /// The fence and trust keys that are known, in the order the table lists them.
+    fn known_fields(&self) -> Vec<(&'static str, Value)> {
         let t = &self.trust;
         let texts = |l: &[String]| Value::Array(l.iter().map(|s| Value::Text(s.clone())).collect());
         let mut out = Vec::new();
+        if let Some((slot, epoch)) = &self.fence {
+            out.push(("fence_slot", Value::Text(slot.clone())));
+            out.push(("fence_epoch", Value::Integer((*epoch).into())));
+        }
+        if let Some(at) = self.fence_flipback_at {
+            out.push(("fence_flipback_at", Value::Integer(at.into())));
+        }
         if let Some(fp) = &t.ledger_key_fp {
             out.push(("ledger_key_fp", Value::Text(fp.clone())));
         }
@@ -155,7 +168,7 @@ impl Info {
             ),
             (text("build"), opt(BUILD)),
         ];
-        fields.extend(self.trust_fields().into_iter().map(|(k, v)| (text(k), v)));
+        fields.extend(self.known_fields().into_iter().map(|(k, v)| (text(k), v)));
         Response::result(Value::Map(fields))
     }
 
@@ -171,14 +184,14 @@ impl Info {
             "quiesce_until": self.quiesce_until,
             "build": BUILD,
         });
-        // the trust values are only text, text lists and unsigned integers
+        // these values are only text, text lists and unsigned integers
         let plain = |v: &Value| match v {
             Value::Text(s) => serde_json::json!(s),
             Value::Integer(i) => serde_json::json!(u64::try_from(*i).ok()),
             Value::Array(l) => serde_json::json!(l.iter().filter_map(Value::as_text).collect::<Vec<_>>()),
             _ => serde_json::Value::Null,
         };
-        for (k, v) in self.trust_fields() {
+        for (k, v) in self.known_fields() {
             out[k] = plain(&v);
         }
         out.to_string().into_bytes()
@@ -223,6 +236,23 @@ mod tests {
         assert_eq!(j["admin_fps"], serde_json::json!(admins.fps));
         assert_eq!(j["ledger_key_fp"], serde_json::json!(fingerprint(&[7; 32])));
         assert!(j.get("checkpoint_key_fp").is_none() && j.get("witness_key_fps").is_none());
+    }
+
+    /// A-167: the route follows the fence row, so both forms carry it, and neither when unarmed.
+    #[test]
+    fn the_fence_is_sent_only_when_armed() {
+        let mut info = Info::new("b", Some("green"), None, 0);
+        let j: serde_json::Value = serde_json::from_slice(&info.json()).unwrap();
+        assert!(j.get("fence_slot").is_none() && j.get("fence_epoch").is_none());
+        info.fence = Some(("blue".to_string(), 3));
+        let r = info.response();
+        assert_eq!(field(&r, "fence_slot"), &Value::Text("blue".into()));
+        assert_eq!(field(&r, "fence_epoch"), &Value::Integer(3.into()));
+        let j: serde_json::Value = serde_json::from_slice(&info.json()).unwrap();
+        assert_eq!(
+            (&j["fence_slot"], &j["fence_epoch"]),
+            (&serde_json::json!("blue"), &serde_json::json!(3))
+        );
     }
 
     /// S2: every field the driver checks is there, by name, with the right value.
