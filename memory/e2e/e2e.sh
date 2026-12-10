@@ -3,7 +3,10 @@
 U=http://127.0.0.1:3999/mcp; RC="${E2E_HOME:-$HOME/.local-e2e}/redis-stack-server-7.4.0-v1/bin/redis-cli -p 16379"
 call(){ curl -s -X POST $U -H 'Authorization: Bearer e2e-token' -H 'content-type: application/json' \
   -d "$(jq -nc --arg n "$1" --argjson a "$2" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}')" \
-  | jq -r '.result.content[0].text // ("ERROR: " + .error.message)'; }
+  | tee "$LAST" | jq -r '.result.content[0].text // ("ERROR: " + .error.message)'; }
+# key: the changed record's key from the last reply, read as a value (never out of the text)
+LAST=$(mktemp); trap 'rm -f "$LAST"' EXIT
+key(){ jq -r '.result.structuredContent.key // empty' "$LAST"; }
 fail=0; ok(){ if grep -qE -- "$2" <<<"$3"; then echo "PASS $1"; else echo "FAIL $1 :: $3"; fail=1; fi; }
 no(){ if grep -qE -- "$2" <<<"$3"; then echo "FAIL $1 :: $3"; fail=1; else echo "PASS $1"; fi; }
 $RC FLUSHALL >/dev/null; $RC CONFIG RESETSTAT >/dev/null
@@ -11,9 +14,9 @@ $RC FLUSHALL >/dev/null; $RC CONFIG RESETSTAT >/dev/null
 r=$(curl -s -o /dev/null -w '%{http_code}' -X POST $U -H 'Authorization: Bearer e2e-tokeX' -d '{}'); ok "bad bearer -> 401" '^401$' "$r"
 # curated baseline
 r=$(call memory_remember '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-b","subject":"svc:ollama","relation":"node"}'); ok "keyed current_state" "keyed=" "$r"
-PRIOR=$(grep -oE 'key=mem:site:[0-9a-f]+' <<<"$r" | cut -d= -f2)
+PRIOR=$(key)
 r=$(call memory_remember '{"scope":"site","entity_type":"invariant","text":"node traffic uses the wired network","subject":"net:fabric","relation":"policy"}'); ok "invariant" "stored" "$r"
-r=$(call memory_remember '{"scope":"site","entity_type":"gotcha","text":"redis readiness passes while loading aof","root_cause":"tcpSocket probe"}'); GOT=$(grep -oE 'key=mem:site:[0-9a-f]+' <<<"$r" | cut -d= -f2)
+r=$(call memory_remember '{"scope":"site","entity_type":"gotcha","text":"redis readiness passes while loading aof","root_cause":"tcpSocket probe"}'); GOT=$(key)
 ok "rationale/root_cause persisted" "tcpSocket probe" "$($RC HGET $GOT root_cause)"
 # ensure_index is version-gated
 alters=$($RC INFO commandstats | grep -oE 'cmdstat_FT.ALTER:calls=[0-9]+' | cut -d= -f2)
@@ -23,9 +26,9 @@ alters2=$($RC INFO commandstats | grep -oE 'cmdstat_FT.ALTER:calls=[0-9]+' | cut
 ok "no FT.ALTER after first migration ($alters -> $alters2)" "^$alters$" "$alters2"
 # candidates
 cand(){ call memory_distill_candidate "$1"; }
-r=$(cand '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-1 since the eviction","confidence":0.9,"derived_from":["session:s1"],"route":"add","evidence":"ollama-x on node-1","subject":"svc:ollama","relation":"node"}'); C_STATE=$(grep -oE 'key=mem:site:[0-9a-f]+' <<<"$r" | cut -d= -f2); ok "candidate queued" "candidate queued" "$r"
-r=$(cand '{"scope":"site","entity_type":"gotcha","text":"never stage bench files on the kubelet nodefs","confidence":0.9,"derived_from":["session:s2"],"route":"add","evidence":"evicted","root_cause":"nodefs below threshold"}'); C_GOT=$(grep -oE 'key=mem:site:[0-9a-f]+' <<<"$r" | cut -d= -f2)
-r=$(cand '{"scope":"site","entity_type":"invariant","text":"all nodes must run the same kernel","confidence":0.95,"derived_from":["session:s3"],"route":"add","evidence":"same kernel"}'); C_INV=$(grep -oE 'key=mem:site:[0-9a-f]+' <<<"$r" | cut -d= -f2)
+r=$(cand '{"scope":"site","entity_type":"current_state","text":"ollama runs on node-1 since the eviction","confidence":0.9,"derived_from":["session:s1"],"route":"add","evidence":"ollama-x on node-1","subject":"svc:ollama","relation":"node"}'); C_STATE=$(key); ok "candidate queued" "candidate queued" "$r"
+r=$(cand '{"scope":"site","entity_type":"gotcha","text":"never stage bench files on the kubelet nodefs","confidence":0.9,"derived_from":["session:s2"],"route":"add","evidence":"evicted","root_cause":"nodefs below threshold"}'); C_GOT=$(key)
+r=$(cand '{"scope":"site","entity_type":"invariant","text":"all nodes must run the same kernel","confidence":0.95,"derived_from":["session:s3"],"route":"add","evidence":"same kernel"}'); C_INV=$(key)
 r=$(cand '{"scope":"site","entity_type":"gotcha","text":"redis readiness passes while loading aof","confidence":0.9,"derived_from":["session:s4"],"route":"add","evidence":"x","root_cause":"y"}'); ok "identical-text candidate cannot demote curated" "duplicate" "$r"
 ok "curated record still curated" "^curated$" "$($RC HGET $GOT kind)"
 # brief + recall exclude candidates (bug 1)

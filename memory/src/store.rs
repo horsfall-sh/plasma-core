@@ -286,6 +286,77 @@ pub struct WriteMeta {
     // 2026-11-01, validated and then DISCARDED. Stored (not indexed) now.
     pub rationale: Option<String>,
     pub root_cause: Option<String>,
+    /// Who made this write, when the server runs behind a relay that verifies
+    /// its callers (`caller_headers = "required"`). `None` when it does not,
+    /// and then no provenance field is written and `source` stays the caller's
+    /// own claim, exactly as before.
+    pub caller: Option<Provenance>,
+    /// Set for a legacy-door write over a record a verified caller wrote: the
+    /// stored `source` is that caller's verified identity and is left as it
+    /// is, since the legacy door's own `source` is only a claim.
+    pub keep_source: bool,
+    /// Set for every legacy-door write: the fields [`legacy_write`] decided on.
+    /// The write then happens only if they are unchanged ([`write_hashes`]).
+    pub legacy_seen: Option<LegacySeen>,
+}
+
+/// The verified origin of one write. The relay supplies every value: the
+/// tool's arguments never do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Provenance {
+    /// The identity that first wrote this record (this exact text).
+    pub written_by: String,
+    /// The identity that wrote the first version of this fact. It differs from
+    /// `written_by` once a keyed update has replaced an earlier version.
+    pub first_written_by: String,
+    /// The identity making this write.
+    pub updated_by: String,
+    /// The relay's log entry that recorded this request.
+    pub ledger_id: String,
+    /// Hash of the signed request the relay verified.
+    pub request_hash: String,
+    /// The squire the caller ran this write through, or `""`. A note only.
+    pub squire: String,
+}
+
+/// `written_by` for a record that predates provenance.
+pub const UNATTRIBUTED: &str = "unattributed";
+
+/// `updated_by` for a write that came through the legacy door, where nobody
+/// verified the caller. A record such a write created reads as written by
+/// this name too.
+pub const UNVERIFIED: &str = "unverified";
+
+/// The two author fields of a stored record, as stored: `""` where the record
+/// predates the field.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Authors {
+    pub written_by: String,
+    pub first_written_by: String,
+}
+
+/// The author fields for a write by `caller`.
+///
+/// - `own` is the record already stored under the new record's key (the same
+///   text written again). Its author stays; one that predates provenance is
+///   [`UNATTRIBUTED`], never the caller.
+/// - `prior` is the version a keyed update replaces. The new record is the
+///   caller's, and the fact's first author carries over from that version.
+/// - With neither, the caller is both.
+pub fn authors(own: Option<&Authors>, prior: Option<&Authors>, caller: &str) -> Authors {
+    let known = |v: &str| if v.is_empty() { UNATTRIBUTED.to_string() } else { v.to_string() };
+    // The first author of a stored version: its own record of it, else its writer.
+    let first_of = |a: &Authors| known(if a.first_written_by.is_empty() { &a.written_by } else { &a.first_written_by });
+    match (own, prior) {
+        (Some(own), _) => Authors { written_by: known(&own.written_by), first_written_by: first_of(own) },
+        (None, Some(prior)) => Authors { written_by: caller.to_string(), first_written_by: first_of(prior) },
+        (None, None) => Authors { written_by: caller.to_string(), first_written_by: caller.to_string() },
+    }
+}
+
+/// Whether a stored `deleted_at` value marks a tombstone.
+pub fn is_deleted(deleted_at: &str) -> bool {
+    !matches!(deleted_at, "" | "0")
 }
 
 /// Build the `HSET` argument vector for one record (base + QW2 lifecycle /
@@ -322,8 +393,32 @@ fn build_record_args(
         p("confidence"), p(&meta.confidence.to_string()),
         p("transformation"), p(&meta.transformation),
         p("text"), p(text),
-        p("source"), p(source),
     ];
+    match &meta.caller {
+        // Unverified caller over a verified record: the write is marked as
+        // nobody's, and the verified `source` stays.
+        None if meta.keep_source => args.extend([p("updated_by"), p(UNVERIFIED)]),
+        // Unverified caller: `source` is whatever the caller said (unchanged),
+        // and the write is marked as nobody's.
+        None => args.extend([p("source"), p(source), p("updated_by"), p(UNVERIFIED)]),
+        // Verified caller: `source` is the verified identity, and what the
+        // caller said is kept beside it as a claim. The four `deleted_*` fields
+        // are reset so that writing a deleted fact again brings it back clean.
+        Some(who) => args.extend([
+            p("source"), p(&who.updated_by),
+            p("claimed_source"), p(source),
+            p("written_by"), p(&who.written_by),
+            p("first_written_by"), p(&who.first_written_by),
+            p("updated_by"), p(&who.updated_by),
+            p("ledger_id"), p(&who.ledger_id),
+            p("request_hash"), p(&who.request_hash),
+            p("squire"), p(&who.squire),
+            p("deleted_by"), p(""),
+            p("deleted_at"), p("0"),
+            p("deleted_ledger_id"), p(""),
+            p("deleted_request_hash"), p(""),
+        ]),
+    }
     // Optional provenance / keying fields — written only when provided. CU2
     // stores the **normalized** subject/relation here (lib.rs normalizes before
     // the call), so the field and the ledger key can never disagree.
@@ -365,9 +460,7 @@ pub async fn remember(
 ) -> Result<String> {
     let key = key_for(scope, entity_type, text);
     let args = build_record_args("curated", &key, scope, entity_type, decay_exempt, created_at, text, source, meta, vec);
-    conn.execute("HSET", args)
-        .await
-        .map_err(|e| anyhow!("HSET: {e:?}"))?;
+    write_hashes(conn, meta.legacy_seen.as_ref(), vec![args]).await?;
     Ok(key)
 }
 
@@ -398,9 +491,7 @@ pub async fn remember_candidate(
         return Err(anyhow!("duplicate: identical curated record already exists key={key}"));
     }
     let args = build_record_args("candidate", &key, scope, entity_type, decay_exempt, created_at, text, source, meta, vec);
-    conn.execute("HSET", args)
-        .await
-        .map_err(|e| anyhow!("HSET(candidate): {e:?}"))?;
+    write_hashes(conn, meta.legacy_seen.as_ref(), vec![args]).await?;
     Ok(key)
 }
 
@@ -460,6 +551,15 @@ pub async fn stamp_and_write(
     let now = created_at.to_string();
     let new_args = build_record_args("curated", &newkey, scope, entity_type, decay_exempt, created_at, text, source, meta, vec);
 
+    if let Some(seen) = &meta.legacy_seen {
+        // A legacy-door write: the stamps and the new record go in one script,
+        // which first checks that the record is as the door saw it (F-148). The
+        // new record goes first: it is the one the script checks.
+        let mut writes = vec![new_args];
+        writes.extend(priors.iter().filter(|k| *k != &newkey).map(|k| stamp_args(k, &newkey, &now)));
+        write_hashes(conn, Some(seen), writes).await?;
+        return Ok(newkey);
+    }
     conn.execute("MULTI", vec![])
         .await
         .map_err(|e| anyhow!("MULTI: {e:?}"))?;
@@ -467,19 +567,9 @@ pub async fn stamp_and_write(
         if pkey == &newkey {
             continue; // never supersede self (idempotent re-write)
         }
-        conn.execute(
-            "HSET",
-            vec![
-                p(pkey),
-                p("active"), p("0"),
-                p("valid_to"), p(&now),
-                p("superseded_by"), p(&newkey),
-                p("updated_at"), p(&now),
-                p("superseded"), p("true"),
-            ],
-        )
-        .await
-        .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
+        conn.execute("HSET", stamp_args(pkey, &newkey, &now))
+            .await
+            .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
     }
     conn.execute("HSET", new_args)
         .await
@@ -490,8 +580,30 @@ pub async fn stamp_and_write(
     Ok(newkey)
 }
 
+/// The `HSET` arguments that mark `pkey` as superseded by `newkey` at `now`.
+fn stamp_args(pkey: &str, newkey: &str, now: &str) -> Vec<RedisParameter> {
+    vec![
+        p(pkey),
+        p("active"), p("0"),
+        p("valid_to"), p(now),
+        p("superseded_by"), p(newkey),
+        p("updated_at"), p(now),
+        p("superseded"), p("true"),
+    ]
+}
+
+/// Who writes an episode: a verified caller, or the legacy door with the fields
+/// it saw on the episode's key ([`legacy_write`]).
+pub enum EpisodeWriter<'a> {
+    Verified(&'a Provenance),
+    Legacy(&'a LegacySeen),
+}
+
 /// Episodic ingest (session history). `kind=episodic` keeps it out of the
 /// default curated recall. Content-addressed by (scope, session, text) → idempotent.
+/// A verified `writer` is recorded on the episode, and an episode that was
+/// deleted is brought back clean. A legacy one writes only if the episode is
+/// as the door saw it (F-148).
 pub async fn ingest_episode(
     conn: &Connection,
     scope: &str,
@@ -499,25 +611,61 @@ pub async fn ingest_episode(
     created_at: i64,
     text: &str,
     vec: &[f32],
+    writer: EpisodeWriter<'_>,
 ) -> Result<String> {
+    let (who, seen) = match writer {
+        EpisodeWriter::Verified(who) => (Some(who), None),
+        EpisodeWriter::Legacy(seen) => (None, Some(seen)),
+    };
     let key = episode_key_for(scope, session_id, text);
-    conn.execute(
-        "HSET",
-        vec![
-            p(&key),
-            p("scope"), p(scope),
-            p("entity_type"), p("episode"),
-            p("kind"), p("episodic"),
-            p("session_id"), p(session_id),
-            p("decay_exempt"), p("0"),
-            p("created_at"), p(&created_at.to_string()),
-            p("text"), p(text),
-            p("vector"), pb(vec_to_blob(vec)),
-        ],
-    )
-    .await
-    .map_err(|e| anyhow!("HSET(episode): {e:?}"))?;
+    write_hashes(conn, seen, vec![episode_args(&key, scope, session_id, created_at, text, vec, who)]).await?;
+    if who.is_some() {
+        // An episode has no `active` field. Drop the one a tombstone left.
+        conn.execute("HDEL", vec![p(&key), p("active")])
+            .await
+            .map_err(|e| anyhow!("HDEL(episode): {e:?}"))?;
+    }
     Ok(key)
+}
+
+/// The `HSET` arguments for one episode. Pure, so the shape is unit-tested.
+fn episode_args(
+    key: &str,
+    scope: &str,
+    session_id: &str,
+    created_at: i64,
+    text: &str,
+    vec: &[f32],
+    who: Option<&Provenance>,
+) -> Vec<RedisParameter> {
+    let mut args = vec![
+        p(key),
+        p("scope"), p(scope),
+        p("entity_type"), p("episode"),
+        p("kind"), p("episodic"),
+        p("session_id"), p(session_id),
+        p("decay_exempt"), p("0"),
+        p("created_at"), p(&created_at.to_string()),
+        p("text"), p(text),
+    ];
+    if let Some(who) = who {
+        args.extend([
+            p("written_by"), p(&who.written_by),
+            p("first_written_by"), p(&who.first_written_by),
+            p("updated_by"), p(&who.updated_by),
+            p("ledger_id"), p(&who.ledger_id),
+            p("request_hash"), p(&who.request_hash),
+            p("squire"), p(&who.squire),
+            p("deleted_by"), p(""),
+            p("deleted_at"), p("0"),
+            p("deleted_ledger_id"), p(""),
+            p("deleted_request_hash"), p(""),
+        ]);
+    } else {
+        args.extend([p("updated_by"), p(UNVERIFIED)]);
+    }
+    args.extend([p("vector"), pb(vec_to_blob(vec))]);
+    args
 }
 
 #[derive(Debug, Clone, Default)]
@@ -732,6 +880,8 @@ pub struct EpisodeRef {
 /// ASC, deterministically (no-embed). The query hard-excludes project-b at the
 /// source (`-@scope:{project-b}`). Two calls over an unchanged corpus return an
 /// identical ordered list (Acceptance #8). Caller MUST reject `scope=project-b`.
+/// A deleted episode (a tombstone) is left out after the search, so a page can
+/// hold fewer than `limit` episodes.
 pub async fn episodes_since(
     conn: &Connection,
     scope: &str,
@@ -755,9 +905,12 @@ pub async fn episodes_since(
     let mut out = Vec::with_capacity(keys.len());
     for key in keys {
         let f = conn
-            .execute("HMGET", vec![p(&key), p("session_id"), p("created_at")])
+            .execute("HMGET", vec![p(&key), p("session_id"), p("created_at"), p("deleted_at")])
             .await
             .map_err(|e| anyhow!("HMGET(episode meta): {e:?}"))?;
+        if is_deleted(&field_str(&f, 2)) {
+            continue;
+        }
         out.push(EpisodeRef {
             key,
             session_id: field_str(&f, 0),
@@ -844,7 +997,8 @@ pub struct Neighbor {
 /// candidate keys (RediSearch HNSW), then read each neighbour's stored vector and
 /// compute the **raw cosine distance** vs. `query_vec` — the absolute similarity
 /// the fused recall `score` cannot express. Sorted nearest-first. `filter`
-/// restricts the lane (the caller passes the curated-only prefilter).
+/// restricts the lane (the caller passes the curated-only prefilter). A deleted
+/// record (a tombstone) is never a neighbour, whatever the lane.
 pub async fn knn_scored(
     conn: &Connection,
     scope: &str,
@@ -856,9 +1010,12 @@ pub async fn knn_scored(
     let mut out = Vec::with_capacity(keys.len());
     for key in keys {
         let f = conn
-            .execute("HMGET", vec![p(&key), p("vector"), p("entity_type"), p("text")])
+            .execute("HMGET", vec![p(&key), p("vector"), p("entity_type"), p("text"), p("deleted_at")])
             .await
             .map_err(|e| anyhow!("HMGET(neighbor): {e:?}"))?;
+        if is_deleted(&field_str(&f, 3)) {
+            continue;
+        }
         let vblob = match f.first() {
             Some(RedisResult::Binary(b)) => b.clone(),
             _ => Vec::new(),
@@ -881,6 +1038,16 @@ pub async fn knn_scored(
 /// Audit stream for a scope. Outside the `mem:` prefix: never indexed.
 pub fn audit_stream(scope: &str) -> String {
     format!("memaudit:{scope}")
+}
+
+/// `fields` plus `by`, the verified caller, when there is one. Without one the
+/// entry is exactly what it was before callers were verified.
+fn with_by<'a>(fields: &[(&'a str, &'a str)], who: Option<&'a Provenance>) -> Vec<(&'a str, &'a str)> {
+    let mut out = fields.to_vec();
+    if let Some(who) = who {
+        out.push(("by", &who.updated_by));
+    }
+    out
 }
 
 /// Append one audit event (best-effort: an audit write failure is reported to
@@ -937,6 +1104,7 @@ pub const CANDIDATE_FIELDS: &[&str] = &[
 ];
 
 /// List candidate-lane records as (key, field map), created_at ASC. No-embed.
+/// A deleted candidate (a tombstone) is left out after the search.
 pub async fn list_candidates(
     conn: &Connection,
     scope: &str,
@@ -958,7 +1126,11 @@ pub async fn list_candidates(
     for key in keys_from_search(&res) {
         let mut args = vec![p(&key)];
         args.extend(CANDIDATE_FIELDS.iter().map(|f| p(f)));
+        args.push(p("deleted_at"));
         let f = conn.execute("HMGET", args).await.map_err(|e| anyhow!("HMGET(candidate): {e:?}"))?;
+        if is_deleted(&field_str(&f, CANDIDATE_FIELDS.len())) {
+            continue;
+        }
         let fields = CANDIDATE_FIELDS
             .iter()
             .enumerate()
@@ -996,7 +1168,8 @@ pub struct PromoteOutcome {
 /// that is not an open candidate; a human-only type; a keyed prior that is an
 /// invariant (the CU2 carve-out). `created_at` becomes the promotion time (so
 /// the CU2 election and decay see it as new knowledge); the distillation time is
-/// kept in `distilled_at`.
+/// kept in `distilled_at`. `who` is the verified caller, when there is one: the
+/// record then says who promoted it and under which ledger entry.
 pub async fn promote(
     conn: &Connection,
     scope: &str,
@@ -1005,6 +1178,7 @@ pub async fn promote(
     gate: &str,
     merge_df: &[String],
     now: i64,
+    who: Option<&Provenance>,
 ) -> Result<PromoteOutcome> {
     let f = conn
         .execute(
@@ -1049,21 +1223,40 @@ pub async fn promote(
         .await
         .map_err(|e| anyhow!("HSET(stamp) queue: {e:?}"))?;
     }
-    conn.execute(
-        "HSET",
-        vec![
-            p(key), p("kind"), p("curated"), p("resolution"), p("promoted"), p("promotion_run"), p(run_id),
-            p("gate"), p(gate), p("distilled_at"), p(&created), p("created_at"), p(&now_s),
-            p("updated_at"), p(&now_s), p("valid_from"), p(&now_s), p("valid_to"), p("0"),
-            p("active"), p("1"), p("superseded"), p("false"), p("derived_from"), p(&lineage),
-        ],
-    )
-    .await
-    .map_err(|e| anyhow!("HSET(promote) queue: {e:?}"))?;
+    let mut promoted = vec![
+        p(key), p("kind"), p("curated"), p("resolution"), p("promoted"), p("promotion_run"), p(run_id),
+        p("gate"), p(gate), p("distilled_at"), p(&created), p("created_at"), p(&now_s),
+        p("updated_at"), p(&now_s), p("valid_from"), p(&now_s), p("valid_to"), p("0"),
+        p("active"), p("1"), p("superseded"), p("false"), p("derived_from"), p(&lineage),
+    ];
+    promoted.extend(promotion_stamp(who));
+    conn.execute("HSET", promoted).await.map_err(|e| anyhow!("HSET(promote) queue: {e:?}"))?;
     conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
     let sup = priors.join("|");
-    let _ = audit(conn, scope, &[("run", run_id), ("action", "promote"), ("key", key), ("gate", gate), ("superseded", &sup), ("ts", &now_s)]).await;
+    let _ = audit(conn, scope, &with_by(&[("run", run_id), ("action", "promote"), ("key", key), ("gate", gate), ("superseded", &sup), ("ts", &now_s)], who)).await;
     Ok(PromoteOutcome { superseded: priors })
+}
+
+/// Who a promote, a resolve or a rollback says changed the record: the name
+/// goes in `by_field` and in `updated_by`.
+///
+/// Through the legacy door nobody verified the caller, so both say
+/// [`UNVERIFIED`]. Without that, a record a verified caller last touched would
+/// go on naming them after somebody unknown changed it (F-023).
+fn lifecycle_stamp(who: Option<&Provenance>, by_field: &str) -> Vec<RedisParameter> {
+    let by = who.map_or(UNVERIFIED, |w| w.updated_by.as_str());
+    vec![p(by_field), p(by), p("updated_by"), p(by)]
+}
+
+/// [`lifecycle_stamp`] for a promotion, plus the ledger entry it ran under.
+/// A legacy promotion has no entry, so it empties the two fields: an earlier
+/// verified promotion of the same record (rolled back since) must not lend
+/// its entry to this one.
+fn promotion_stamp(who: Option<&Provenance>) -> Vec<RedisParameter> {
+    let (ledger_id, request_hash) = who.map_or(("", ""), |w| (w.ledger_id.as_str(), w.request_hash.as_str()));
+    let mut stamp = lifecycle_stamp(who, "promoted_by");
+    stamp.extend([p("promoted_ledger_id"), p(ledger_id), p("promoted_request_hash"), p(request_hash)]);
+    stamp
 }
 
 /// Terminal non-promotion outcome for an open candidate (kept for audit).
@@ -1076,6 +1269,7 @@ pub async fn resolve_candidate(
     reason: &str,
     duplicate_of: Option<&str>,
     now: i64,
+    who: Option<&Provenance>,
 ) -> Result<()> {
     let f = conn
         .execute("HMGET", vec![p(key), p("kind"), p("resolution")])
@@ -1097,8 +1291,9 @@ pub async fn resolve_candidate(
         args.push(p("duplicate_of"));
         args.push(p(d));
     }
+    args.extend(lifecycle_stamp(who, "resolved_by"));
     conn.execute("HSET", args).await.map_err(|e| anyhow!("HSET(resolve): {e:?}"))?;
-    let _ = audit(conn, scope, &[("run", run_id), ("action", resolution), ("key", key), ("reason", reason), ("target", duplicate_of.unwrap_or("")), ("ts", &now_s)]).await;
+    let _ = audit(conn, scope, &with_by(&[("run", run_id), ("action", resolution), ("key", key), ("reason", reason), ("target", duplicate_of.unwrap_or("")), ("ts", &now_s)], who)).await;
     Ok(())
 }
 
@@ -1135,6 +1330,11 @@ pub fn stamped_by_query(scope: &str, promoted_key: &str, run_id: &str) -> String
 /// superseded in that run is made live again. Never deletes. A promoted record
 /// that has itself been superseded since is skipped (restoring its prior would
 /// leave two live versions of one key).
+///
+/// A deleted record stays deleted. A promoted record that is now a tombstone
+/// is skipped, and a superseded record that is now a tombstone is not restored.
+/// Both are named in `skipped`: only writing the fact again undoes a delete.
+/// `who` is the verified caller, when there is one.
 pub async fn rollback(
     conn: &Connection,
     scope: &str,
@@ -1142,6 +1342,7 @@ pub async fn rollback(
     run_id: Option<&str>,
     reason: &str,
     now: i64,
+    who: Option<&Provenance>,
 ) -> Result<RollbackReport> {
     let targets = match (key, run_id) {
         (Some(k), _) => vec![k.to_string()],
@@ -1152,7 +1353,7 @@ pub async fn rollback(
     let mut rep = RollbackReport::default();
     for pk in targets {
         let f = conn
-            .execute("HMGET", vec![p(&pk), p("resolution"), p("active"), p("promotion_run")])
+            .execute("HMGET", vec![p(&pk), p("resolution"), p("active"), p("promotion_run"), p("deleted_at")])
             .await
             .map_err(|e| anyhow!("HMGET(rollback): {e:?}"))?;
         let (res, active, prun) = (field_str(&f, 0), field_str(&f, 1), field_str(&f, 2));
@@ -1160,21 +1361,33 @@ pub async fn rollback(
             rep.skipped.push((pk, format!("not promoted (resolution='{res}')")));
             continue;
         }
+        if is_deleted(&field_str(&f, 3)) {
+            rep.skipped.push((pk, "deleted since promotion; it stays a tombstone and nothing is restored".into()));
+            continue;
+        }
         if active == "0" {
             rep.skipped.push((pk, "superseded since promotion; roll back the later change first".into()));
             continue;
         }
-        let priors = search_keys(conn, &stamped_by_query(scope, &pk, &prun), 64).await?;
+        let mut priors = Vec::new();
+        for prior in search_keys(conn, &stamped_by_query(scope, &pk, &prun), 64).await? {
+            let d = conn
+                .execute("HMGET", vec![p(&prior), p("deleted_at")])
+                .await
+                .map_err(|e| anyhow!("HMGET(rollback prior): {e:?}"))?;
+            if is_deleted(&field_str(&d, 0)) {
+                rep.skipped.push((prior, format!("deleted since {pk} superseded it; it stays a tombstone")));
+            } else {
+                priors.push(prior);
+            }
+        }
+        let mut demoted = vec![
+            p(&pk), p("kind"), p("candidate"), p("resolution"), p("rolled_back"),
+            p("rolled_back_at"), p(&now_s), p("rollback_reason"), p(reason), p("updated_at"), p(&now_s),
+        ];
+        demoted.extend(lifecycle_stamp(who, "rolled_back_by"));
         conn.execute("MULTI", vec![]).await.map_err(|e| anyhow!("MULTI: {e:?}"))?;
-        conn.execute(
-            "HSET",
-            vec![
-                p(&pk), p("kind"), p("candidate"), p("resolution"), p("rolled_back"),
-                p("rolled_back_at"), p(&now_s), p("rollback_reason"), p(reason), p("updated_at"), p(&now_s),
-            ],
-        )
-        .await
-        .map_err(|e| anyhow!("HSET(rollback) queue: {e:?}"))?;
+        conn.execute("HSET", demoted).await.map_err(|e| anyhow!("HSET(rollback) queue: {e:?}"))?;
         for prior in &priors {
             conn.execute(
                 "HSET",
@@ -1188,7 +1401,7 @@ pub async fn rollback(
         }
         conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
         let restored = priors.join("|");
-        let _ = audit(conn, scope, &[("run", &prun), ("action", "rollback"), ("key", &pk), ("restored", &restored), ("reason", reason), ("ts", &now_s)]).await;
+        let _ = audit(conn, scope, &with_by(&[("run", &prun), ("action", "rollback"), ("key", &pk), ("restored", &restored), ("reason", reason), ("ts", &now_s)], who)).await;
         rep.restored.extend(priors);
         rep.rolled_back.push(pk);
     }
@@ -1376,6 +1589,282 @@ mod tests {
         assert_eq!(field("active").as_deref(), Some("1"));
     }
 
+    fn flat(args: &[RedisParameter]) -> Vec<String> {
+        args.iter()
+            .map(|a| match a {
+                RedisParameter::Binary(b) => String::from_utf8_lossy(b).to_string(),
+                #[allow(unreachable_patterns)]
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    fn field(flat: &[String], name: &str) -> Option<String> {
+        // Field names sit at the odd positions, after the key.
+        flat.iter().skip(1).step_by(2).position(|x| x == name).map(|i| flat[2 * i + 2].clone())
+    }
+
+    fn who() -> Provenance {
+        Provenance {
+            written_by: "alice".into(),
+            first_written_by: "carol".into(),
+            updated_by: "bob".into(),
+            ledger_id: "led-7".into(),
+            request_hash: "ab".repeat(32),
+            squire: "scribe".into(),
+        }
+    }
+
+    /// F-023: a promote, a resolve or a rollback names who did it, and the
+    /// legacy door's name for that is `unverified`, never the last verified one.
+    #[test]
+    fn a_lifecycle_change_names_the_caller_or_says_unverified() {
+        let stamp = |who, by_field| {
+            let mut args = vec![p("mem:site:x")];
+            args.extend(lifecycle_stamp(who, by_field));
+            flat(&args)
+        };
+        let bob = who();
+        for by_field in ["resolved_by", "rolled_back_by"] {
+            let verified = stamp(Some(&bob), by_field);
+            assert_eq!(field(&verified, by_field).as_deref(), Some("bob"));
+            assert_eq!(field(&verified, "updated_by").as_deref(), Some("bob"));
+            let legacy = stamp(None, by_field);
+            assert_eq!(field(&legacy, by_field).as_deref(), Some(UNVERIFIED));
+            assert_eq!(field(&legacy, "updated_by").as_deref(), Some(UNVERIFIED));
+            // F-062: the stamp does not set these two, so the HSET leaves the
+            // last verified write's entry in place.
+            assert_eq!(field(&legacy, "ledger_id"), None);
+            assert_eq!(field(&legacy, "request_hash"), None);
+        }
+    }
+
+    #[test]
+    fn a_legacy_promotion_carries_no_ledger_entry() {
+        let stamp = |who| {
+            let mut args = vec![p("mem:site:x")];
+            args.extend(promotion_stamp(who));
+            flat(&args)
+        };
+        let bob = who();
+        let verified = stamp(Some(&bob));
+        assert_eq!(field(&verified, "promoted_by").as_deref(), Some("bob"));
+        assert_eq!(field(&verified, "updated_by").as_deref(), Some("bob"));
+        assert_eq!(field(&verified, "promoted_ledger_id").as_deref(), Some("led-7"));
+        assert_eq!(field(&verified, "promoted_request_hash"), Some(bob.request_hash.clone()));
+        let legacy = stamp(None);
+        assert_eq!(field(&legacy, "promoted_by").as_deref(), Some(UNVERIFIED));
+        assert_eq!(field(&legacy, "updated_by").as_deref(), Some(UNVERIFIED));
+        assert_eq!(field(&legacy, "promoted_ledger_id").as_deref(), Some(""));
+        assert_eq!(field(&legacy, "promoted_request_hash").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_unverified_write_is_marked_and_has_no_other_provenance_field() {
+        let meta = WriteMeta::default();
+        let f = flat(&build_record_args("curated", "mem:site:x", "site", "gotcha", false, 1, "t", "claimed", &meta, &[0.0]));
+        assert_eq!(field(&f, "source").as_deref(), Some("claimed"));
+        assert_eq!(field(&f, "updated_by").as_deref(), Some(UNVERIFIED));
+        for name in ["claimed_source", "written_by", "first_written_by", "ledger_id", "request_hash", "squire", "deleted_by", "deleted_at"] {
+            assert_eq!(field(&f, name), None, "{name} must not be written without a verified caller");
+        }
+    }
+
+    #[test]
+    fn a_legacy_write_over_a_verified_record_leaves_its_source() {
+        let meta = WriteMeta { keep_source: true, ..Default::default() };
+        let f = flat(&build_record_args("curated", "mem:site:x", "site", "gotcha", false, 1, "t", "claimed", &meta, &[0.0]));
+        assert_eq!(field(&f, "source"), None, "the verified source must not be overwritten by a claim");
+        assert_eq!(field(&f, "updated_by").as_deref(), Some(UNVERIFIED));
+        for name in ["claimed_source", "written_by", "first_written_by", "ledger_id", "request_hash"] {
+            assert_eq!(field(&f, name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_record_the_legacy_door_created_reads_as_unverified() {
+        let rec = |w: &str, f: &str| Authors { written_by: w.into(), first_written_by: f.into() };
+        // Created through the legacy door: no author stored, marked unverified.
+        assert_eq!(authors_as_stored("", "", UNVERIFIED), rec(UNVERIFIED, ""));
+        // A verified record the legacy door wrote again keeps its author.
+        assert_eq!(authors_as_stored("alice", "alice", UNVERIFIED), rec("alice", "alice"));
+        // A record from before provenance has no mark and no author.
+        assert_eq!(authors_as_stored("", "", ""), rec("", ""));
+        // So a verified update of a legacy record names the legacy door as the first author.
+        assert_eq!(authors(None, Some(&authors_as_stored("", "", UNVERIFIED)), "bob"), rec("bob", UNVERIFIED));
+        assert_eq!(authors(Some(&authors_as_stored("", "", UNVERIFIED)), None, "bob"), rec(UNVERIFIED, UNVERIFIED));
+    }
+
+    #[test]
+    fn a_verified_write_records_who_and_keeps_the_claim_apart() {
+        let meta = WriteMeta { caller: Some(who()), ..Default::default() };
+        let f = flat(&build_record_args("curated", "mem:site:x", "site", "gotcha", false, 1, "t", "claimed", &meta, &[0.0]));
+        assert_eq!(field(&f, "source").as_deref(), Some("bob"), "source is the verified identity");
+        assert_eq!(field(&f, "claimed_source").as_deref(), Some("claimed"));
+        assert_eq!(field(&f, "written_by").as_deref(), Some("alice"));
+        assert_eq!(field(&f, "first_written_by").as_deref(), Some("carol"));
+        assert_eq!(field(&f, "updated_by").as_deref(), Some("bob"));
+        assert_eq!(field(&f, "ledger_id").as_deref(), Some("led-7"));
+        assert_eq!(field(&f, "request_hash"), Some("ab".repeat(32)));
+        // Writing a deleted fact again clears its tombstone.
+        assert_eq!(field(&f, "deleted_by").as_deref(), Some(""));
+        assert_eq!(field(&f, "deleted_at").as_deref(), Some("0"));
+        assert_eq!(field(&f, "deleted_ledger_id").as_deref(), Some(""));
+        assert_eq!(field(&f, "deleted_request_hash").as_deref(), Some(""));
+        assert_eq!(field(&f, "active").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn every_field_a_tombstone_sets_is_reset_by_a_new_write() {
+        let meta = WriteMeta { caller: Some(who()), ..Default::default() };
+        let write = flat(&build_record_args("curated", "k", "site", "gotcha", false, 1, "t", "", &meta, &[0.0]));
+        let episode = flat(&episode_args("k", "site", "s", 1, "t", &[0.0], Some(&who())));
+        let stone = flat(&tombstone_args("k", &who(), 500));
+        for name in stone.iter().skip(1).step_by(2).filter(|n| n.starts_with("deleted_")) {
+            assert!(matches!(field(&write, name).as_deref(), Some("" | "0")), "a write must reset {name}");
+            assert!(matches!(field(&episode, name).as_deref(), Some("" | "0")), "an episode must reset {name}");
+        }
+    }
+
+    #[test]
+    fn an_episode_records_its_verified_caller_or_the_unverified_mark() {
+        let plain = flat(&episode_args("k", "site", "s", 1, "t", &[0.0], None));
+        assert_eq!(field(&plain, "updated_by").as_deref(), Some(UNVERIFIED));
+        for name in ["written_by", "ledger_id", "request_hash", "squire", "deleted_at"] {
+            assert_eq!(field(&plain, name), None, "{name} must not be written without a verified caller");
+        }
+        let f = flat(&episode_args("k", "site", "s", 1, "t", &[0.0], Some(&who())));
+        assert_eq!(field(&f, "written_by").as_deref(), Some("alice"));
+        assert_eq!(field(&f, "updated_by").as_deref(), Some("bob"));
+        assert_eq!(field(&f, "ledger_id").as_deref(), Some("led-7"));
+        assert_eq!(field(&f, "squire").as_deref(), Some("scribe"));
+        assert_eq!(field(&f, "kind").as_deref(), Some("episodic"));
+    }
+
+    #[test]
+    fn the_audit_entry_names_the_caller_only_when_there_is_one() {
+        let base = [("action", "promote")];
+        assert_eq!(with_by(&base, None), base.to_vec(), "unchanged without a verified caller");
+        assert_eq!(with_by(&base, Some(&who())), vec![("action", "promote"), ("by", "bob")]);
+    }
+
+    #[test]
+    fn a_record_status_is_one_of_five() {
+        assert_eq!(status_of("", "", "", ""), "absent");
+        assert_eq!(status_of("5", "9", "curated", "0"), "deleted");
+        assert_eq!(status_of("5", "0", "candidate", "1"), "candidate");
+        assert_eq!(status_of("5", "", "curated", "0"), "superseded");
+        assert_eq!(status_of("5", "0", "curated", "1"), "live");
+        assert_eq!(status_of("5", "", "episodic", ""), "live", "an episode has no `active` field");
+        assert!(is_deleted("500") && !is_deleted("0") && !is_deleted(""));
+    }
+
+    #[test]
+    fn a_ledger_row_is_never_a_memory_key() {
+        assert_eq!(ledger_row("bus-1/42"), "memledger:bus-1/42");
+        assert!(!ledger_row("mem:x/1").starts_with(PREFIX));
+    }
+
+    #[test]
+    fn authors_of_a_write() {
+        let rec = |w: &str, f: &str| Authors { written_by: w.into(), first_written_by: f.into() };
+        // A new fact belongs to its writer.
+        assert_eq!(authors(None, None, "bob"), rec("bob", "bob"));
+        // The same text written again keeps its author.
+        assert_eq!(authors(Some(&rec("alice", "alice")), None, "bob"), rec("alice", "alice"));
+        assert_eq!(authors(Some(&rec("alice", "carol")), Some(&rec("dave", "dave")), "bob"), rec("alice", "carol"));
+        // A record from before provenance has an unknown author, never the caller.
+        assert_eq!(authors(Some(&rec("", "")), None, "bob"), rec(UNATTRIBUTED, UNATTRIBUTED));
+        // A keyed update: the new version is the caller's, the fact's first author carries over.
+        assert_eq!(authors(None, Some(&rec("alice", "alice")), "bob"), rec("bob", "alice"));
+        assert_eq!(authors(None, Some(&rec("alice", "carol")), "bob"), rec("bob", "carol"));
+        assert_eq!(authors(None, Some(&rec("alice", "")), "bob"), rec("bob", "alice"));
+        assert_eq!(authors(None, Some(&rec("", "")), "bob"), rec("bob", UNATTRIBUTED));
+    }
+
+    #[test]
+    fn the_legacy_door_cannot_write_over_a_verified_tombstone() {
+        // Nobody verified wrote it or deleted it: as before, deleted or not.
+        assert_eq!(legacy_write_over("", "", ""), LegacyWrite::Plain);
+        assert_eq!(legacy_write_over("", "", "0"), LegacyWrite::Plain);
+        assert_eq!(legacy_write_over("", "", "500"), LegacyWrite::Plain);
+        // A verified record that is live: served, source kept.
+        assert_eq!(legacy_write_over("bus-1/42", "", ""), LegacyWrite::KeepSource);
+        assert_eq!(legacy_write_over("bus-1/42", "", "0"), LegacyWrite::KeepSource);
+        // A verified record that is deleted, by either door: refused.
+        assert_eq!(legacy_write_over("bus-1/42", "", "500"), LegacyWrite::Refused);
+        assert_eq!(legacy_write_over("bus-1/42", "bus-1/43", "500"), LegacyWrite::Refused);
+        // F-147: a record the legacy door wrote and a verified caller deleted: refused.
+        assert_eq!(legacy_write_over("", "bus-1/43", "500"), LegacyWrite::Refused);
+    }
+
+    #[test]
+    fn a_legacy_write_checks_what_the_door_saw_and_writes_in_one_script() {
+        // F-148: the check and the write are one EVAL, so nothing lands between them.
+        let seen = LegacySeen { ledger_id: "bus-1/42".into(), deleted_ledger_id: String::new(), deleted_at: "0".into() };
+        let stamp = stamp_args("mem:site:old", "mem:site:new", "500");
+        let record = vec![p("mem:site:new"), p("text"), p("hello"), p("active"), p("1")];
+        let got = flat(&guarded_hset_args(&seen, vec![record, stamp]));
+        let want = [
+            GUARDED_HSET_SCRIPT, "2", "mem:site:new", "mem:site:old",
+            // The three fields as the door saw them; an absent one is empty.
+            "bus-1/42", "", "0",
+            "4", "text", "hello", "active", "1",
+            "10", "active", "0", "valid_to", "500", "superseded_by", "mem:site:new",
+            "updated_at", "500", "superseded", "true",
+        ];
+        assert_eq!(got, want);
+        // The script reads the same three fields, in the same order, as `legacy_write`.
+        assert!(GUARDED_HSET_SCRIPT.contains("'ledger_id', 'deleted_ledger_id', 'deleted_at'"));
+    }
+
+    #[test]
+    fn a_verified_mark_is_a_ledger_entry_on_the_write_or_on_the_delete() {
+        assert!(!has_verified_mark("", ""));
+        assert!(has_verified_mark("bus-1/42", ""));
+        // F-147: the legacy door may not erase a tombstone a verified caller made.
+        assert!(has_verified_mark("", "bus-1/43"));
+    }
+
+    #[test]
+    fn a_deleted_record_that_is_still_active_can_be_deleted_again() {
+        assert!(is_hidden_tombstone("500", "0"));
+        // An episode's tombstone, and a record with no `active` field.
+        assert!(is_hidden_tombstone("500", ""));
+        // The state a legacy write could leave before this rule: served, so not hidden.
+        assert!(!is_hidden_tombstone("500", "1"));
+        assert!(!is_hidden_tombstone("0", "1"));
+        assert!(!is_hidden_tombstone("", "0"));
+    }
+
+    #[test]
+    fn a_tombstone_hides_the_record_and_removes_nothing() {
+        let f = flat(&tombstone_args("mem:site:x", &who(), 500));
+        assert_eq!(f[0], "mem:site:x");
+        assert_eq!(field(&f, "active").as_deref(), Some("0"));
+        assert_eq!(field(&f, "valid_to").as_deref(), Some("500"));
+        assert_eq!(field(&f, "deleted_at").as_deref(), Some("500"));
+        assert_eq!(field(&f, "deleted_by").as_deref(), Some("bob"));
+        assert_eq!(field(&f, "deleted_ledger_id").as_deref(), Some("led-7"));
+        for kept in ["text", "vector", "written_by", "source", "claimed_source"] {
+            assert_eq!(field(&f, kept), None, "a tombstone must not touch {kept}");
+        }
+    }
+
+    /// F-150: the two checks a legacy delete makes, on the fields a verified
+    /// delete leaves behind. Together they mean it writes nothing.
+    #[test]
+    fn a_legacy_delete_leaves_a_verified_tombstones_delete_mark_alone() {
+        let stone = flat(&tombstone_args("mem:site:x", &who(), 500));
+        let left = |name: &str| field(&stone, name).unwrap_or_default();
+        // The record is not erased: its delete has a ledger entry, also when its
+        // write had none (a record the legacy door wrote).
+        assert!(has_verified_mark("", &left("deleted_ledger_id")));
+        // And `tombstone` returns before its write, so `deleted_by` and
+        // `deleted_ledger_id` stay the verified caller's.
+        assert!(is_hidden_tombstone(&left("deleted_at"), &left("active")));
+    }
+
     #[test]
     fn stable_hash_matches_default_hasher_today() {
         // Equality with the hasher every existing key was minted with ⇒ the
@@ -1471,6 +1960,472 @@ mod tests {
         assert_eq!(count_from_search(&[RedisResult::Status("3".into())]), 3);
         assert_eq!(count_from_search(&[]), 0);
     }
+
+    #[test]
+    fn a_claim_is_one_script_with_one_clock_reading() {
+        let call = LedgerEntry {
+            tool: "memory_remember".into(),
+            by: "alice".into(),
+            request_hash: "ab".repeat(32),
+            scope: "site".into(),
+            squire: "scribe".into(),
+            ..Default::default()
+        };
+        let a = claim_args("bus-1/42", &call, 1_700_000_123_456);
+        assert_eq!(a[0], CLAIM_SCRIPT);
+        // Two keys, then the eight values in the order the script reads them.
+        assert_eq!(a[1..4], ["2", "memledger:bus-1/42", "memledger-idx:site"]);
+        assert_eq!(a[4..], ["1700000123", "memory_remember", "alice", &"ab".repeat(32), "site", "scribe", "1700000123456", "bus-1/42"]);
+        // The script reads no argument past the eighth and indexes only a real scope.
+        assert!(!CLAIM_SCRIPT.contains("ARGV[9]"));
+        assert!(CLAIM_SCRIPT.contains("if ARGV[5] ~= '' then redis.call('ZADD', KEYS[2], ARGV[7], ARGV[8]) end"));
+        // No scope: the fifth value is empty, so the script skips the index.
+        assert_eq!(claim_args("bus-1/43", &LedgerEntry::default(), 1000)[8], "");
+    }
+
+    #[test]
+    fn a_window_in_seconds_covers_its_last_second() {
+        assert_eq!(score_window(10, 20), (10_000, 20_999));
+        assert_eq!(score_window(0, i64::MAX), (0, i64::MAX));
+    }
+}
+
+/// Whether a verified caller's ledger entry is on a record with these two fields: it was
+/// last written under one, or deleted under one. Pure.
+pub fn has_verified_mark(ledger_id: &str, deleted_ledger_id: &str) -> bool {
+    !ledger_id.is_empty() || !deleted_ledger_id.is_empty()
+}
+
+/// [`has_verified_mark`] for the record stored at `key`. `false` when there is no such
+/// record. The legacy door may not erase a record for which this is `true`.
+pub async fn has_ledger_entry(conn: &Connection, key: &str) -> Result<bool> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_ledger_id")])
+        .await
+        .map_err(|e| anyhow!("HMGET(has_ledger_entry): {e:?}"))?;
+    Ok(has_verified_mark(&field_str(&f, 0), &field_str(&f, 1)))
+}
+
+/// What the legacy door may do with a write that lands on an existing key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyWrite {
+    /// No verified caller wrote the record or deleted it, or there is none: the write is
+    /// as before.
+    Plain,
+    /// A verified caller wrote it: the write is served and the stored `source` stays.
+    KeepSource,
+    /// It is deleted, and a verified caller wrote it or deleted it: the write is refused.
+    /// The legacy door cannot bring back what was deleted; only a verified caller can.
+    Refused,
+}
+
+/// [`LegacyWrite`] from three fields of the stored record. Pure.
+pub fn legacy_write_over(ledger_id: &str, deleted_ledger_id: &str, deleted_at: &str) -> LegacyWrite {
+    if is_deleted(deleted_at) {
+        return if has_verified_mark(ledger_id, deleted_ledger_id) { LegacyWrite::Refused } else { LegacyWrite::Plain };
+    }
+    if ledger_id.is_empty() { LegacyWrite::Plain } else { LegacyWrite::KeepSource }
+}
+
+/// The three fields of a stored record that [`legacy_write`] decides on, as it
+/// read them. An absent field reads as empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LegacySeen {
+    pub ledger_id: String,
+    pub deleted_ledger_id: String,
+    pub deleted_at: String,
+}
+
+/// [`legacy_write_over`] for the record stored at `key`, in one read, and the
+/// fields it was decided on. The write that follows is a second command, so it
+/// carries those fields and happens only if they are unchanged ([`write_hashes`]):
+/// a verified write or delete that lands between the two is never written over (F-148).
+pub async fn legacy_write(conn: &Connection, key: &str) -> Result<(LegacyWrite, LegacySeen)> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_ledger_id"), p("deleted_at")])
+        .await
+        .map_err(|e| anyhow!("HMGET(legacy_write): {e:?}"))?;
+    let seen = LegacySeen { ledger_id: field_str(&f, 0), deleted_ledger_id: field_str(&f, 1), deleted_at: field_str(&f, 2) };
+    Ok((legacy_write_over(&seen.ledger_id, &seen.deleted_ledger_id, &seen.deleted_at), seen))
+}
+
+/// Why a legacy-door write was not made: the record changed after the door
+/// looked at it. Nothing was written, and the same write may be sent again.
+pub const LEGACY_RECORD_CHANGED: &str =
+    "this record changed while it was being written: nothing was written; send the write again";
+
+/// Writes one or more hashes, `HSET` each. `writes` holds the `HSET` arguments
+/// of each, key first; the first one is the record the legacy door looked at.
+///
+/// With no `seen`, each is a plain `HSET`, as before. With `seen` (a legacy-door
+/// write), all of them are one script ([`GUARDED_HSET_SCRIPT`]) that first reads
+/// the three fields of the first record again and writes nothing if any of them
+/// is not what `seen` holds. Then the answer is [`LEGACY_RECORD_CHANGED`].
+///
+/// What the guard does not cover:
+/// - Two legacy writes racing on one key both pass: neither sets `ledger_id`,
+///   so neither changes what the other saw. That is as before and as meant; the
+///   guard is against a verified write or delete landing in between.
+/// - Redis does not roll a script back when a command in it fails. If a later
+///   `HSET` fails (say, a key of the wrong type), the earlier ones stay written:
+///   a keyed write's new record can stand without its prior's stamp. No key of
+///   ours has another type, so this is noted, not handled.
+async fn write_hashes(conn: &Connection, seen: Option<&LegacySeen>, writes: Vec<Vec<RedisParameter>>) -> Result<()> {
+    let Some(seen) = seen else {
+        for args in writes {
+            conn.execute("HSET", args).await.map_err(|e| anyhow!("HSET: {e:?}"))?;
+        }
+        return Ok(());
+    };
+    let done = conn
+        .execute("EVAL", guarded_hset_args(seen, writes))
+        .await
+        .map_err(|e| anyhow!("EVAL(guarded write): {e:?}"))?;
+    if matches!(done.first(), Some(RedisResult::Int64(1))) {
+        Ok(())
+    } else {
+        Err(anyhow!(LEGACY_RECORD_CHANGED))
+    }
+}
+
+/// The check and the writes of [`write_hashes`], as one script, so no other
+/// command runs between them. `KEYS` are the hashes, the checked one first.
+/// `ARGV` is the three seen values, then, for each key in turn, how many
+/// field/value arguments follow and those arguments ([`guarded_hset_args`]).
+/// An absent field is `false` in Lua, so `or ''` reads it as empty, as Rust does.
+const GUARDED_HSET_SCRIPT: &str = "\
+local f = redis.call('HMGET', KEYS[1], 'ledger_id', 'deleted_ledger_id', 'deleted_at')
+for i = 1, 3 do if (f[i] or '') ~= ARGV[i] then return 0 end end
+local a = 4
+for k = 1, #KEYS do
+  local n = tonumber(ARGV[a])
+  redis.call('HSET', KEYS[k], unpack(ARGV, a + 1, a + n))
+  a = a + n + 1
+end
+return 1";
+
+/// The arguments of `EVAL` for [`GUARDED_HSET_SCRIPT`]: each `HSET` argument
+/// list is split into its key (into `KEYS`) and its fields and values (into
+/// `ARGV`, after their count). Pure, so the layout is unit-tested.
+fn guarded_hset_args(seen: &LegacySeen, writes: Vec<Vec<RedisParameter>>) -> Vec<RedisParameter> {
+    let mut keys = Vec::new();
+    let mut argv = vec![p(&seen.ledger_id), p(&seen.deleted_ledger_id), p(&seen.deleted_at)];
+    for mut args in writes {
+        let rest = args.split_off(1);
+        // An HSET with no fields is an error; no writer makes one.
+        debug_assert!(!rest.is_empty() && rest.len() % 2 == 0, "an HSET needs field/value pairs");
+        keys.extend(args);
+        argv.push(p(&rest.len().to_string()));
+        argv.extend(rest);
+    }
+    let mut out = vec![p(GUARDED_HSET_SCRIPT), p(&keys.len().to_string())];
+    out.extend(keys);
+    out.extend(argv);
+    out
+}
+
+/// The hash that counts requests by the door they came through. Outside the
+/// `mem:` prefix: never indexed, never served by recall.
+const DOOR_CALLS: &str = "memdoor:calls";
+
+/// The field beside a class's count that holds when that count began, in unix
+/// seconds (F-066): `<class>_since`.
+pub fn door_since_field(class: &str) -> String {
+    format!("{class}_since")
+}
+
+/// Add one to the count of requests of `class`. The request that makes a
+/// count 1 also writes when it began, once (HSETNX): that is one more command
+/// for the first request of each class, and none after. A count that began
+/// before this field existed has no start time and never gets one, since its
+/// first request is gone; it reads as "not recorded". So does a count whose
+/// HSETNX failed after its HINCRBY made it 1: the count stands, and it never
+/// gets a start time, which is honest. A store that is wiped starts its counts
+/// again with new start times, so a wipe shows and is not a silent reset.
+pub async fn count_door_call(conn: &Connection, class: &str, now: i64) -> Result<()> {
+    let n = conn.execute("HINCRBY", vec![p(DOOR_CALLS), p(class), p("1")]).await.map_err(|e| anyhow!("HINCRBY(door calls): {e:?}"))?;
+    if matches!(n.first(), Some(RedisResult::Int64(1))) {
+        conn.execute("HSETNX", vec![p(DOOR_CALLS), p(&door_since_field(class)), p(&now.to_string())])
+            .await
+            .map_err(|e| anyhow!("HSETNX(door calls since): {e:?}"))?;
+    }
+    Ok(())
+}
+
+/// The count of requests of each of `classes`, in that order, and when each
+/// count began (unix seconds, `None` when not recorded). A class never counted
+/// reads as 0, not recorded.
+pub async fn door_calls(conn: &Connection, classes: &[&str]) -> Result<Vec<(i64, Option<i64>)>> {
+    let mut args = vec![p(DOOR_CALLS)];
+    for c in classes {
+        args.push(p(c));
+        args.push(p(&door_since_field(c)));
+    }
+    let f = conn.execute("HMGET", args).await.map_err(|e| anyhow!("HMGET(door calls): {e:?}"))?;
+    Ok((0..classes.len()).map(|i| (field_str(&f, 2 * i).parse().unwrap_or(0), field_str(&f, 2 * i + 1).parse().ok())).collect())
+}
+
+/// The author fields of the record stored at `key`, or `None` when there is
+/// no such record.
+pub async fn stored_authors(conn: &Connection, key: &str) -> Result<Option<Authors>> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("created_at"), p("written_by"), p("first_written_by"), p("updated_by")])
+        .await
+        .map_err(|e| anyhow!("HMGET(stored_authors): {e:?}"))?;
+    Ok((!field_str(&f, 0).is_empty()).then(|| authors_as_stored(&field_str(&f, 1), &field_str(&f, 2), &field_str(&f, 3))))
+}
+
+/// The authors of a record from its three stored fields. A record with no
+/// author that an unverified write last touched was written through the
+/// legacy door, so its author is [`UNVERIFIED`], not unknown.
+pub fn authors_as_stored(written_by: &str, first_written_by: &str, updated_by: &str) -> Authors {
+    let written_by = if written_by.is_empty() && updated_by == UNVERIFIED { UNVERIFIED } else { written_by };
+    Authors { written_by: written_by.to_string(), first_written_by: first_written_by.to_string() }
+}
+
+// --- one ledger entry, one write ---
+
+/// The row that records a relay ledger entry's one use. Outside the `mem:`
+/// prefix: never indexed, never served by recall. It is never trimmed, unlike
+/// the audit stream, so it is the durable record of who used which entry.
+///
+/// A record itself holds only its last verified write: a write through the
+/// relay's door sets `ledger_id`, `request_hash` and `updated_by` together,
+/// also when the same text is written again. A change through the legacy door
+/// (a write over a verified record, a promote, a resolve, a rollback) sets
+/// `updated_by` to `unverified` and leaves the other two as they were (F-023).
+///
+/// The reading rule (F-062): with `updated_by` a verified id, `ledger_id` and
+/// `request_hash` name the call that made the record as it is. With
+/// `updated_by` = `unverified` and a `ledger_id`, they name only the last
+/// verified write; somebody unknown has changed the record since, and its text
+/// or state may not be what that entry wrote. With `updated_by` = `unverified`
+/// and no `ledger_id`, no verified caller ever wrote it. Earlier verified writes
+/// are in their own ledger rows.
+pub fn ledger_row(ledger_id: &str) -> String {
+    format!("memledger:{ledger_id}")
+}
+
+/// What a ledger row says about the call that used its entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LedgerEntry {
+    /// `intent` (the call started and its end was not recorded, so whether it
+    /// was applied is unknown), `done`, or `error` (the tool reported an error).
+    pub state: String,
+    pub tool: String,
+    pub by: String,
+    pub request_hash: String,
+    /// The call's scope, or `""` when it named none that exists.
+    pub scope: String,
+    /// The record the call acted on, once it is `done`.
+    pub key: String,
+    /// The squire the call named, or `""`.
+    pub squire: String,
+    /// When the entry was claimed, in epoch seconds as stored.
+    pub claimed_at: String,
+}
+
+/// The index of the ledger entries used in `scope`, by the time each was
+/// claimed. Outside the `mem:` prefix, like the rows it points at. The score
+/// is in milliseconds, so that entries claimed in one second keep their order.
+///
+/// Limits of this version. The index is never trimmed, like the rows. A call
+/// that names no scope the server knows is claimed but not indexed, so it is
+/// found by its ledger id and by no window.
+///
+/// How fast the two grow (F-024). These sizes are worked out, not measured;
+/// shadow measures them with `MEMORY USAGE`.
+/// - Rows per day = writes through the relay's door per day. Only a write
+///   claims a ledger entry (a read carries none), and the legacy door claims
+///   none. The bus lets each caller make at most 60 writes a minute to a
+///   service, so one caller can add at most 86,400 rows a day.
+/// - Bytes per row, in Redis's memory: about 340 for a closed row (nine fields
+///   in one small hash: about 240 bytes of fields, the 64-digit request hash
+///   the largest, plus about 100 for the key and Redis's own bookkeeping);
+///   about 110 more for its entry in the scope's index (a sorted set of more
+///   than 128 members). About 450 bytes a write in all, so 1,000 writes a day
+///   is about 0.45 MB a day, or 165 MB a year, and one caller at the bus's
+///   limit is about 39 MB a day.
+/// - These keys sit in the same Redis as the memory records. Under an
+///   eviction policy that can evict any key, their growth could push out
+///   records; under `noeviction` it ends in refused writes. Sauron confirms
+///   which one the live Redis runs before live.
+pub fn ledger_index(scope: &str) -> String {
+    format!("memledger-idx:{scope}")
+}
+
+/// The index score of an entry claimed now: epoch milliseconds.
+fn claim_score() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The index scores that cover the seconds `since` to `until`, both inclusive.
+fn score_window(since: i64, until: i64) -> (i64, i64) {
+    (since.saturating_mul(1000), until.saturating_mul(1000).saturating_add(999))
+}
+
+/// The claim, as one script, so that it happens whole or not at all.
+/// `KEYS[1]` is the entry's row and `KEYS[2]` its scope's index. `ARGV` is, in
+/// order: the claim time in seconds, tool, caller, request hash, scope, squire,
+/// the claim time in milliseconds, the ledger id ([`claim_args`]).
+///
+/// `HSETNX` decides, so of two calls racing on one entry exactly one wins and
+/// the other gets 0. A call that named no real scope is found by nobody, so it
+/// is not indexed.
+const CLAIM_SCRIPT: &str = "\
+if redis.call('HSETNX', KEYS[1], 'claimed_at', ARGV[1]) == 0 then return 0 end
+redis.call('HSET', KEYS[1], 'state', 'intent', 'tool', ARGV[2], 'by', ARGV[3], 'request_hash', ARGV[4], 'scope', ARGV[5], 'squire', ARGV[6])
+if ARGV[5] ~= '' then redis.call('ZADD', KEYS[2], ARGV[7], ARGV[8]) end
+return 1";
+
+/// The arguments of `EVAL` for a claim made at `now_ms`: the script, the two
+/// keys and the eight values, in the order [`CLAIM_SCRIPT`] reads them. The
+/// row's time (seconds) and the index score (milliseconds) are one clock reading.
+fn claim_args(ledger_id: &str, call: &LedgerEntry, now_ms: i64) -> Vec<String> {
+    vec![
+        CLAIM_SCRIPT.to_string(),
+        "2".to_string(),
+        ledger_row(ledger_id),
+        ledger_index(&call.scope),
+        (now_ms / 1000).to_string(),
+        call.tool.clone(),
+        call.by.clone(),
+        call.request_hash.clone(),
+        call.scope.clone(),
+        call.squire.clone(),
+        now_ms.to_string(),
+        ledger_id.to_string(),
+    ]
+}
+
+/// Claim `ledger_id` for one call, before the call runs. `false` means the
+/// entry was claimed before, and the call must be refused. The row and its
+/// index entry are written by one script ([`CLAIM_SCRIPT`]): a claim is never
+/// left half written.
+pub async fn claim_ledger_entry(conn: &Connection, ledger_id: &str, call: &LedgerEntry) -> Result<bool> {
+    let args: Vec<RedisParameter> = claim_args(ledger_id, call, claim_score()).iter().map(|a| p(a)).collect();
+    let claimed = conn.execute("EVAL", args).await.map_err(|e| anyhow!("EVAL(ledger claim): {e:?}"))?;
+    Ok(matches!(claimed.first(), Some(RedisResult::Int64(1))))
+}
+
+/// The ids of the ledger entries claimed in `scope` from `since` to `until`
+/// (epoch seconds, both inclusive), oldest first, at most `limit`.
+pub async fn ledger_ids_between(conn: &Connection, scope: &str, since: i64, until: i64, limit: usize) -> Result<Vec<String>> {
+    let (from, to) = score_window(since, until);
+    let found = conn
+        .execute(
+            "ZRANGEBYSCORE",
+            vec![p(&ledger_index(scope)), p(&from.to_string()), p(&to.to_string()), p("LIMIT"), p("0"), p(&limit.to_string())],
+        )
+        .await
+        .map_err(|e| anyhow!("ZRANGEBYSCORE(ledger index): {e:?}"))?;
+    Ok((0..found.len()).map(|i| field_str(&found, i)).filter(|id| !id.is_empty()).collect())
+}
+
+/// Record how the call that claimed `ledger_id` ended: `done` with the record
+/// it acted on, or `error`.
+pub async fn close_ledger_entry(conn: &Connection, ledger_id: &str, state: &str, key: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "HSET",
+        vec![p(&ledger_row(ledger_id)), p("state"), p(state), p("key"), p(key), p("closed_at"), p(&now.to_string())],
+    )
+    .await
+    .map_err(|e| anyhow!("HSET(ledger close): {e:?}"))?;
+    Ok(())
+}
+
+/// The row for `ledger_id`, or `None` when the entry was never used.
+pub async fn ledger_entry(conn: &Connection, ledger_id: &str) -> Result<Option<LedgerEntry>> {
+    let f = conn
+        .execute(
+            "HMGET",
+            vec![
+                p(&ledger_row(ledger_id)),
+                p("claimed_at"), p("state"), p("tool"), p("by"), p("request_hash"), p("scope"), p("key"), p("squire"),
+            ],
+        )
+        .await
+        .map_err(|e| anyhow!("HMGET(ledger): {e:?}"))?;
+    Ok((!field_str(&f, 0).is_empty()).then(|| LedgerEntry {
+        state: field_str(&f, 1),
+        tool: field_str(&f, 2),
+        by: field_str(&f, 3),
+        request_hash: field_str(&f, 4),
+        scope: field_str(&f, 5),
+        key: field_str(&f, 6),
+        squire: field_str(&f, 7),
+        claimed_at: field_str(&f, 0),
+    }))
+}
+
+/// What a stored record is now, from four of its fields: `absent`, `deleted`
+/// (a tombstone), `candidate`, `superseded` or `live`. Pure.
+pub fn status_of(created_at: &str, deleted_at: &str, kind: &str, active: &str) -> &'static str {
+    match () {
+        _ if created_at.is_empty() => "absent",
+        _ if is_deleted(deleted_at) => "deleted",
+        _ if kind == "candidate" => "candidate",
+        _ if active == "0" => "superseded",
+        _ => "live",
+    }
+}
+
+/// [`status_of`] for the record stored at `key`.
+pub async fn record_status(conn: &Connection, key: &str) -> Result<&'static str> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("created_at"), p("deleted_at"), p("kind"), p("active")])
+        .await
+        .map_err(|e| anyhow!("HMGET(record_status): {e:?}"))?;
+    Ok(status_of(&field_str(&f, 0), &field_str(&f, 1), &field_str(&f, 2), &field_str(&f, 3)))
+}
+
+/// The fields that turn a record into a tombstone. Pure, so the shape is
+/// unit-tested. The text, vector and every provenance field stay as they were.
+fn tombstone_args(key: &str, who: &Provenance, now: i64) -> Vec<RedisParameter> {
+    let now = now.to_string();
+    vec![
+        p(key),
+        p("active"), p("0"),
+        p("valid_to"), p(&now),
+        p("updated_at"), p(&now),
+        p("deleted_at"), p(&now),
+        p("deleted_by"), p(&who.updated_by),
+        p("deleted_ledger_id"), p(&who.ledger_id),
+        p("deleted_request_hash"), p(&who.request_hash),
+    ]
+}
+
+/// Whether a record with these two fields is a tombstone that hides it: deleted,
+/// and not active. A record marked deleted that is still active is served by the
+/// lanes that look at `active` alone, so it is not one, and a delete must act on it.
+pub fn is_hidden_tombstone(deleted_at: &str, active: &str) -> bool {
+    is_deleted(deleted_at) && active != "1"
+}
+
+/// Delete by tombstone: the record stops being live (`active=0`, so recall and
+/// the brief no longer serve it) and records who deleted it and when. Nothing
+/// is removed. Returns `false`, and writes nothing, when it is already a
+/// tombstone that hides the record ([`is_hidden_tombstone`]). The caller MUST
+/// verify the key's scope first, as for [`delete`].
+///
+/// Limit of this version: the check and the write are two commands. Two
+/// deletes of one record at the same moment can both return `true`, and the
+/// record then names the later one. Nothing is lost: each has its ledger row.
+pub async fn tombstone(conn: &Connection, key: &str, who: &Provenance, now: i64) -> Result<bool> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("deleted_at"), p("active")])
+        .await
+        .map_err(|e| anyhow!("HMGET(tombstone): {e:?}"))?;
+    if is_hidden_tombstone(&field_str(&f, 0), &field_str(&f, 1)) {
+        return Ok(false);
+    }
+    conn.execute("HSET", tombstone_args(key, who, now))
+        .await
+        .map_err(|e| anyhow!("HSET(tombstone): {e:?}"))?;
+    Ok(true)
 }
 
 /// Delete a memory (curated or episodic) by its exact key. RediSearch evicts

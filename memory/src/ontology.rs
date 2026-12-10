@@ -289,6 +289,25 @@ pub struct EpisodeArgs {
     pub text: String,
 }
 
+/// The longest session id an episode may name, in bytes.
+pub const MAX_SESSION_ID: usize = 200;
+
+impl EpisodeArgs {
+    /// A session id is one word: at most [`MAX_SESSION_ID`] bytes of visible
+    /// ASCII (`!` to `~`), without `=`, `,` or `|`. The reply repeats it in a
+    /// line of `name=value` words and the store keeps it in a tag field, so an
+    /// id that could hold a word, a separator or a look-alike letter of its
+    /// own would let the caller write one.
+    pub fn validate(&self) -> Result<(), String> {
+        let id = &self.session_id;
+        let plain = |b: u8| (0x21..=0x7e).contains(&b) && !matches!(b, b'=' | b',' | b'|');
+        if id.len() > MAX_SESSION_ID || !id.bytes().all(plain) {
+            return Err(format!("session_id must be at most {MAX_SESSION_ID} bytes of visible ASCII without '=', ',' or '|'"));
+        }
+        Ok(())
+    }
+}
+
 /// Arguments for `memory_delete` — remove one memory by key (curation).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -311,6 +330,48 @@ pub struct StatsArgs {
 impl StatsArgs {
     pub fn validate(&self) -> Result<(), String> {
         reject_disabled_scope(self.scope)
+    }
+}
+
+/// Arguments for `memory_by_ledger`: what became of the write call that used
+/// one relay ledger entry. Read-only and no-embed. The shape of `ledger_id` is
+/// checked by the handler, which owns that grammar.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ByLedgerArgs {
+    pub scope: Scope,
+    /// One entry: `<relay id>/<index>`. Give this or `since`, never both.
+    #[serde(default)]
+    pub ledger_id: Option<String>,
+    /// A time window: every entry claimed from `since` (epoch seconds, inclusive)…
+    #[serde(default)]
+    pub since: Option<i64>,
+    /// …to `until` (inclusive). Omitted: up to now.
+    #[serde(default)]
+    pub until: Option<i64>,
+}
+
+/// What a `memory_by_ledger` call asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LedgerQuery {
+    Entry(String),
+    /// `since` and `until`, with `None` for "up to now".
+    Window(i64, Option<i64>),
+}
+
+impl ByLedgerArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        reject_disabled_scope(self.scope)
+    }
+
+    /// Exactly one of the two forms, or a refusal that says which are allowed.
+    pub fn query(&self) -> Result<LedgerQuery, String> {
+        match (&self.ledger_id, self.since, self.until) {
+            (Some(id), None, None) => Ok(LedgerQuery::Entry(id.clone())),
+            (None, Some(since), until) if since >= 0 && until.is_none_or(|u| u >= since) => Ok(LedgerQuery::Window(since, until)),
+            (None, Some(_), _) => Err("since must be 0 or more, and until must not be before since".into()),
+            _ => Err("give either ledger_id, or since (with an optional until)".into()),
+        }
     }
 }
 
