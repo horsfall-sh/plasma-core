@@ -317,7 +317,8 @@ impl Inputs {
     /// The caller passes the data and `now` (unix s); nothing here does I/O.
     /// `extra` carries what the API does not: presence, target_s, areas, role inputs, holds.
     /// Fail closed: stale or future snapshot, duplicate or blank agent names, a
-    /// non-integer count, or an unknown `extra` key are all errors.
+    /// non-integer count, a negative or non-integer `idle_s`/`p50_s`, a wrong-typed or
+    /// unknown `extra` value, or a presence/hold naming an agent with no flow row are all errors.
     pub fn from_api_flow(api: &Value, label: &str, now: i64, extra: &Value) -> Result<Inputs, String> {
         let as_of = api
             .get("as_of_ts")
@@ -333,6 +334,20 @@ impl Inputs {
         let extra = extra.as_object().ok_or("extra: an object is required")?;
         if let Some(k) = extra.keys().find(|k| !EXTRA_KEYS.contains(&k.as_str())) {
             return Err(format!("extra.{k}: not allowed"));
+        }
+        // from_json drops wrong-typed values silently, so the types are checked here
+        if let Some(v) = extra.get("target_s") {
+            v.as_i64().ok_or("extra.target_s: an integer is required")?;
+        }
+        if let Some(v) = extra.get("areas") {
+            v.as_array()
+                .filter(|a| a.iter().all(Value::is_string))
+                .ok_or("extra.areas: an array of strings is required")?;
+        }
+        for k in ["parent_author", "builder_of_rc", "qa_of_rc"] {
+            if let Some(v) = extra.get(k) {
+                v.as_str().ok_or_else(|| format!("extra.{k}: a string is required"))?;
+            }
         }
         let rows = api
             .get("agents")
@@ -361,14 +376,29 @@ impl Inputs {
             // no series for this label = no data; a series must say p50_s (null or integer)
             let p50 = match by_label.get(label) {
                 None => Value::Null,
-                Some(series) => p50_field(series, name)?.map_or(Value::Null, Value::from),
+                Some(series) => match p50_field(series, name)? {
+                    Some(n) if n < 0 => return Err(format!("flow: agents.{name}.p50_s: negative")),
+                    other => other.map_or(Value::Null, Value::from),
+                },
+            };
+            // idle_s: absent or null is unknown; otherwise a non-negative integer
+            let idle = match row.get("idle_s") {
+                None | Some(Value::Null) => Value::Null,
+                Some(v) => match v.as_i64() {
+                    Some(n) if n >= 0 => Value::from(n),
+                    _ => {
+                        return Err(format!(
+                            "flow: agents.{name}.idle_s: not a non-negative integer or null"
+                        ));
+                    }
+                },
             };
             agents.insert(
                 name.to_string(),
                 json!({
                     "open_claims": count("open_txns")?,
                     "queued": count("queue_depth")?,
-                    "idle_s": row.get("idle_s").cloned().unwrap_or(Value::Null),
+                    "idle_s": idle,
                     "p50_s": p50,
                 }),
             );
@@ -381,9 +411,18 @@ impl Inputs {
         }
         merged.insert("agents".to_string(), Value::Object(agents));
         let mut i = Inputs::from_json(&Value::Object(merged))?;
+        // a presence or hold for an agent with no flow row applies to nobody: refuse it
+        for name in i.presence.keys() {
+            if !i.load.contains_key(name) {
+                return Err(format!("extra.presence.{name}: not an agent in the flow"));
+            }
+        }
         if let Some(h) = extra.get("holds") {
             let h = h.as_object().ok_or("extra.holds: an object is required")?;
             for (name, areas) in h {
+                if !i.load.contains_key(name) {
+                    return Err(format!("extra.holds.{name}: not an agent in the flow"));
+                }
                 let areas = areas
                     .as_array()
                     .and_then(|a| {
@@ -1262,16 +1301,75 @@ mod tests {
         assert_eq!(i.presence["a"], Presence::Present);
         // and the resolver accepts what the adapter built
         let d = resolve(&lab(), "builder", &i);
-        assert!(
-            matches!(d.outcome, Outcome::Chosen(_) | Outcome::Wait(_)),
-            "{:?}",
-            d.outcome
-        );
+        assert_eq!(d.outcome, Outcome::Chosen("b".into()));
+        assert_eq!(d.reason, "affinity");
         let mut bad = ex();
         bad["holds"] = json!({"b": [1]});
         assert!(Inputs::from_api_flow(&a, "x", 1000, &bad).is_err());
         let mut bad = ex();
         bad["presence"] = json!({"a": "asleep"});
         assert!(Inputs::from_api_flow(&a, "x", 1000, &bad).is_err());
+    }
+
+    #[test]
+    fn adapter_checks_idle_p50_extra_types_and_unknown_names() {
+        let one = |r: Value| api(json!([r]));
+        let ok = || arow("a", 0, 0, json!({"x": {"p50_s": 5}}));
+        // idle_s: null and absent are unknown; a string, float or negative is refused
+        let mut r = ok();
+        r["idle_s"] = json!(null);
+        assert_eq!(
+            Inputs::from_api_flow(&one(r), "x", 1000, &ex()).unwrap().load["a"].idle_s,
+            None
+        );
+        let mut r = ok();
+        r.as_object_mut().unwrap().remove("idle_s");
+        assert!(Inputs::from_api_flow(&one(r), "x", 1000, &ex()).is_ok());
+        for bad in [json!("5"), json!(1.5), json!(-1), json!(true)] {
+            let mut r = ok();
+            r["idle_s"] = bad.clone();
+            assert!(
+                Inputs::from_api_flow(&one(r), "x", 1000, &ex()).is_err(),
+                "idle_s {bad}"
+            );
+        }
+        // negative p50_s refused
+        let neg = one(arow("a", 0, 0, json!({"x": {"p50_s": -3}})));
+        assert!(
+            Inputs::from_api_flow(&neg, "x", 1000, &ex())
+                .unwrap_err()
+                .contains("negative")
+        );
+        // wrong-typed extra values are errors, one per key
+        let a = one(ok());
+        let cases = [
+            ("target_s", json!("3600")),
+            ("target_s", json!(1.5)),
+            ("areas", json!([1])),
+            ("areas", json!("core")),
+            ("parent_author", json!(7)),
+            ("builder_of_rc", json!(null)),
+            ("qa_of_rc", json!(["x"])),
+        ];
+        for (k, v) in cases {
+            let mut e = ex();
+            e[k] = v.clone();
+            assert!(Inputs::from_api_flow(&a, "x", 1000, &e).is_err(), "{k}={v}");
+        }
+        // presence or holds naming an agent with no flow row are refused
+        let mut e = ex();
+        e["presence"] = json!({"typo": "present"});
+        assert!(
+            Inputs::from_api_flow(&a, "x", 1000, &e)
+                .unwrap_err()
+                .contains("not an agent")
+        );
+        let mut e = ex();
+        e["holds"] = json!({"typo": ["core"]});
+        assert!(
+            Inputs::from_api_flow(&a, "x", 1000, &e)
+                .unwrap_err()
+                .contains("not an agent")
+        );
     }
 }
