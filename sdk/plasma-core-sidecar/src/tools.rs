@@ -515,7 +515,7 @@ fn filter_of(m: &serde_json::Map<String, Value>) -> Result<InboxFilter, RpcError
     if let Some(max) = opt_u64(m, "max")? {
         // Clamped, not refused: an over-large `max` is a caller being greedy, not an attack,
         // and `InboxFilter::open()` already carries the default cap (D30, R4 finding 3).
-        f = f.with_max(max.min(plasma_core_client::summary::INBOX_HARD_MAX as u64) as usize);
+        f = f.with_max(max.clamp(1, plasma_core_client::summary::INBOX_HARD_MAX as u64) as usize);
     }
     let want: Vec<ItemState> = match m.get("states") {
         None | Some(Value::Null) => return Ok(f),
@@ -872,6 +872,19 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
                 .get("flow")
                 .filter(|f| f.is_object())
                 .ok_or_else(|| RpcError::params("flow: an object is required"))?;
+            if let Some(ts) = flow.get("as_of_ts") {
+                // optional on the wire; when given it must be fresh (same bounds as from_api_flow)
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64);
+                let age = ts
+                    .as_i64()
+                    .map(|t| now.saturating_sub(t))
+                    .ok_or_else(|| RpcError::params("flow: as_of_ts is not an integer"))?;
+                if !(-60..=crate::route::FLOW_MAX_AGE_S).contains(&age) {
+                    return Err(RpcError::params(format!("flow: as_of_ts out of bounds ({age}s)")));
+                }
+            }
             let inputs = crate::route::Inputs::from_json(flow).map_err(|e| RpcError::params(format!("flow: {e}")))?;
             let d = crate::route::resolve(&labels, &label, &inputs);
             eprintln!("plasma-core-sidecar: {}", d.log_line());
@@ -1014,6 +1027,8 @@ mod tests {
         // the response.
         assert_eq!(filter_of(&args(json!({}))).unwrap().max, Some(INBOX_DEFAULT_MAX));
         assert_eq!(filter_of(&args(json!({"max": 3}))).unwrap().max, Some(3));
+        // p3e NEW-4: max=0 is clamped to 1, as the schema's minimum says
+        assert_eq!(filter_of(&args(json!({"max": 0}))).unwrap().max, Some(1));
         assert_eq!(
             filter_of(&args(json!({"max": 99_999}))).unwrap().max,
             Some(INBOX_HARD_MAX)
