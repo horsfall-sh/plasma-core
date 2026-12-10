@@ -25,7 +25,7 @@ fn idle_with_a_ref_is_refused_before_any_send() {
     let mut svc = Service::new(signer(&w, "alice", 1));
     let before = w.link.status_sets.get();
     let resp = call(&mut svc, json!({"state": "idle", "ref": "A-253"}));
-    assert_eq!(resp["result"]["isError"], json!(true), "{resp}");
+    assert_eq!(resp["error"]["code"], json!(-32602), "{resp}");
     assert_eq!(w.link.status_sets.get(), before, "nothing reached the bus");
     // the refusal spent no sequence number: a legal idle goes through next
     let ok = call(&mut svc, json!({"state": "idle"}));

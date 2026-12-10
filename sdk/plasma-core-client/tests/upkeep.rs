@@ -577,13 +577,13 @@ fn an_idle_status_is_resent_every_idle_period_not_every_checkin() {
         alice.tick();
     }
     assert_eq!(w.link.status_sets.get(), 1, "idle is not repeated every check-in");
-    w.link.clock.set(T0 + IDLE_REFRESH_PERIOD_S - 1);
+    w.link.clock.set(T0 + IDLE_REFRESH_PERIOD_S - CHECKIN_PERIOD_S);
     alice.tick();
     assert_eq!(w.link.status_sets.get(), 1, "not yet");
     w.link.clock.set(T0 + IDLE_REFRESH_PERIOD_S);
     alice.tick();
     assert_eq!(w.link.status_sets.get(), 2, "re-sent at the idle period");
-    assert!(IDLE_REFRESH_PERIOD_S < 1800, "under the bus's silent bound");
+    const { assert!(IDLE_REFRESH_PERIOD_S < 1800, "under the bus's silent bound") };
 }
 
 /// A-253 (ravens 18211113 finding 1): a set that hit a down link is not marked sent, so the next
