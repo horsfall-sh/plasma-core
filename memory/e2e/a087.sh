@@ -44,7 +44,7 @@ no "route log holds no question text" "node-3" "$($RC XRANGE kr:log - +)"
 # --- context pack (the legacy door: no bus lane, and the pack is otherwise complete) ---
 call memory_remember '{"scope":"site","entity_type":"gotcha","text":"longhorn rebuild after reboot needs a 30 min hold-down","root_cause":"replica rebuild"}' >/dev/null
 r=$(call context_pack '{"scope":"site","agent":"red-keep","task":"rebalance longhorn replicas","budget":800}')
-ok "pack header" "CONTEXT PACK \(server part\) agent=red-keep budget=800" "$r"
+ok "pack header" "CONTEXT PACK agent=red-keep budget=800" "$r"
 ok "pack memory lane" "hold-down" "$r"
 ok "pack shows OTHER agents' notes, fenced" "<<<DATA artifact-index" "$r"; ok "pack has sauron's runbook" "rwo-roll.md" "$r"
 no "pack omits the caller's own notes (local builder adds them)" "longhorn-sched.md" "$r"

@@ -2199,6 +2199,8 @@ fn est_tokens(chars: usize) -> usize {
 
 /// The short id of a record key: `mem:<scope>:<id>` -> `<id>`. The section header
 /// already names the type and the label gives the key form, so neither is repeated.
+/// Briefs hold curated records only; an episode key `mem:<s>:ep:<hex>` would yield just
+/// `<hex>`, so do not feed episodes through here.
 fn short_key(key: &str) -> &str {
     key.rsplit(':').next().unwrap_or(key)
 }
