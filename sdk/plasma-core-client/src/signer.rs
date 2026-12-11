@@ -924,7 +924,9 @@ impl<L: BusLink> Signer<L> {
         if opts.txn.is_some() {
             self.check_party(&row, to, kind, opts.reply_to)?;
         }
-        let (step, seq) = (row.last_step + 1, row.my_last_seq + 1);
+        let (Some(step), Some(seq)) = (row.last_step.checked_add(1), row.my_last_seq.checked_add(1)) else {
+            return Err(Error::State("step or seq counter exhausted"));
+        };
         // our previous step is signed and still queued: this send waits for the flush, and is
         // refused before anything is built, reserved or signed (client-api §8 `step_queued`)
         if step <= row.my_hwm && self.journal.step_queued(&txn, step)? {
@@ -2163,7 +2165,7 @@ pub fn chain_verdict(row: Option<&TxnRow>, held: Option<&Header>, arriving: &Hea
             Chain::Gap
         };
     };
-    if arriving.step == row.last_step + 1 {
+    if row.last_step.checked_add(1) == Some(arriving.step) {
         return match (row.last_step, row.last_step_hash, arriving.psh) {
             (0, _, None) => Chain::First,
             (_, Some(head), Some(psh)) if head == psh => Chain::Next,
@@ -2173,7 +2175,7 @@ pub fn chain_verdict(row: Option<&TxnRow>, held: Option<&Header>, arriving: &Hea
             (_, None, _) => Chain::Next,
         };
     }
-    if arriving.step > row.last_step + 1 {
+    if row.last_step.checked_add(1).is_some_and(|n| arriving.step > n) {
         Chain::Gap
     } else {
         Chain::Old
@@ -3295,6 +3297,19 @@ mod chain_tests {
                 "a held step that differs in anything but nonce/ts is a fork (change {change})"
             );
         }
+    }
+
+    #[test]
+    fn a_chain_at_the_top_of_the_counter_has_no_next_step() {
+        // u64::MAX + 1 wrapped to 0 before the checked add: step 0 was read as "the next step"
+        // (a panic in a debug build). Nothing follows the last step, so nothing is Next or Gap.
+        let top = row(u64::MAX, Some([3; 32]));
+        assert_eq!(chain_verdict(Some(&top), None, &header(0, Some([3; 32]))), Chain::Old);
+        assert_eq!(
+            chain_verdict(Some(&top), None, &header(u64::MAX, Some([3; 32]))),
+            Chain::Old
+        );
+        assert_eq!(chain_verdict(Some(&top), None, &header(1, None)), Chain::Old);
     }
 
     #[test]
