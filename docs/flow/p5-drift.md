@@ -25,12 +25,12 @@ One const list; excluded agents appear in no metric and no count.
   the addressee. Actionable when open > 12 h (request) or > 4 h (urgent). Kind comes from the
   send entry's labels if folded today; otherwise the fold must start carrying `kind` (one small
   field, content-free). Listed by agent (addressee).
-- **M3 supersede rate.** Superseded orders per day, last 24 h vs 7 d.
-- **M5 orders per reply.** Orders sent to an agent / replies from it, last 24 h vs 7 d.
+- **M3 supersede rate.** Superseded orders, last 24 h vs the 14-day daily baseline. The ledger has no supersede label, so a supersede is a new order to an agent that has not answered the previous one in the same conversation; a re-send after a bus retry also counts.
+- **M5 orders per reply.** Orders sent to an agent / replies from it, last 24 h vs the 14-day daily baseline.
 - **M7 unacked age.** Age of the oldest unacked message, fleet-wide and per agent (P2a ack lag).
 - **Baseline.** 14-day mean and sd per metric from a daily bucket series (cap 14 buckets +
   today). A metric is `DRIFT` when its current value is > mean + 2 sd. Fewer than 5 buckets:
-  `BASELINE n/a`, status not computed (not green).
+  `BASELINE n/a`: the metric is not judged and cannot raise the level; the line carries the suffix so n/a is never read as measured-healthy.
 - M3 and M5 normal = not DRIFT. M1, M2 are the actionable ones. M7 is reported, not a level input.
 
 ## Level
@@ -65,8 +65,8 @@ Route is a CORE route next to /api/flow; `?format=text` returns the line only.
 4. M2: request 12 h exactly / +1 s; urgent 4 h exactly / +1 s; a reply closes it.
 5. RED: AMBER held exactly 2 h; 1 s short stays AMBER. RED on 3 agents at once, not on 2.
 6. Excluded agents never appear, even with open work.
-7. Baseline: 14-day mean and sd; value at exactly mean + 2 sd is not DRIFT, above is; fewer than 5 buckets = n/a.
-8. M3 and M5 24 h vs 7 d windows, with zero denominators (not measured, never divide by zero).
+7. Baseline: 14-day mean and sd; value at exactly mean + 2 sd is not DRIFT, above is; fewer than 5 buckets = baseline n/a: that metric is not judged DRIFT, the level is not raised by it, and the line says `(BASELINE n/a)` (the level stays GREEN when nothing else is wrong; n/a is never read as healthy-by-measurement).
+8. M3 and M5 24 h vs the 14-day daily baseline, with zero denominators (not measured, never divide by zero).
 9. M1 uses ledger only: silent 2 h + open order = actionable; silent 2 h and nothing open = not; open order and active in the last 2 h = not.
 10. `since` replay: same level run gives the same `since` after rebuilding the fold from scratch; a level change resets it; the ring cap counts overflow.
 11. Caps: bucket series and agent count bounded with overflow counters (as in P2a notes).

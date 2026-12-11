@@ -313,6 +313,12 @@ impl Drift {
                 return;
             }
         };
+        // Points older than the ring would fall out of it anyway: skip them so a
+        // far-future ts or a long-idle ledger cannot cost (ts-p)/H evaluations.
+        let floor = (ts.div_euclid(H) - RING_MAX as i64) * H;
+        if p < floor {
+            p = floor;
+        }
         while p <= ts {
             self.evaluate(p);
             p += H;
@@ -709,6 +715,27 @@ mod tests {
     }
 
     #[test]
+    fn m3_counts_a_resend_before_reply_inside_24h_and_zero_otherwise() {
+        let mut d = Drift::default();
+        assert_eq!(d.view(T0).metrics[2].value, Some(0.0));
+        send(&mut d, 1, T0, "bob", "t1", "k-handoff");
+        send(&mut d, 2, T0 + H, "bob", "t1", "k-handoff");
+        assert_eq!(d.view(T0 + 2 * H).metrics[2].value, Some(1.0));
+        // the supersede leaves the 24 h window
+        assert_eq!(d.view(T0 + H + DAY + 1).metrics[2].value, Some(0.0));
+    }
+
+    #[test]
+    fn txn_cap_counts_overflow_and_stays_bounded() {
+        let mut d = Drift::default();
+        for i in 0..(TXN_MAX as u64 + 5) {
+            send(&mut d, i, T0, "bob", &format!("t{i}"), "k-handoff");
+        }
+        assert!(d.pending.len() <= TXN_MAX);
+        assert!(d.view(T0 + H).dropped.txn_over >= 5);
+    }
+
+    #[test]
     fn m5_zero_replies_is_not_measured() {
         let mut d = Drift::default();
         send(&mut d, 1, T0, "bob", "t1", "k-handoff");
@@ -746,6 +773,15 @@ mod tests {
         let v = d.view(T0 + 20 * DAY);
         assert!(d.ring.len() <= RING_MAX);
         assert!(v.dropped.ring_over > 0 || d.ring.len() <= RING_MAX);
+    }
+
+    #[test]
+    fn a_far_future_ts_does_not_run_unbounded_evaluations() {
+        let mut d = Drift::default();
+        seen(&mut d, T0, "bob");
+        seen(&mut d, T0 + 1_000_000_000, "bob");
+        assert!(d.ring.len() <= RING_MAX);
+        let _ = d.view(T0 + 1_000_000_000);
     }
 
     #[test]
