@@ -25,6 +25,7 @@ done
 if [ -z "$agent" ]; then
   h="$(hostname)"
   agent="$(printf '%s' "$h" | awk -F- '{ n=NF-2; s=$1; for (i=2;i<=n;i++) s=s "-" $i; print s }')"
+  [ "$agent" = "example-agent" ] && agent="sauron"   # as ledger-lib.sh: the example-agent pod is sauron
 fi
 live="$HOME/.claude"
 if [ "$shadow" = 1 ]; then out="${dest:-$live/fleet-rendered}"; else out="${dest:-$live}"; fi
