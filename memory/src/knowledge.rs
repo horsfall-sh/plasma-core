@@ -521,7 +521,7 @@ pub struct PackArgs {
 }
 
 fn default_pack_budget() -> usize {
-    1000
+    650
 }
 
 impl PackArgs {
@@ -585,11 +585,9 @@ pub enum BusLane {
 /// Assemble the server part. The budget is split memory 45 % / artifacts 35 % /
 /// bus 20 %; whatever a section leaves unused rolls over to the next. Artifact
 /// and bus sections are FENCED as data: they hold other agents' words.
-pub fn assemble_pack(agent: &str, task: &str, budget: usize, memory: &[String], memory_note: &str, artifacts: &[String], bus: BusLane) -> String {
+pub fn assemble_pack(agent: &str, _task: &str, budget: usize, memory: &[String], memory_note: &str, artifacts: &[String], bus: BusLane) -> String {
     let head = vec![
-        format!("CONTEXT PACK (server part) agent={agent} budget={budget} tok"),
-        format!("task: {}", defang(task)),
-        "Precedence on conflict: LEDGER > live reads > files+git > memory > bus. The LEDGER and your own notes come from the SessionStart hook, not from here.".to_string(),
+        format!("CONTEXT PACK agent={agent} budget={budget}"),
     ];
     let mut used: usize = head.iter().map(|l| est_tokens(l) + 1).sum();
     let mut out = head;

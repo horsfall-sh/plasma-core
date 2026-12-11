@@ -27,6 +27,9 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_BODY_BYTES: usize = 1 << 20;
 /// W-10 M4: ceiling for every caller-supplied count (same as memory_candidates).
 const MAX_LIMIT: usize = 500;
+/// W-10 phase 2: hard max for `memory_recall` results, and a cap on the whole body.
+const RECALL_MAX: usize = 50;
+const RECALL_BODY_CHARS: usize = 6000;
 
 /// W-10 M4: clamp a caller-supplied count to 1..=MAX_LIMIT. Pure.
 fn clamp_limit(n: usize) -> usize {
@@ -191,7 +194,7 @@ fn tools_list() -> Value {
                 "required": ["scope"],
                 "properties": {
                     "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
-                    "token_budget": {"type":"integer","description":"approx token budget; default 1200, clamped to [300,1500]"}
+                    "token_budget": {"type":"integer","description":"approx token budget; default 700, clamped to [300,1500]"}
                 }
             }
         },
@@ -204,8 +207,9 @@ fn tools_list() -> Value {
                 "properties": {
                     "scope": {"type":"string","enum":["project-a","project-b","project-c","project-d","site","team"]},
                     "query": {"type":"string"},
-                    "limit": {"type":"integer"},
+                    "limit": {"type":"integer","description":"default 4, max 50"},
                     "include_episodes": {"type":"boolean","description":"also search session-history episodes (default false)"},
+                    "include_keys": {"type":"boolean","description":"append [key=...] to each line, needed to delete or supersede (default false)"},
                     "include_history": {"type":"boolean","description":"CU2: return superseded versions too, annotated (superseded_by …) (default false)"},
                     "as_of": {"type":"integer","description":"CU2 time-travel: epoch seconds; return the version of each keyed fact that was live at that instant"},
                     "ranking": {"type":"object","description":"eval/tuning only: override ranking params (text_weight, knn_weight, rrf_k, half_life_days, decay_floor, confidence_weight, stopwords). Omit for production defaults.",
@@ -259,7 +263,7 @@ fn tools_list() -> Value {
                 "properties": {
                     "scope": {"type":"string","enum":["project-a","project-c","project-d","site","team"]},
                     "since": {"type":"integer","description":"lower bound (inclusive) on created_at, epoch seconds (the watermark)"},
-                    "limit": {"type":"integer","description":"max episodes to return (default 200)"},
+                    "limit": {"type":"integer","description":"max episodes to return (default 40, hard max 500)"},
                     "include_text": {"type":"boolean","description":"AUTOLEARN: return JSON lines with each episode's text (default false)"}
                 }
             }
@@ -1133,7 +1137,7 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let qvec = embedder_from_vars().await?.embed(&qtext).await.map_err(|e| e.to_string())?;
             let conn = redis_conn().await?;
             store::ensure_index(&conn, qvec.len()).await;
-            let pool = clamp_limit(a.limit) * 4; // candidate pool per lane
+            let pool = clamp_limit(a.limit).min(RECALL_MAX) * 4; // candidate pool per lane
             // CU2 election mode: as_of (time-travel) > include_history > default (live).
             let mode = if let Some(t) = a.as_of {
                 Election::AsOf(t)
@@ -1175,14 +1179,14 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 scored.push((base * w * cw, rec, note));
             }
             scored.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
-            scored.truncate(clamp_limit(a.limit));
+            scored.truncate(clamp_limit(a.limit).min(RECALL_MAX));
             if scored.is_empty() {
                 return Ok(tool_text(format!("no memories found in scope={}", a.scope.as_str())));
             }
             let body = scored
                 .iter()
                 .map(|(s, r, note)| {
-                    let line = render_recall_line(r, *s);
+                    let line = render_recall_line(r, *s, a.include_keys);
                     match note {
                         // Annotate a superseded member (never silently drop it) in
                         // the `[key=]` channel — the `(superseded_by …)` suffix sits
@@ -1194,6 +1198,12 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
+            let body = if body.chars().count() > RECALL_BODY_CHARS {
+                let cut: String = body.chars().take(RECALL_BODY_CHARS).collect();
+                format!("{cut}…(truncated at {RECALL_BODY_CHARS} chars; lower limit or narrow the query)")
+            } else {
+                body
+            };
             Ok(tool_text(format!("{} memor(ies) in scope={}:\n{}", scored.len(), a.scope.as_str(), body)))
         }
         "memory_ingest_episode" => {
@@ -2187,14 +2197,20 @@ fn est_tokens(chars: usize) -> usize {
     chars.div_ceil(4)
 }
 
+/// The short id of a record key: `mem:<scope>:<id>` -> `<id>`. The section header
+/// already names the type and the label gives the key form, so neither is repeated.
+fn short_key(key: &str) -> &str {
+    key.rsplit(':').next().unwrap_or(key)
+}
+
 fn brief_line(r: &store::Record) -> String {
-    format!("[{}] ({}) {}", r.key, r.entity_type, r.text)
+    format!("[{}] {}", short_key(&r.key), r.text)
 }
 
 /// Text-truncate a single record's line to fit `avail_tokens` (with an `…`
 /// marker) — used only to guarantee the first Invariant is never fully starved.
 fn truncate_line(r: &store::Record, avail_tokens: usize) -> String {
-    let prefix = format!("[{}] ({}) ", r.key, r.entity_type);
+    let prefix = format!("[{}] ", short_key(&r.key));
     let max_chars = avail_tokens.saturating_mul(4).saturating_sub(1); // -1 for the newline
     let prefix_chars = prefix.chars().count();
     // If even the prefix + ellipsis won't fit, still emit prefix + ellipsis so a
@@ -2222,7 +2238,7 @@ fn assemble_brief(
     budget: usize,
 ) -> String {
     let label = format!(
-        "claude-memory brief (scope={scope}) — may already answer this; supersede/delete stale items by [key]."
+        "claude-memory brief (scope={scope}) — may already answer this; supersede/delete stale items by key mem:{scope}:<id>."
     );
     let mut out = label.clone();
     let mut running = est_tokens(label.chars().count());
@@ -2319,8 +2335,12 @@ fn assemble_brief(
 /// order, to recover the ranked retrieved-key list. Do NOT drop or reshape the
 /// `[key=...]` suffix without updating that parser — `recall_line_emits_key_suffix`
 /// guards it so a refactor can't silently break the harness.
-fn render_recall_line(rec: &store::Record, score: f64) -> String {
-    format!("[{}] {} (score {:.3}) [key={}]", rec.entity_type, rec.text, score, rec.key)
+fn render_recall_line(rec: &store::Record, _score: f64, include_keys: bool) -> String {
+    if include_keys {
+        format!("[{}] {} [key={}]", rec.entity_type, rec.text, rec.key)
+    } else {
+        format!("[{}] {}", rec.entity_type, rec.text)
+    }
 }
 
 /// Document-side embedding prefix (Spin variable `doc_prefix`; default "" = off).
@@ -2973,15 +2993,16 @@ mod tests {
     #[test]
     fn recall_line_emits_key_suffix() {
         let r = rec("mem:site:ce9ca68815a9655c", "gotcha", "cilium mtu 1450 fix");
-        let line = render_recall_line(&r, 0.027);
+        let line = render_recall_line(&r, 0.027, true);
+        assert_eq!(render_recall_line(&r, 0.027, false), "[gotcha] cilium mtu 1450 fix");
         assert!(
             line.ends_with("[key=mem:site:ce9ca68815a9655c]"),
             "recall line must end with the [key=...] token (CU1 parse contract): {line}"
         );
-        // Full shape: [entity_type] text (score X.XXX) [key=...]
+        // Full shape (include_keys): [entity_type] text [key=...]
         assert_eq!(
             line,
-            "[gotcha] cilium mtu 1450 fix (score 0.027) [key=mem:site:ce9ca68815a9655c]"
+            "[gotcha] cilium mtu 1450 fix [key=mem:site:ce9ca68815a9655c]"
         );
     }
 
@@ -3269,9 +3290,9 @@ mod tests {
         let dec = vec![rec("mem:h:d1", "decision", "drop ZFS")];
         let b = assemble_brief("site", &secs3(&inv, &cur, &dec), 1500);
         // Every line carries its [key].
-        assert!(b.contains("[mem:h:i1] (invariant) wired net only"));
-        assert!(b.contains("[mem:h:c1] (current_state) 5 nodes live"));
-        assert!(b.contains("[mem:h:d1] (decision) drop ZFS"));
+        assert!(b.contains("[i1] wired net only"));
+        assert!(b.contains("[c1] 5 nodes live"));
+        assert!(b.contains("[d1] drop ZFS"));
         // Headers present; Invariants precede Current State precede Decisions.
         let pi = b.find("## Invariants").unwrap();
         let pc = b.find("## Current State").unwrap();
@@ -3317,7 +3338,7 @@ mod tests {
         let huge = "w".repeat(4000);
         let inv = vec![rec("mem:h:i1", "invariant", &huge)];
         let b = assemble_brief("site", &secs3(&inv, &[], &[]), 300);
-        assert!(b.contains("[mem:h:i1] (invariant)"));
+        assert!(b.contains("[i1]"));
         assert!(b.contains('…'), "expected ellipsis truncation marker");
         // Truncated to roughly the budget, not the full 4000 chars.
         assert!(est_tokens(b.chars().count()) <= 300 + 2, "should fit ~budget");
@@ -3353,9 +3374,9 @@ mod tests {
         assert!(pd < pi && pi < pc, "sections must render in the given list order");
         // The invariant "never starve" rule follows the invariant partition
         // wherever it sits: all three items still present under a roomy budget.
-        assert!(b.contains("[mem:h:d1] (decision) drop ZFS"));
-        assert!(b.contains("[mem:h:i1] (invariant) wired net only"));
-        assert!(b.contains("[mem:h:c1] (current_state) 5 nodes live"));
+        assert!(b.contains("[d1] drop ZFS"));
+        assert!(b.contains("[i1] wired net only"));
+        assert!(b.contains("[c1] 5 nodes live"));
     }
 
     #[test]
@@ -3415,8 +3436,8 @@ mod tests {
         let pc = b.find("## Current State").unwrap();
         // The brief LEADS with the checkpoint, before Invariants/CurrentState.
         assert!(pp < pi && pi < pc, "brief must lead with ## Project State");
-        assert!(b.contains("[mem:h:p1] (project_state)"));
-        assert!(b.contains("[mem:h:i1] (invariant) wired net only"));
+        assert!(b.contains("[p1]"));
+        assert!(b.contains("[i1] wired net only"));
     }
 
     #[test]
@@ -3430,11 +3451,11 @@ mod tests {
         let budget = 1200;
         let b = assemble_brief("site", &secs4(&proj, &inv, &[], &[]), budget);
         // Checkpoint present but truncated with an ellipsis (sub-budget cap).
-        assert!(b.contains("[mem:h:p1] (project_state)"));
+        assert!(b.contains("[p1]"));
         assert!(b.contains('…'), "checkpoint should be text-truncated to its sub-budget");
         // The Invariant is NOT starved — it still appears after the checkpoint.
         assert!(
-            b.contains("[mem:h:i1] (invariant) wired net only — load bearing"),
+            b.contains("[i1] wired net only — load bearing"),
             "the Invariant floor must survive a large checkpoint: {b}"
         );
         let pp = b.find("## Project State").unwrap();
@@ -3455,8 +3476,8 @@ mod tests {
         let inv = vec![rec("mem:h:i1", "invariant", &big_inv)];
         // budget 300 → sub-budget = min(150,700) = 150; ≥150 left for the invariant.
         let b = assemble_brief("site", &secs4(&proj, &inv, &[], &[]), 300);
-        assert!(b.contains("[mem:h:p1] (project_state)"));
-        assert!(b.contains("[mem:h:i1] (invariant)"), "invariant floor holds at small budget: {b}");
+        assert!(b.contains("[p1]"));
+        assert!(b.contains("[i1]"), "invariant floor holds at small budget: {b}");
         assert!(est_tokens(b.chars().count()) <= 300 + 2);
     }
 

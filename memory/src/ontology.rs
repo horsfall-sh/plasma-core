@@ -220,14 +220,14 @@ impl RememberArgs {
 #[serde(deny_unknown_fields)]
 pub struct SessionBriefArgs {
     pub scope: Scope,
-    /// Approx token budget; default 1200, clamped to `[300, 1500]` server-side
+    /// Approx token budget; default 700, clamped to `[300, 1500]` server-side
     /// so a caller cannot request an unbounded brief.
     #[serde(default = "default_budget")]
     pub token_budget: usize,
 }
 
 fn default_budget() -> usize {
-    1200
+    700
 }
 
 /// Arguments for `memory_recall`.
@@ -241,6 +241,10 @@ pub struct RecallArgs {
     /// Include episodic session-history records (default: curated only).
     #[serde(default)]
     pub include_episodes: bool,
+    /// W-10 phase 2: append the `[key=...]` token to each line (default false:
+    /// the key costs tokens and only curation and the eval harness need it).
+    #[serde(default)]
+    pub include_keys: bool,
     // --- CU2 bi-temporal audit / time-travel (additive; default-off so a caller
     // passing neither gets today's behavior plus the `@active:{1}` freshness
     // filter). Both drop `@active:{1}` and hand the fuse-stage election the whole
@@ -274,7 +278,7 @@ pub struct RankingOverride {
 }
 
 fn default_limit() -> usize {
-    8
+    4
 }
 
 /// Arguments for `memory_ingest_episode` — automated session-history capture.
@@ -392,7 +396,7 @@ pub struct EpisodesSinceArgs {
 }
 
 fn default_since_limit() -> usize {
-    200
+    40
 }
 
 impl EpisodesSinceArgs {
@@ -828,7 +832,7 @@ mod tests {
     fn session_brief_defaults_budget() {
         let j = serde_json::json!({ "scope": "site" });
         let a: SessionBriefArgs = serde_json::from_value(j).unwrap();
-        assert_eq!(a.token_budget, 1200);
+        assert_eq!(a.token_budget, 700);
     }
 
     // --- BB1 (ADR 0018): route validation + derived_from round-trip ---
