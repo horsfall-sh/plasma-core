@@ -69,7 +69,7 @@
           {
             "type": "command",
             "timeout": 15,
-            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash $HOME/.claude/memory-hooks/session-brief.sh"
+            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash \"$HOME\"/fleet/hooks/brief-cap.sh bash $HOME/.claude/memory-hooks/session-brief.sh"
           },
           {
             "type": "command",
@@ -84,7 +84,7 @@
           {
             "type": "command",
             "timeout": 15,
-            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash $HOME/.claude/memory-hooks/session-brief.sh"
+            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash \"$HOME\"/fleet/hooks/brief-cap.sh bash $HOME/.claude/memory-hooks/session-brief.sh"
           },
           {
             "type": "command",
@@ -95,6 +95,11 @@
       },
       {
         "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME\"/fleet/hooks/ledger-directive.sh",
+            "timeout": 5
+          },
           {
             "type": "command",
             "command": "bash \"$HOME\"/fleet/hooks/session-start.sh",
