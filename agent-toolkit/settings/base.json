@@ -159,7 +159,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $HOME/.claude/memory-hooks/trust-guard.sh pre-tool-use",
+            "command": "if [ -f \"$HOME/.claude/memory-hooks/trust-guard.sh\" ]; then bash \"$HOME/.claude/memory-hooks/trust-guard.sh\" pre-tool-use; fi",
             "timeout": 10
           }
         ]
