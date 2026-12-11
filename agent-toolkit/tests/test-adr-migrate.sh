@@ -108,6 +108,12 @@ python3 "$M" "$T/nonexistent" "$T/o6" >/dev/null; bad $? "unreadable source"
 mkdir "$T/nb"; grep -v '^  backstory:\|^    A ruling\|^    Second' "$S/0001-01-sub.yaml" > "$T/nb/0001-01-sub.yaml"
 python3 "$M" "$T/nb" "$T/o7" >/dev/null; bad $? "sub with no backstory refuses, nothing guessed"
 [ ! -d "$T/o7" ]; ok $? "a refusal writes nothing"
+for st in '>' '>-' '|+'; do
+  n="$T/bs$RANDOM"; mkdir "$n"; sed "s/^decision: |\$/decision: $st/" "$S/0001-01-sub.yaml" > "$n/0001-01-sub.yaml"
+  grep -q "^decision: $st\$" "$n/0001-01-sub.yaml"; ok $? "fixture has decision: $st"
+  python3 "$M" "$n" "$n.out" >/dev/null 2>&1; bad $? "decision: $st refuses"
+  [ ! -d "$n.out" ]; ok $? "decision: $st writes nothing"
+done
 mkdir "$T/tb"; printf 'id: ADR-p-0003\n\ttitle: x\n' > "$T/tb/0003-00-tab.yaml"
 python3 "$M" "$T/tb" "$T/o8" >/dev/null; bad $? "tab refuses"
 echo "test result: $npass passed; $nfail failed"

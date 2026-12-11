@@ -65,6 +65,8 @@ def text_of(blk, key, indent):
         body = [ln for ln in blk[1:]]
         pad = len(body[0]) - len(body[0].lstrip()) if body else indent
         return trim([("  " + ln[pad:]) if ln.strip() else "" for ln in body])
+    if first[:1] in (">", "|"):
+        raise ValueError("unsupported block style " + first)
     return ["  " + first.strip('"')]
 
 
