@@ -5,7 +5,8 @@
 set -u
 agent="${LEDGER_AGENT:-$(hostname | awk -F- 'NF>2{OFS="-";NF-=2}1')}"
 files=0; withhit=0; hits=0; ss=0
-for d in ${@:-$HOME/.claude/projects/*/}; do
+if [ $# -gt 0 ]; then dirs=("$@"); else dirs=("$HOME"/.claude/projects/*/); fi
+for d in "${dirs[@]}"; do
   for f in "$d"*.jsonl; do
     [ -f "$f" ] || continue
     files=$((files+1))
