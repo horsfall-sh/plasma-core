@@ -752,5 +752,9 @@ fn an_inspector_cannot_burn() {
     w.reserve(&TXN, 1, T0).unwrap();
     let mut i = Journal::open_inspect(&p).unwrap();
     assert!(matches!(i.burn(&TXN, 1, T0 + 1), Err(Error::Inspecting)));
+    drop(i);
+    drop(w);
+    // a reopened writer sees the reservation as an old one: the refused burn left it reserved
+    let w = Journal::open(&p).unwrap();
     assert_eq!(w.burned().unwrap().len(), 1, "still reserved");
 }

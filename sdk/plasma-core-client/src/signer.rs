@@ -2081,6 +2081,9 @@ pub fn chain_verdict(row: Option<&TxnRow>, held: Option<&Header>, arriving: &Hea
     let Some(row) = row else {
         return if arriving.step == 1 && arriving.psh.is_none() {
             Chain::First
+        } else if arriving.step == 1 {
+            // the same empty chain as `last_step == 0` below: a first step naming a predecessor
+            Chain::Fork
         } else {
             Chain::Gap
         };
@@ -3038,6 +3041,7 @@ mod chain_tests {
         );
         // no row at all and a later step: everything before it is missing
         assert_eq!(chain_verdict(None, None, &header(3, Some([9; 32]))), Chain::Gap);
+        assert_eq!(chain_verdict(None, None, &header(1, Some([9; 32]))), Chain::Fork);
         // A-201 LOW: a first step that names a predecessor is not a first step, head or no head
         assert_eq!(
             chain_verdict(Some(&row(0, None)), None, &header(1, Some([9; 32]))),

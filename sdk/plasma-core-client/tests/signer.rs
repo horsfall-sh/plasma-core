@@ -517,8 +517,8 @@ fn a_second_stale_ts_after_the_refresh_abandons_the_transaction() {
     // the bytes are old enough for a refresh, and the bus calls the refreshed ones stale too
     w.link.clock.set(T0 + 3600);
     w.link.knob.set(Knob::ForceSend("stale_ts"));
-    let err = alice.flush().unwrap_err();
-    assert_eq!(err.code(), "stale_ts", "{err}");
+    // flush reports a refused row, it does not fail
+    assert_eq!(alice.flush().unwrap(), 0);
     assert!(alice.journal().txn(&txn).unwrap().unwrap().abandoned);
     assert!(alice.journal().pending_outbox().unwrap().is_empty());
 }
