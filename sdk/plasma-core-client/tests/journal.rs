@@ -723,3 +723,38 @@ fn an_inspector_refuses_every_write() {
     let now = std::fs::metadata(&lp).unwrap().permissions().mode() & 0o777;
     assert_eq!(now, 0o600, "a loose lock file was left loose");
 }
+
+/// A-201 LOW: a late refusal never rewrites a row the bus already took.
+#[test]
+fn mark_failed_leaves_an_acked_row_alone() {
+    let mut j = Journal::in_memory().unwrap();
+    j.open_txn(&TXN, &["alice", "bob"], None, T0).unwrap();
+    j.reserve(&TXN, 1, T0).unwrap();
+    let out = Outbound {
+        msg_id: [0xad; 32],
+        seq: 1,
+        envelope: b"envelope",
+        body: None,
+    };
+    j.persist_outbox(&TXN, 1, &out, T0).unwrap();
+    j.mark_acked_by_bus(&out.msg_id, b"receipt", 7, T0 + 1).unwrap();
+    // `step_taken` on a failed row at the counter would put the seq in doubt
+    j.mark_failed(&out.msg_id, "step_taken", T0 + 2).unwrap();
+    assert_eq!(j.seq_in_doubt(&TXN).unwrap(), None, "the acked row stayed acked");
+}
+
+/// A-201 LOW: `burn` is a write, so an inspector refuses it.
+#[cfg(unix)]
+#[test]
+fn an_inspector_cannot_burn() {
+    let p = path("inspector-burn");
+    let mut w = Journal::open(&p).unwrap();
+    w.reserve(&TXN, 1, T0).unwrap();
+    let mut i = Journal::open_inspect(&p).unwrap();
+    assert!(matches!(i.burn(&TXN, 1, T0 + 1), Err(Error::Inspecting)));
+    drop(i);
+    drop(w);
+    // a reopened writer sees the reservation as an old one: the refused burn left it reserved
+    let w = Journal::open(&p).unwrap();
+    assert_eq!(w.burned().unwrap().len(), 1, "still reserved");
+}

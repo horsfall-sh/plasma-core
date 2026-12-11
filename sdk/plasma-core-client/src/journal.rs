@@ -1234,7 +1234,7 @@ impl Journal {
         self.writable()?;
         self.conn
             .execute(
-                "UPDATE outbox SET state = 'failed', error = ?2, updated = ?3 WHERE msg_id = ?1",
+                "UPDATE outbox SET state = 'failed', error = ?2, updated = ?3 WHERE msg_id = ?1 AND state = 'pending'",
                 params![msg_id.as_slice(), code, now],
             )
             .map_err(db)?;
@@ -1339,6 +1339,7 @@ impl Journal {
     /// abandoned, since its pending step is still due for flush (the ambiguous-commit edge of
     /// `persist_outbox`). Returns whether the step was burned.
     pub fn burn(&mut self, txn: &[u8; 16], step: u64, now: i64) -> Result<bool, Error> {
+        self.writable()?;
         self.open_txn(txn, &[], None, now)?;
         let tx = self.conn.unchecked_transaction().map_err(db)?;
         let burned = tx

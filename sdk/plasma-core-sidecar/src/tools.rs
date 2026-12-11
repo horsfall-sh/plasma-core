@@ -608,12 +608,14 @@ fn refs_of(m: &serde_json::Map<String, Value>) -> Result<Vec<(String, String)>, 
             return Err(RpcError::params(format!("ref.{k}: reserved for ownership moves")));
         }
         // syrio F9: `due` has one encoding, the argument; a `ref.due` gets the same range check
-        if k == "due" && !due_in_range(v) {
-            return Err(RpcError::params(
-                "ref.due: a ten-digit unix time between 1600000000 and 4100000000",
-            ));
-        }
-        if let Err(e) = crate::reflint::check_pair(k, v) {
+        // (A-201 rk LOW: a valid `due` skips the 9+ digit lint exactly as `work_refs` does)
+        if k == "due" {
+            if !due_in_range(v) {
+                return Err(RpcError::params(
+                    "ref.due: a ten-digit unix time between 1600000000 and 4100000000",
+                ));
+            }
+        } else if let Err(e) = crate::reflint::check_pair(k, v) {
             return Err(RpcError::params(format!("ref.{k}: {}", e.why())));
         }
         out.push((k.clone(), v.clone()));
@@ -1050,6 +1052,9 @@ mod tests {
         for bad in ["12345678", "1", "soon", "1599999999", "4100000001"] {
             assert!(refs_of(&args(json!({"ref": {"due": bad}}))).is_err(), "ref.due {bad}");
         }
+        // a valid ref.due passes the same way the argument does (it is not a 9+ digit refusal)
+        let ok = refs_of(&args(json!({"ref": {"due": "1796838929"}}))).unwrap();
+        assert_eq!(ok, vec![("due".to_string(), "1796838929".to_string())]);
         let m = args(json!({"due": 123456789012345i64, "ask": "A-1"}));
         assert!(work_refs(&m, Kind::Request, "me", vec![]).is_err());
         let m = args(json!({"due": 1796838929i64, "ask": "A-1"}));

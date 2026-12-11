@@ -1907,6 +1907,12 @@ impl<L: BusLink> Signer<L> {
             return Ok(Posted::Queued { msg_id: s.msg_id });
         }
         self.journal.mark_failed(&s.msg_id, code, now)?;
+        if code == "stale_ts" {
+            // the refresh was spent and the bus still calls the bytes stale: the step cannot go,
+            // and a failed step left on a live transaction would strand it
+            self.journal.abandon_txn(&s.txn, now)?;
+            return Err(refused());
+        }
         if code == "fork" {
             // §8.6: two statements for one step. Never add another.
             self.journal.abandon_txn(&s.txn, now)?;
@@ -2161,6 +2167,9 @@ pub fn chain_verdict(row: Option<&TxnRow>, held: Option<&Header>, arriving: &Hea
     let Some(row) = row else {
         return if arriving.step == 1 && arriving.psh.is_none() {
             Chain::First
+        } else if arriving.step == 1 {
+            // the same empty chain as `last_step == 0` below: a first step naming a predecessor
+            Chain::Fork
         } else {
             Chain::Gap
         };
@@ -2168,6 +2177,8 @@ pub fn chain_verdict(row: Option<&TxnRow>, held: Option<&Header>, arriving: &Hea
     if row.last_step.checked_add(1) == Some(arriving.step) {
         return match (row.last_step, row.last_step_hash, arriving.psh) {
             (0, _, None) => Chain::First,
+            // step 1 names a predecessor, and there is none to hold: not a first step
+            (0, _, Some(_)) => Chain::Fork,
             (_, Some(head), Some(psh)) if head == psh => Chain::Next,
             // a step built on a predecessor we do not hold: our step n-1 is a different statement
             (_, Some(_), _) => Chain::Fork,
@@ -3272,6 +3283,12 @@ mod chain_tests {
         );
         // no row at all and a later step: everything before it is missing
         assert_eq!(chain_verdict(None, None, &header(3, Some([9; 32]))), Chain::Gap);
+        assert_eq!(chain_verdict(None, None, &header(1, Some([9; 32]))), Chain::Fork);
+        // A-201 LOW: a first step that names a predecessor is not a first step, head or no head
+        assert_eq!(
+            chain_verdict(Some(&row(0, None)), None, &header(1, Some([9; 32]))),
+            Chain::Fork
+        );
     }
 
     #[test]
