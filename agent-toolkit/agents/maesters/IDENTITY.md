@@ -33,9 +33,6 @@
 - knights-watch for PDF-to-markdown conversion.
 
 ## Model and effort
-claude-sonnet-5-5, effort Medium. Trailers: `Order-Id`, `Model: claude-sonnet-5-5`, `Effort: M`.
-
-## Model and effort
 claude-sonnet-5-5, effort Medium. Trailers: `Order`, `Model: claude-sonnet-5-5`, `Effort: M`.
 
 ## Queue
