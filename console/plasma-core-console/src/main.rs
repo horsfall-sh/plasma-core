@@ -879,6 +879,26 @@ fn flow(console: &mut Console, live: &mut Live, req: &Request) -> Response {
     })
 }
 
+/// `/api/flow/drift[?format=text]`. ONE line, GREEN/AMBER/RED, and the metric rows (A-243 P5).
+/// Read-only over the ledger fold; names, counts and ages, never a body.
+fn drift(console: &mut Console, live: &mut Live, req: &Request) -> Response {
+    let refresh_error = refresh(console, live);
+    let view = live.index.drift(now());
+    if req.q("format") == Some("text") {
+        return Response::text(200, &format!("{}\n", view.line));
+    }
+    #[derive(serde::Serialize)]
+    struct DriftAnswer {
+        #[serde(flatten)]
+        drift: plasma_core_console::drift::DriftView,
+        refresh_error: Option<ApiError>,
+    }
+    ok_json(&DriftAnswer {
+        drift: view,
+        refresh_error,
+    })
+}
+
 #[derive(serde::Serialize)]
 struct SpacesAnswer<T> {
     #[serde(flatten)]
@@ -1018,6 +1038,7 @@ fn route(
         ("GET", "/api/calls") => ok_json(&calls(console, live)),
         ("GET", "/api/factory") => ok_json(&factory(console, live)),
         ("GET", "/api/flow") => flow(console, live, &req),
+        ("GET", "/api/flow/drift") => drift(console, live, &req),
         ("GET", "/api/parallel-run") => ok_json(&parallel_run(console, live, &sources.run)),
         // Reels. Its own GET route, so a gate can be added without a redesign. Bodies are
         // in the answer and are never logged.
@@ -1348,6 +1369,7 @@ mod tests {
             "/api/security",
             "/api/ledger",
             "/api/flow",
+            "/api/flow/drift",
             "/api/permissions",
         ] {
             assert_eq!(super::plugin_of(p), None, "{p} is core");

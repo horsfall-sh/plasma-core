@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::api::{ApiError, LedgerPage, MAX_PAGE, Pins};
 use crate::calls::{Calls, CallsView, Comparison, OptionsRefused, Run};
+use crate::drift::{Drift, DriftView};
 use crate::factory::{Depths, Factory, FactoryView, Fault};
 use crate::flow::{Flow, FlowView};
 use crate::week::{Handle, Week, WeeksView};
@@ -338,6 +339,8 @@ pub struct Index {
     factory: Factory,
     /// Plasma Flow (A-243): how work flows, from timing alone. Its own fold, in `flow.rs`.
     flow: Flow,
+    /// P5 drift indicator (A-243): its own fold, in `drift.rs`.
+    drift: Drift,
     /// The Factory screen's weekly report (A-128 spec d3.1): its own fold, in `week.rs`.
     week: Week,
     state: IndexState,
@@ -363,6 +366,7 @@ impl Default for Index {
             spaces: Spaces::default(),
             factory: Factory::default(),
             flow: Flow::default(),
+            drift: Drift::default(),
             week: Week::default(),
             state: IndexState {
                 chain_ok: true,
@@ -462,6 +466,7 @@ impl Index {
         self.spaces.fold(e);
         self.measure.entry(e);
         self.flow.entry(e);
+        self.drift.entry(e);
         // A service call is not a message: it has no recipient, and its `peer` is a path. It
         // belongs to the Calls screen and must not make a path look like an agent here.
         if ev == "call" {
@@ -1822,6 +1827,11 @@ impl Index {
             own_options_bad_header: self.calls.options_bad_header(own),
             index: self.state(),
         }
+    }
+
+    /// The drift indicator at `now` (A-243 P5): one line and metric rows. Read-only.
+    pub fn drift(&self, now: i64) -> DriftView {
+        self.drift.view(now)
     }
 
     /// The flow of work at `now` (A-243): task, agent and hand-off tables. Timing only.
