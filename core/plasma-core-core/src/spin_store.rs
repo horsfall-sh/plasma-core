@@ -247,7 +247,7 @@ impl SpinQueue {
             if only.is_some_and(|ids| !ids.contains(&msg_id)) {
                 continue;
             }
-            let delivery = (delivery + 1) as u32;
+            let delivery = u32::try_from(delivery.saturating_add(1)).unwrap_or(u32::MAX);
             if let Err(e) = exec(
                 &self.0,
                 "UPDATE queue SET claimant = ?1, delivery = ?2, lease_until = ?3 WHERE ord = ?4",
@@ -825,7 +825,7 @@ impl QueueStore for SpinQueue {
             Some(r) => (col!(tx, int(r, 0)), opt_blob(r, 1)),
             None => (0, None),
         };
-        if rec.step as i64 != last_step + 1 {
+        if i64::try_from(rec.step).ok() != last_step.checked_add(1) {
             bail!(tx, StoreError::BadStep);
         }
         if rec.prev.map(|p| p.to_vec()) != last_hash {
@@ -842,7 +842,7 @@ impl QueueStore for SpinQueue {
             Ok(None) => 0,
             Err(e) => bail!(tx, e),
         };
-        if rec.seq as i64 != last_seq + 1 {
+        if i64::try_from(rec.seq).ok() != last_seq.checked_add(1) {
             bail!(tx, StoreError::SeqGap);
         }
         let writes: Vec<(&str, Vec<Value>)> = vec![
@@ -1174,7 +1174,13 @@ impl LedgerStore for SpinLedger {
             Err(e) => bail!(tx, e),
         };
         let (idx, cur) = match &head {
-            Some(r) => (col!(tx, int(r, 0)) + 1, Some(col!(tx, blob(r, 1)))),
+            Some(r) => (
+                match col!(tx, int(r, 0)).checked_add(1) {
+                    Some(n) => n,
+                    None => bail!(tx, StoreError::Unavailable("log index overflow".into())),
+                },
+                Some(col!(tx, blob(r, 1))),
+            ),
             None => (0, None),
         };
         if cur != expected_head.map(|h| h.to_vec()) {
@@ -1215,13 +1221,19 @@ impl LedgerStore for SpinLedger {
             Err(e) => bail!(tx, e),
         };
         let (idx, cur) = match &head {
-            Some(r) => (col!(tx, int(r, 0)) + 1, Some(col!(tx, blob(r, 1)))),
+            Some(r) => (
+                match col!(tx, int(r, 0)).checked_add(1) {
+                    Some(n) => n,
+                    None => bail!(tx, StoreError::Unavailable("log index overflow".into())),
+                },
+                Some(col!(tx, blob(r, 1))),
+            ),
             None => (0, None),
         };
         if cur != expected_head.map(|h| h.to_vec()) {
             bail!(tx, StoreError::CasConflict);
         }
-        for (i, (hash, bytes)) in [(idx, first), (idx + 1, second)] {
+        for (i, (hash, bytes)) in [(idx, first), (idx.saturating_add(1), second)] {
             if let Err(e) = exec(
                 &self.0,
                 "INSERT INTO ledger(idx, hash, bytes) VALUES (?1, ?2, ?3)",
@@ -1359,7 +1371,13 @@ impl RegistryStore for SpinRegistry {
             Err(e) => bail!(tx, e),
         };
         let (idx, cur) = match &last {
-            Some(r) => (col!(tx, int(r, 0)) + 1, Some(col!(tx, blob(r, 1)))),
+            Some(r) => (
+                match col!(tx, int(r, 0)).checked_add(1) {
+                    Some(n) => n,
+                    None => bail!(tx, StoreError::Unavailable("log index overflow".into())),
+                },
+                Some(col!(tx, blob(r, 1))),
+            ),
             None => (0, None),
         };
         if cur != prev.map(|p| p.to_vec()) {
