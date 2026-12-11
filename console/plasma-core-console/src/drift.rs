@@ -45,7 +45,10 @@ fn excluded(name: &str) -> bool {
 }
 
 fn tag<'a>(labels: &'a [String], prefix: &str) -> Option<&'a str> {
-    labels.iter().find_map(|l| l.strip_prefix(prefix)).filter(|v| !v.is_empty())
+    labels
+        .iter()
+        .find_map(|l| l.strip_prefix(prefix))
+        .filter(|v| !v.is_empty())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -288,7 +291,11 @@ impl Drift {
             Level::Amber
         };
         self.level = level;
-        if self.ring.back().is_none_or(|(t, l)| *l != level || (at % H == 0 && *t != at)) {
+        if self
+            .ring
+            .back()
+            .is_none_or(|(t, l)| *l != level || (at % H == 0 && *t != at))
+        {
             if self.ring.len() >= RING_MAX {
                 self.ring.pop_front();
                 self.excl.ring_over += 1;
@@ -480,11 +487,32 @@ impl Drift {
             agents,
         };
         let metrics = vec![
-            row("M1", "idle-with-work", Some(snap.m1.len() as f64), b1, act(snap.m1.len()), snap.m1.clone()),
-            row("M2", "open-no-reply", Some(snap.m2.len() as f64), b2, act(snap.m2.len()), snap.m2.clone()),
+            row(
+                "M1",
+                "idle-with-work",
+                Some(snap.m1.len() as f64),
+                b1,
+                act(snap.m1.len()),
+                snap.m1.clone(),
+            ),
+            row(
+                "M2",
+                "open-no-reply",
+                Some(snap.m2.len() as f64),
+                b2,
+                act(snap.m2.len()),
+                snap.m2.clone(),
+            ),
             row("M3", "supersede-rate", Some(m3), b3, status(d3), vec![]),
             row("M5", "orders-per-reply", m5, b5, status(d5), vec![]),
-            row("M7", "unacked-age-s", Some(snap.m7 as f64), b7, "REPORTED", snap.m7_agents.clone()),
+            row(
+                "M7",
+                "unacked-age-s",
+                Some(snap.m7 as f64),
+                b7,
+                "REPORTED",
+                snap.m7_agents.clone(),
+            ),
         ];
         // The run of the current level, from the ring.
         let since = {
@@ -538,7 +566,11 @@ fn list(v: &[String]) -> String {
 }
 
 fn dur(s: i64) -> String {
-    if s >= H { format!("{}h{:02}m", s / H, s % H / 60) } else { format!("{}m", s / 60) }
+    if s >= H {
+        format!("{}h{:02}m", s / H, s % H / 60)
+    } else {
+        format!("{}m", s / 60)
+    }
 }
 
 #[cfg(test)]
@@ -565,7 +597,16 @@ mod tests {
     const T0: i64 = 100 * DAY;
 
     fn send(d: &mut Drift, i: u64, ts: i64, to: &str, txn: &str, k: &str) {
-        d.entry(&ent(i, "send", ts, "hand", &format!("inbox:{to}"), txn, &format!("m{i}"), &[k]));
+        d.entry(&ent(
+            i,
+            "send",
+            ts,
+            "hand",
+            &format!("inbox:{to}"),
+            txn,
+            &format!("m{i}"),
+            &[k],
+        ));
     }
 
     fn seen(d: &mut Drift, ts: i64, who: &str) {
@@ -611,7 +652,16 @@ mod tests {
         assert_eq!(d.view(T0 + URGENT_S + 1).metrics[1].agents, vec!["cat"]);
         assert_eq!(d.view(T0 + REQUEST_S).metrics[1].agents, vec!["cat"]);
         assert_eq!(d.view(T0 + REQUEST_S + 1).metrics[1].agents, vec!["bob", "cat"]);
-        d.entry(&ent(3, "send", T0 + 5 * H, "cat", "inbox:hand", "t2", "m3", &["k-reply"]));
+        d.entry(&ent(
+            3,
+            "send",
+            T0 + 5 * H,
+            "cat",
+            "inbox:hand",
+            "t2",
+            "m3",
+            &["k-reply"],
+        ));
         assert_eq!(d.view(T0 + REQUEST_S + 1).metrics[1].agents, vec!["bob"]);
     }
 
@@ -670,7 +720,16 @@ mod tests {
         let build = || {
             let mut d = Drift::default();
             send(&mut d, 1, T0, "bob", "t1", "k-urgent");
-            d.entry(&ent(2, "send", T0 + 6 * H, "bob", "inbox:hand", "t1", "m2", &["k-reply"]));
+            d.entry(&ent(
+                2,
+                "send",
+                T0 + 6 * H,
+                "bob",
+                "inbox:hand",
+                "t1",
+                "m2",
+                &["k-reply"],
+            ));
             d
         };
         let (a, b) = (build().view(T0 + 8 * H), build().view(T0 + 8 * H));

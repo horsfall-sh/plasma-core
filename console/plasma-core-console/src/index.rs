@@ -29,8 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::api::{ApiError, LedgerPage, MAX_PAGE, Pins};
 use crate::calls::{Calls, CallsView, Comparison, OptionsRefused, Run};
-use crate::factory::{Depths, Factory, FactoryView, Fault};
 use crate::drift::{Drift, DriftView};
+use crate::factory::{Depths, Factory, FactoryView, Fault};
 use crate::flow::{Flow, FlowView};
 use crate::week::{Handle, Week, WeeksView};
 use serde::Serialize;
