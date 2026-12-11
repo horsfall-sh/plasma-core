@@ -211,15 +211,15 @@ impl ArtifactPutArgs {
         if !is_hex(&self.hash, 7, 64) {
             return Err("hash must be 7..=64 hex chars (a content hash, not the content)".into());
         }
-        if let Some(c) = &self.commit {
-            if !is_hex(c, 7, 40) {
-                return Err("commit must be 7..=40 hex chars".into());
-            }
+        if let Some(c) = &self.commit
+            && !is_hex(c, 7, 40)
+        {
+            return Err("commit must be 7..=40 hex chars".into());
         }
-        if let Some(v) = &self.verified {
-            if !valid_verified(v) {
-                return Err("verified must be YYYY-MM-DD or YYYY-MM-DD@<sha>".into());
-            }
+        if let Some(v) = &self.verified
+            && !valid_verified(v)
+        {
+            return Err("verified must be YYYY-MM-DD or YYYY-MM-DD@<sha>".into());
         }
         let slen = self.summary.chars().count();
         if slen == 0 || slen > SUMMARY_MAX {
@@ -281,10 +281,10 @@ impl ArtifactSearchArgs {
         if self.tags.len() > TAGS_MAX || !self.tags.iter().all(|t| valid_tag(t)) {
             return Err("tags: invalid".into());
         }
-        if let Some(k) = &self.kind {
-            if !KINDS.contains(&k.as_str()) {
-                return Err(format!("kind must be one of {}", KINDS.join("|")));
-            }
+        if let Some(k) = &self.kind
+            && !KINDS.contains(&k.as_str())
+        {
+            return Err(format!("kind must be one of {}", KINDS.join("|")));
         }
         if self.query.chars().count() > 500 {
             return Err("query must be ≤500 chars".into());
@@ -484,10 +484,10 @@ impl RouteArgs {
         if n == 0 || n > 500 {
             return Err("query must be 1..=500 chars".into());
         }
-        if let Some(a) = &self.agent {
-            if !valid_agent(a) {
-                return Err("agent must match [a-z][a-z0-9-]{0,31}".into());
-            }
+        if let Some(a) = &self.agent
+            && !valid_agent(a)
+        {
+            return Err("agent must match [a-z][a-z0-9-]{0,31}".into());
         }
         Ok(())
     }

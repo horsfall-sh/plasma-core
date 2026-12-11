@@ -1922,7 +1922,7 @@ impl RankingParams {
     }
 
     fn decay(&self, created_at: i64, now: i64, exempt: bool) -> f64 {
-        if exempt || self.decay_floor >= 1.0 || !(self.half_life_days > 0.0) || !self.half_life_days.is_finite() {
+        if exempt || self.decay_floor >= 1.0 || self.half_life_days.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !self.half_life_days.is_finite() {
             return 1.0;
         }
         let age_days = (now - created_at).max(0) as f64 / 86_400.0;
@@ -2321,6 +2321,66 @@ fn assemble_brief(
 /// guards it so a refactor can't silently break the harness.
 fn render_recall_line(rec: &store::Record, score: f64) -> String {
     format!("[{}] {} (score {:.3}) [key={}]", rec.entity_type, rec.text, score, rec.key)
+}
+
+/// Document-side embedding prefix (Spin variable `doc_prefix`; default "" = off).
+/// EmbeddingGemma's retrieval prompt for documents is "title: none | text: ".
+/// Applied to every DOCUMENT embed — memory_remember, memory_distill_candidate,
+/// memory_ingest_episode — and to memory_nn's input (doc↔doc dedup stays
+/// symmetric). Turning it on changes the vector space, so it is only ever
+/// flipped together with a full re-embed (EMBEDDING-EVAL.md §3).
+async fn doc_text(text: &str) -> String {
+    let prefix = spin_sdk::variables::get("doc_prefix").await.unwrap_or_default();
+    with_prefix(&prefix, text)
+}
+
+fn with_prefix(prefix: &str, text: &str) -> String {
+    format!("{prefix}{text}")
+}
+
+/// Recall query prefix (Spin variable `query_prefix`; empty string disables).
+async fn query_prefix() -> String {
+    spin_sdk::variables::get("query_prefix").await.unwrap_or_default()
+}
+
+/// Index vector dimension for paths that do not embed (the configured embed_dim).
+async fn index_dim() -> usize {
+    spin_sdk::variables::get("embed_dim").await.ok().and_then(|s| s.parse().ok()).unwrap_or(768)
+}
+
+async fn embedder_from_vars() -> Result<OllamaEmbedder, String> {
+    let base_url = spin_sdk::variables::get("ollama_url").await.map_err(|e| e.to_string())?;
+    let model = spin_sdk::variables::get("embed_model").await.map_err(|e| e.to_string())?;
+    let expected_dim = spin_sdk::variables::get("embed_dim")
+        .await
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(768usize);
+    Ok(OllamaEmbedder { base_url, model, expected_dim })
+}
+
+// --- response helpers (one concrete type for all paths) ---
+fn resp(status: StatusCode, ctype: &str, body: String) -> (StatusCode, HeaderMap, String) {
+    let mut h = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(ctype) {
+        h.insert(HeaderName::from_static("content-type"), v);
+    }
+    (status, h, body)
+}
+fn json_resp(v: Value) -> (StatusCode, HeaderMap, String) {
+    resp(StatusCode::OK, "application/json", serde_json::to_string(&v).unwrap_or_default())
+}
+fn tool_text(s: String) -> Value {
+    json!({ "content": [{ "type": "text", "text": s }], "isError": false })
+}
+/// The reply of a call that changed the record `key`. The key travels as a
+/// value beside the text (`structuredContent.key`); the ledger row, the audit
+/// entry and the relay read it there and nowhere else.
+fn tool_record(s: String, key: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": s }], "isError": false, "structuredContent": { "key": key } })
+}
+fn rpc_error(id: Value, code: i32, msg: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })
 }
 
 #[cfg(test)]
@@ -3409,64 +3469,4 @@ mod tests {
         assert!(!b.contains("## Project State"));
         assert!(b.contains("## Invariants"));
     }
-}
-
-/// Document-side embedding prefix (Spin variable `doc_prefix`; default "" = off).
-/// EmbeddingGemma's retrieval prompt for documents is "title: none | text: ".
-/// Applied to every DOCUMENT embed — memory_remember, memory_distill_candidate,
-/// memory_ingest_episode — and to memory_nn's input (doc↔doc dedup stays
-/// symmetric). Turning it on changes the vector space, so it is only ever
-/// flipped together with a full re-embed (EMBEDDING-EVAL.md §3).
-async fn doc_text(text: &str) -> String {
-    let prefix = spin_sdk::variables::get("doc_prefix").await.unwrap_or_default();
-    with_prefix(&prefix, text)
-}
-
-fn with_prefix(prefix: &str, text: &str) -> String {
-    format!("{prefix}{text}")
-}
-
-/// Recall query prefix (Spin variable `query_prefix`; empty string disables).
-async fn query_prefix() -> String {
-    spin_sdk::variables::get("query_prefix").await.unwrap_or_default()
-}
-
-/// Index vector dimension for paths that do not embed (the configured embed_dim).
-async fn index_dim() -> usize {
-    spin_sdk::variables::get("embed_dim").await.ok().and_then(|s| s.parse().ok()).unwrap_or(768)
-}
-
-async fn embedder_from_vars() -> Result<OllamaEmbedder, String> {
-    let base_url = spin_sdk::variables::get("ollama_url").await.map_err(|e| e.to_string())?;
-    let model = spin_sdk::variables::get("embed_model").await.map_err(|e| e.to_string())?;
-    let expected_dim = spin_sdk::variables::get("embed_dim")
-        .await
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(768usize);
-    Ok(OllamaEmbedder { base_url, model, expected_dim })
-}
-
-// --- response helpers (one concrete type for all paths) ---
-fn resp(status: StatusCode, ctype: &str, body: String) -> (StatusCode, HeaderMap, String) {
-    let mut h = HeaderMap::new();
-    if let Ok(v) = HeaderValue::from_str(ctype) {
-        h.insert(HeaderName::from_static("content-type"), v);
-    }
-    (status, h, body)
-}
-fn json_resp(v: Value) -> (StatusCode, HeaderMap, String) {
-    resp(StatusCode::OK, "application/json", serde_json::to_string(&v).unwrap_or_default())
-}
-fn tool_text(s: String) -> Value {
-    json!({ "content": [{ "type": "text", "text": s }], "isError": false })
-}
-/// The reply of a call that changed the record `key`. The key travels as a
-/// value beside the text (`structuredContent.key`); the ledger row, the audit
-/// entry and the relay read it there and nowhere else.
-fn tool_record(s: String, key: &str) -> Value {
-    json!({ "content": [{ "type": "text", "text": s }], "isError": false, "structuredContent": { "key": key } })
-}
-fn rpc_error(id: Value, code: i32, msg: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })
 }

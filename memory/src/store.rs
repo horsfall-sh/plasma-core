@@ -365,6 +365,7 @@ pub fn is_deleted(deleted_at: &str) -> bool {
 /// carve-out quarantine). A directly-authored record is active, not superseded,
 /// valid from `created_at` with an open validity, `updated == created`. Shared
 /// by `remember` and `remember_candidate` so the field set never diverges.
+#[allow(clippy::too_many_arguments)]
 fn build_record_args(
     kind: &str,
     key: &str,
@@ -447,6 +448,7 @@ fn build_record_args(
 }
 
 /// Upsert a memory record. Content-addressed key → re-remembering is idempotent.
+#[allow(clippy::too_many_arguments)]
 pub async fn remember(
     conn: &Connection,
     scope: &str,
@@ -468,6 +470,7 @@ pub async fn remember(
 /// write that would supersede a `decay_exempt` Invariant is **refused** — the
 /// proposed fact is stored in the `kind=candidate` quarantine lane (invisible to
 /// default recall) for `/pm-sync` review, and **no** Invariant is ever mutated.
+#[allow(clippy::too_many_arguments)]
 pub async fn remember_candidate(
     conn: &Connection,
     scope: &str,
@@ -546,9 +549,16 @@ async fn discard(conn: &Connection) {
 
 /// W-10 M5: an EXEC aborted by WATCH answers nil (no replies). An empty or Nil
 /// reply means NOTHING was written, so it is an error, never success.
+const EXEC_ABORTED: &str = "EXEC aborted (WATCHed key changed); nothing written";
+
+/// W-10 items 97+98: true when `e` is the WATCH-abort from `exec_ok`.
+fn is_exec_aborted(e: &anyhow::Error) -> bool {
+    e.to_string() == EXEC_ABORTED
+}
+
 fn exec_ok(res: &[RedisResult]) -> Result<()> {
     match res.first() {
-        None | Some(RedisResult::Nil) => Err(anyhow!("EXEC aborted (WATCHed key changed); nothing written")),
+        None | Some(RedisResult::Nil) => Err(anyhow!(EXEC_ABORTED)),
         Some(_) => Ok(()),
     }
 }
@@ -560,6 +570,7 @@ fn exec_ok(res: &[RedisResult]) -> Result<()> {
 /// from `find_live_keyed`; the new doc's own key is skipped (an identical-text
 /// re-write must not spuriously supersede itself — principle 3). When `priors`
 /// is empty the transaction is a plain create. Returns the new key.
+#[allow(clippy::too_many_arguments)]
 pub async fn stamp_and_write(
     conn: &Connection,
     scope: &str,
@@ -1217,6 +1228,7 @@ pub struct PromoteOutcome {
 /// the CU2 election and decay see it as new knowledge); the distillation time is
 /// kept in `distilled_at`. `who` is the verified caller, when there is one: the
 /// record then says who promoted it and under which ledger entry.
+#[allow(clippy::too_many_arguments)]
 pub async fn promote(
     conn: &Connection,
     scope: &str,
@@ -1319,6 +1331,7 @@ fn promotion_stamp(who: Option<&Provenance>) -> Vec<RedisParameter> {
 }
 
 /// Terminal non-promotion outcome for an open candidate (kept for audit).
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve_candidate(
     conn: &Connection,
     scope: &str,
@@ -1470,6 +1483,12 @@ pub async fn rollback(
         .await;
         if let Err(e) = txn {
             discard(conn).await;
+            // A target whose WATCHed key changed under us wrote nothing: record it
+            // and carry on with the rest. Any other failure still stops the run.
+            if is_exec_aborted(&e) {
+                rep.skipped.push((pk, "EXEC aborted (a watched key changed during rollback); nothing written for this target".into()));
+                continue;
+            }
             return Err(e);
         }
         let restored = priors.join("|");
@@ -1503,6 +1522,14 @@ mod tests {
         assert!(exec_ok(&[RedisResult::Nil]).is_err());
         assert!(exec_ok(&[RedisResult::Int64(1), RedisResult::Int64(1)]).is_ok());
         assert!(exec_ok(&[RedisResult::Status("OK".into())]).is_ok());
+    }
+
+    #[test]
+    fn rollback_skips_only_the_exec_abort() {
+        // The rollback loop skips an aborted EXEC and continues; any other error stops it.
+        assert!(is_exec_aborted(&exec_ok(&[]).unwrap_err()));
+        assert!(is_exec_aborted(&exec_ok(&[RedisResult::Nil]).unwrap_err()));
+        assert!(!is_exec_aborted(&anyhow!("EXEC: connection reset")));
     }
 
     /// W-10 H1: the HMGET reply is read by position. `active` is the 7th field (index 6),
