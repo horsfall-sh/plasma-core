@@ -5,8 +5,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 M="$HERE/../tools/adr-migrate.py"; V="$HERE/../tools/adr-validate.py"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail=0
-ok()  { [ "$1" -eq 0 ] || { echo "FAIL: $2"; fail=1; }; }
-bad() { [ "$1" -ne 0 ] || { echo "FAIL (accepted bad input): $2"; fail=1; }; }
+ok()  { if [ "$1" -eq 0 ]; then echo "PASS: $2"; else echo "FAIL: $2"; fail=1; fi; }
+bad() { if [ "$1" -ne 0 ]; then echo "PASS: refused: $2"; else echo "FAIL (accepted bad input): $2"; fail=1; fi; }
 S="$T/src"; mkdir -p "$S"
 cat > "$S/0001-00-parent.yaml" <<'EOT'
 id: ADR-p-0001
