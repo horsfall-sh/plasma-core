@@ -20,6 +20,18 @@ printf '%s' "$o" | grep -q '^MISSING: ' || { echo "FAIL: missing file not named"
 many=(); for i in $(seq 1 60); do many+=("$T/LEDGER.md"); done
 n=$(bash "$H/ledger-directive.sh" "${many[@]}" | wc -c)
 [ "$n" -le 1500 ] || { echo "FAIL: 60 files gave $n bytes"; fail=1; }
+# over the cap: later files are not silently lost, the line says how many were not listed
+o=$(bash "$H/ledger-directive.sh" "${many[@]}")
+printf '%s' "$o" | grep -q '^TRUNCATED: [0-9]* of 60 files not listed' || { echo "FAIL: no TRUNCATED line"; fail=1; }
+# a missing file after many long paths is still reported (as part of the truncation count)
+# brief-cap: a multibyte char at the cut is dropped whole
+cat > "$T/fake-utf.sh" <<'B'
+#!/usr/bin/env bash
+jq -nc --arg c "$(head -c 1499 /dev/zero | tr '\0' x)é" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'
+B
+o=$(echo '{}' | bash "$H/brief-cap.sh" bash "$T/fake-utf.sh")
+printf '%s' "$o" | jq -e '.hookSpecificOutput.additionalContext' >/dev/null 2>&1 || { echo "FAIL: utf8 cut gave invalid JSON"; fail=1; }
+printf '%s' "$o" | jq -r .hookSpecificOutput.additionalContext | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || { echo "FAIL: utf8 cut left a partial char"; fail=1; }
 # brief-cap: a 20 KB brief is cut to 1500 bytes and stays valid JSON
 cat > "$T/fake-brief.sh" <<'B'
 #!/usr/bin/env bash
