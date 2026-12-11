@@ -3298,8 +3298,8 @@ mod tests {
         let pc = b.find("## Current State").unwrap();
         let pd = b.find("## Recent Decisions").unwrap();
         assert!(pi < pc && pc < pd);
-        assert!(b.find("mem:h:i1").unwrap() < b.find("mem:h:c1").unwrap());
-        assert!(b.find("mem:h:c1").unwrap() < b.find("mem:h:d1").unwrap());
+        assert!(b.find("[i1]").unwrap() < b.find("[c1]").unwrap());
+        assert!(b.find("[c1]").unwrap() < b.find("[d1]").unwrap());
         // Whole rendered brief respects the budget estimate.
         assert!(est_tokens(b.chars().count()) <= 1500);
     }

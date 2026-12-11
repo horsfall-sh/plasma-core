@@ -885,7 +885,7 @@ mod tests {
     fn episodes_since_defaults_limit() {
         let j = serde_json::json!({ "scope":"site", "since": 1000 });
         let a: EpisodesSinceArgs = serde_json::from_value(j).unwrap();
-        assert_eq!(a.limit, 200);
+        assert_eq!(a.limit, 40);
     }
 
     // --- BB1: memory_distill_candidate door — evidence-or-drop, lineage, project-b ---
