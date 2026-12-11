@@ -4,9 +4,9 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 M="$HERE/../tools/adr-migrate.py"; V="$HERE/../tools/adr-validate.py"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-fail=0
-ok()  { if [ "$1" -eq 0 ]; then echo "PASS: $2"; else echo "FAIL: $2"; fail=1; fi; }
-bad() { if [ "$1" -ne 0 ]; then echo "PASS: refused: $2"; else echo "FAIL (accepted bad input): $2"; fail=1; fi; }
+fail=0; npass=0; nfail=0
+ok()  { if [ "$1" -eq 0 ]; then echo "PASS: $2"; npass=$((npass+1)); else echo "FAIL: $2"; fail=1; nfail=$((nfail+1)); fi; }
+bad() { if [ "$1" -ne 0 ]; then echo "PASS: refused: $2"; npass=$((npass+1)); else echo "FAIL (accepted bad input): $2"; fail=1; nfail=$((nfail+1)); fi; }
 S="$T/src"; mkdir -p "$S"
 cat > "$S/0001-00-parent.yaml" <<'EOT'
 id: ADR-p-0001
@@ -110,5 +110,6 @@ python3 "$M" "$T/nb" "$T/o7" >/dev/null; bad $? "sub with no backstory refuses, 
 [ ! -d "$T/o7" ]; ok $? "a refusal writes nothing"
 mkdir "$T/tb"; printf 'id: ADR-p-0003\n\ttitle: x\n' > "$T/tb/0003-00-tab.yaml"
 python3 "$M" "$T/tb" "$T/o8" >/dev/null; bad $? "tab refuses"
+echo "test result: $npass passed; $nfail failed"
 [ "$fail" -eq 0 ] && echo "test-adr-migrate: PASS"
 exit "$fail"
