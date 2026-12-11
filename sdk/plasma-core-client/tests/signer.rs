@@ -483,6 +483,46 @@ fn a_refresh_that_would_break_its_deadline_fails_and_abandons_the_transaction() 
     );
 }
 
+/// A-201 LOW: the refresh is spent once. A second `stale_ts` on the refreshed bytes fails the
+/// row and abandons the transaction, like the other refusals that end a step for good.
+#[test]
+fn a_second_stale_ts_after_the_refresh_abandons_the_transaction() {
+    let w = world("stale-twice");
+    let mut alice = signer(&w, "alice", 1);
+    let txn = alice.txn_open(None, &["alice", "bob"]).unwrap();
+    alice
+        .send(
+            "bob",
+            Kind::Fyi,
+            b"step one",
+            SendOpts {
+                txn: Some(txn),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    w.link.knob.set(Knob::Down);
+    let queued = alice
+        .send(
+            "bob",
+            Kind::Fyi,
+            b"step two",
+            SendOpts {
+                txn: Some(txn),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(queued.state, "queued");
+    // the bytes are old enough for a refresh, and the bus calls the refreshed ones stale too
+    w.link.clock.set(T0 + 3600);
+    w.link.knob.set(Knob::ForceSend("stale_ts"));
+    let err = alice.flush().unwrap_err();
+    assert_eq!(err.code(), "stale_ts", "{err}");
+    assert!(alice.journal().txn(&txn).unwrap().unwrap().abandoned);
+    assert!(alice.journal().pending_outbox().unwrap().is_empty());
+}
+
 /// `reply` continues the transaction a held message belongs to: the next step, back to its
 /// sender, naming it in `reply_to`. (`pickup` writes the inbox row in 4b; here the delivery is
 /// recorded straight into the journal, as `pickup` will.)
