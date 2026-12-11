@@ -44,5 +44,9 @@ o=$(echo '{}' | bash "$H/brief-cap.sh" false)
 chk "brief failure empty" "" "$(printf '%s' "$o" | jq -r .hookSpecificOutput.additionalContext)"
 # the existing session-start hook stays short
 n=$(FLEET_DIR=/nonexistent bash "$H/session-start.sh" </dev/null | wc -c); [ "$n" -lt 1500 ] || { echo "FAIL: session-start $n"; fail=1; }
+# count-persisted.sh: one line, counts only this transcript dir
+mkdir -p "$T/tr"; printf '%s\n' '{"x":"SessionStart hook success: <persisted-output>"}' '{"y":"none"}' > "$T/tr/a.jsonl"; echo '{}' > "$T/tr/b.jsonl"
+o=$(LEDGER_AGENT=tester bash "$HERE/../scripts/count-persisted.sh" "$T/tr/")
+[ "$o" = "agent=tester files=1 of=2 hits=1 sessionstart=1" ] || { echo "FAIL: count-persisted: $o"; fail=1; }
 [ $fail = 0 ] && echo "test-hook-output: PASS"
 exit $fail
