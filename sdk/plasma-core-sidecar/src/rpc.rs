@@ -240,7 +240,15 @@ pub fn serve<D: Dispatch, R: BufRead, W: Write>(d: &mut D, mut r: R, mut w: W) -
             Some(fail(Value::Null, &RpcError::new(INVALID_REQUEST, "request too large")))
         } else {
             let payload = if framed { &buf[..buf.len() - 1] } else { &buf[..] };
-            handle_line(d, &String::from_utf8_lossy(payload))
+            match std::str::from_utf8(payload) {
+                Ok(line) => handle_line(d, line),
+                // Not text, so not JSON: a parse error, never a lossy guess at what the
+                // caller meant. The session goes on with the next line.
+                Err(_) => Some(fail(
+                    Value::Null,
+                    &RpcError::new(PARSE_ERROR, "request is not valid UTF-8"),
+                )),
+            }
         };
         if let Some(out) = answer {
             w.write_all(out.as_bytes())?;
@@ -358,8 +366,11 @@ mod tests {
         serve(&mut Echo, std::io::BufReader::new(&input[..]), &mut out).unwrap();
         let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
         assert_eq!(lines.len(), 2, "the session must survive the bad bytes: {lines:?}");
-        // The bad line is answered (lossily decoded, so it may even parse) and, crucially,
-        // the *next* line is served.
+        // The bad line is answered with a parse error, never decoded lossily into something
+        // that might parse; and the *next* line is served.
+        let bad: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(bad["error"]["code"], PARSE_ERROR);
+        assert!(bad["id"].is_null());
         assert_eq!(serde_json::from_str::<Value>(lines[1]).unwrap()["result"], 2);
     }
 
