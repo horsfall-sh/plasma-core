@@ -247,7 +247,7 @@ impl SpinQueue {
             if only.is_some_and(|ids| !ids.contains(&msg_id)) {
                 continue;
             }
-            let delivery = (delivery + 1) as u32;
+            let delivery = u32::try_from(delivery.saturating_add(1)).unwrap_or(u32::MAX);
             if let Err(e) = exec(
                 &self.0,
                 "UPDATE queue SET claimant = ?1, delivery = ?2, lease_until = ?3 WHERE ord = ?4",
@@ -873,9 +873,10 @@ impl QueueStore for SpinQueue {
             Some(r) => (col!(tx, int(r, 0)), opt_blob(r, 1)),
             None => (0, None),
         };
-        if rec.step as i64 != last_step + 1 {
-            bail!(tx, StoreError::BadStep);
-        }
+        // None == None (last at i64::MAX, step beyond it) must refuse: see counter::successor
+        let Some(step_i) = crate::counter::successor(rec.step, last_step) else {
+            bail!(tx, StoreError::BadStep)
+        };
         if rec.prev.map(|p| p.to_vec()) != last_hash {
             bail!(tx, StoreError::BadPrev);
         }
@@ -890,34 +891,26 @@ impl QueueStore for SpinQueue {
             Ok(None) => 0,
             Err(e) => bail!(tx, e),
         };
-        if rec.seq as i64 != last_seq + 1 {
-            bail!(tx, StoreError::SeqGap);
-        }
+        let Some(seq_i) = crate::counter::successor(rec.seq, last_seq) else {
+            bail!(tx, StoreError::SeqGap)
+        };
         let writes: Vec<(&str, Vec<Value>)> = vec![
             (
                 "INSERT INTO steps(txn, step, sender, msg_id) VALUES (?1, ?2, ?3, ?4)",
                 vec![
                     t.clone(),
-                    Value::Integer(rec.step as i64),
+                    Value::Integer(step_i),
                     Value::Text(rec.sender.clone()),
                     Value::Blob(rec.msg_id.to_vec()),
                 ],
             ),
             (
                 "INSERT OR REPLACE INTO heads(txn, last_step, last_hash) VALUES (?1, ?2, ?3)",
-                vec![
-                    t.clone(),
-                    Value::Integer(rec.step as i64),
-                    Value::Blob(rec.msg_id.to_vec()),
-                ],
+                vec![t.clone(), Value::Integer(step_i), Value::Blob(rec.msg_id.to_vec())],
             ),
             (
                 "INSERT OR REPLACE INTO seqs(txn, sender, seq) VALUES (?1, ?2, ?3)",
-                vec![
-                    t.clone(),
-                    Value::Text(rec.sender.clone()),
-                    Value::Integer(rec.seq as i64),
-                ],
+                vec![t.clone(), Value::Text(rec.sender.clone()), Value::Integer(seq_i)],
             ),
         ];
         for (sql, p) in writes {
@@ -1222,7 +1215,13 @@ impl LedgerStore for SpinLedger {
             Err(e) => bail!(tx, e),
         };
         let (idx, cur) = match &head {
-            Some(r) => (col!(tx, int(r, 0)) + 1, Some(col!(tx, blob(r, 1)))),
+            Some(r) => (
+                match col!(tx, int(r, 0)).checked_add(1) {
+                    Some(n) => n,
+                    None => bail!(tx, StoreError::Unavailable("log index overflow".into())),
+                },
+                Some(col!(tx, blob(r, 1))),
+            ),
             None => (0, None),
         };
         if cur != expected_head.map(|h| h.to_vec()) {
@@ -1239,6 +1238,50 @@ impl LedgerStore for SpinLedger {
         )
         .await
         {
+            bail!(tx, e);
+        }
+        tx.commit().await?;
+        Ok(idx as u64)
+    }
+    async fn append_advancing(
+        &mut self,
+        expected_head: Option<Hash>,
+        entry: (Hash, Vec<u8>),
+        slot: &str,
+        epoch: u64,
+    ) -> Result<u64, StoreError> {
+        let tx = Tx::begin(&self.0).await?;
+        let head = match one(
+            &self.0,
+            "SELECT idx, hash FROM ledger ORDER BY idx DESC LIMIT 1",
+            vec![],
+        )
+        .await
+        {
+            Ok(h) => h,
+            Err(e) => bail!(tx, e),
+        };
+        let (idx, cur) = match &head {
+            Some(r) => (col!(tx, int(r, 0)) + 1, Some(col!(tx, blob(r, 1)))),
+            None => (0, None),
+        };
+        if cur != expected_head.map(|h| h.to_vec()) {
+            bail!(tx, StoreError::CasConflict);
+        }
+        let (hash, bytes) = entry;
+        if let Err(e) = exec(
+            &self.0,
+            "INSERT INTO ledger(idx, hash, bytes) VALUES (?1, ?2, ?3)",
+            vec![Value::Integer(idx), Value::Blob(hash.to_vec()), Value::Blob(bytes)],
+        )
+        .await
+        {
+            bail!(tx, e);
+        }
+        let args = vec![Value::Text(slot.to_string()), Value::Integer(epoch as i64)];
+        // No row count to check here: the store server refuses an advance that moves nothing.
+        // After an advance it accepts only COMMIT or ROLLBACK, so this stays last.
+        if let Err(e) = exec(&self.0, plasma_core_store::sql::FENCE_ADVANCE, args).await {
             bail!(tx, e);
         }
         tx.commit().await?;
@@ -1263,13 +1306,19 @@ impl LedgerStore for SpinLedger {
             Err(e) => bail!(tx, e),
         };
         let (idx, cur) = match &head {
-            Some(r) => (col!(tx, int(r, 0)) + 1, Some(col!(tx, blob(r, 1)))),
+            Some(r) => (
+                match col!(tx, int(r, 0)).checked_add(1) {
+                    Some(n) => n,
+                    None => bail!(tx, StoreError::Unavailable("log index overflow".into())),
+                },
+                Some(col!(tx, blob(r, 1))),
+            ),
             None => (0, None),
         };
         if cur != expected_head.map(|h| h.to_vec()) {
             bail!(tx, StoreError::CasConflict);
         }
-        for (i, (hash, bytes)) in [(idx, first), (idx + 1, second)] {
+        for (i, (hash, bytes)) in [(idx, first), (idx.saturating_add(1), second)] {
             if let Err(e) = exec(
                 &self.0,
                 "INSERT INTO ledger(idx, hash, bytes) VALUES (?1, ?2, ?3)",
@@ -1305,6 +1354,27 @@ impl LedgerStore for SpinLedger {
         .iter()
         .map(|r| Ok((int(r, 0)? as u64, h32(blob(r, 1)?)?, blob(r, 2)?)))
         .collect()
+    }
+    async fn active_fence(&self) -> Result<Option<(String, u64)>, StoreError> {
+        // only arming creates the table, so ask the schema first
+        let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'fence'";
+        if one(&self.0, table, vec![]).await?.is_none() {
+            return Ok(None);
+        }
+        match one(&self.0, "SELECT slot, epoch FROM fence WHERE id = 1", vec![]).await? {
+            Some(r) => Ok(Some((text(&r, 0)?, int(&r, 1)? as u64))),
+            None => Ok(None),
+        }
+    }
+    async fn fence_flipback_at(&self) -> Result<Option<i64>, StoreError> {
+        if self.active_fence().await?.is_none() {
+            return Ok(None);
+        }
+        let sql = "SELECT flipback_used_at FROM fence WHERE id = 1 AND flipback_used_at IS NOT NULL";
+        match one(&self.0, sql, vec![]).await? {
+            Some(r) => Ok(Some(int(&r, 0)?)),
+            None => Ok(None),
+        }
     }
     async fn checkpoint(&self) -> Result<Option<Vec<u8>>, StoreError> {
         match one(&self.0, "SELECT value FROM meta WHERE key = 'checkpoint'", vec![]).await? {
@@ -1407,7 +1477,13 @@ impl RegistryStore for SpinRegistry {
             Err(e) => bail!(tx, e),
         };
         let (idx, cur) = match &last {
-            Some(r) => (col!(tx, int(r, 0)) + 1, Some(col!(tx, blob(r, 1)))),
+            Some(r) => (
+                match col!(tx, int(r, 0)).checked_add(1) {
+                    Some(n) => n,
+                    None => bail!(tx, StoreError::Unavailable("log index overflow".into())),
+                },
+                Some(col!(tx, blob(r, 1))),
+            ),
             None => (0, None),
         };
         if cur != prev.map(|p| p.to_vec()) {

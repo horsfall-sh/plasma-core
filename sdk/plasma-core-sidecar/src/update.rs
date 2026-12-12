@@ -83,6 +83,9 @@ pub enum Refused {
     Deferred(Deferred),
     /// The new version is not above the running one and the request is not a rollback.
     Downgrade { running: String, new: String },
+    /// The request names the running version, rollback or not. The CLI confirms a handover by
+    /// the version `bus_whoami` reports, so a same-version swap could not be told from no swap.
+    SameVersion { running: String },
     /// `selfcheck` reported a different version from the one the request named.
     VersionMismatch { asked: String, got: String },
     /// The carry does not fit, or the memfd could not be made.
@@ -97,6 +100,10 @@ impl std::fmt::Display for Refused {
             Refused::Downgrade { running, new } => write!(
                 f,
                 "UPDATE REFUSED: {new} is not above the running {running}; a rollback must say so"
+            ),
+            Refused::SameVersion { running } => write!(
+                f,
+                "UPDATE REFUSED: the request names the running version {running}; a handover is confirmed by a changed version"
             ),
             Refused::VersionMismatch { asked, got } => write!(
                 f,
@@ -173,7 +180,12 @@ pub fn prepare(req: &Request, host: &Host<'_>) -> Result<(HeldBinary, std::path:
             got: got.to_string(),
         });
     }
-    // 3. No downgrade without a rollback; then the `.bak`.
+    // 3. Never the running version (a rollback included), then no downgrade without a rollback.
+    if compare_versions(&req.version, &host.running_version) == std::cmp::Ordering::Equal {
+        return Err(Refused::SameVersion {
+            running: host.running_version.clone(),
+        });
+    }
     if !req.rollback && compare_versions(&req.version, &host.running_version) != std::cmp::Ordering::Greater {
         return Err(Refused::Downgrade {
             running: host.running_version.clone(),
@@ -195,15 +207,24 @@ pub fn drive(
     journal_idle: impl FnOnce() -> bool,
     exec: impl FnOnce(&HeldBinary, &ExecPlan<'_>) -> UpdateError,
 ) -> Refused {
+    // One update at a time: a second caller is deferred before it touches the `.bak`, the
+    // install or the gate. Held until this function returns (or the exec replaces the process).
+    let flight = match gate.enter() {
+        Ok(f) => f,
+        Err(d) => return Refused::Deferred(d),
+    };
     let (held, bak) = match prepare(req, host) {
         Ok(h) => h,
         Err(r) => return r,
     };
     // 4. Quiet.
-    let quiet = match gate.quiesce(plan, journal_idle) {
+    let quiet = match gate.quiesce_in(&flight, plan, journal_idle) {
         Ok(q) => q,
         Err(d) => return Refused::Deferred(d),
     };
+    // A panic between here and the exec drops the flight, which frees the slot but leaves the
+    // lanes stopped. This guard reopens them on any unwind; reopening twice is harmless.
+    let reopen = ReopenOnDrop(gate);
     // 5 and 6. Install, carry, handover, exec. Anything that fails from here restores the name
     // and reopens the gate.
     let go = || -> Result<UpdateError, Refused> {
@@ -245,13 +266,33 @@ pub fn drive(
     };
     let out = go();
     // `go` only comes back when this process carries on, so the name must be what is running.
+    // A plain `.new` was renamed over the name, so a retry would find nothing: keep the new
+    // bytes under their old name too, if the name still holds them.
+    if req.new.extension().is_none_or(|e| e != "bak")
+        && !req.new.exists()
+        && selfupdate::FileId::of_path(&host.exe).ok() == Some(held.id())
+        && let Err(e) = std::fs::hard_link(&host.exe, &req.new)
+    {
+        eprintln!("plasma-core-sidecar: could not re-link {}: {e}", req.new.display());
+    }
     if let Err(e) = HeldBinary::open(&bak).and_then(|kept| restore_name(&kept, &bak, &host.exe)) {
         eprintln!("plasma-core-sidecar: could not restore {}: {e}", host.exe.display());
     }
-    gate.resume();
+    // Lanes first, then the slot: the slot is released once, by dropping the flight.
+    drop(reopen);
+    drop(flight);
     match out {
         Ok(e) => Refused::Update(e),
         Err(r) => r,
+    }
+}
+
+/// Reopens the lanes when dropped, so an unwind after a quiesce cannot leave them stopped.
+struct ReopenOnDrop<'a>(&'a Gate);
+
+impl Drop for ReopenOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.reopen_lanes();
     }
 }
 
@@ -333,7 +374,10 @@ pub fn client(
         let mut line = String::new();
         let got = BufReader::new(&stream).read_line(&mut line);
         match got {
-            Ok(0) | Err(_) => return Ok(Outcome::HandedOver),
+            // A closed connection is what an exec looks like, but also what a sidecar that
+            // dropped this connection (the connection cap) or died looks like. Only the new
+            // version answering `bus_whoami` is a handover.
+            Ok(0) | Err(_) => return confirm_handover(socket, params, wait),
             Ok(_) => {}
         }
         let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("answer is not JSON: {e}"))?;
@@ -349,4 +393,54 @@ pub fn client(
         return Ok(Outcome::Refused(msg));
     }
     Ok(Outcome::Refused(last))
+}
+
+/// How many times [`confirm_handover`] asks, and the longest gap between asks.
+const CONFIRM_TRIES: u32 = 50;
+const CONFIRM_GAP: Duration = Duration::from_millis(200);
+
+/// After the update connection closed without an answer: ask the socket `bus_whoami` until the
+/// version it reports is the one asked for. `HandedOver` only on that positive signal; anything
+/// else is an error the operator sees, never a silent success.
+fn confirm_handover(socket: &std::path::Path, params: &serde_json::Value, wait: Duration) -> Result<Outcome, String> {
+    use std::io::{BufRead, BufReader};
+    let want = params
+        .get("version")
+        .and_then(|v| v.as_str())
+        .ok_or("the connection closed without an answer, and no version was given to confirm the handover")?;
+    let gap = wait.min(CONFIRM_GAP);
+    let mut seen = String::from("no answer");
+    for n in 0..CONFIRM_TRIES {
+        if n > 0 {
+            std::thread::sleep(gap);
+        }
+        let Ok(stream) = std::os::unix::net::UnixStream::connect(socket) else {
+            seen = "socket not accepting".into();
+            continue;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let ask = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "bus_whoami", "arguments": {}}
+        });
+        if (&stream).write_all(format!("{ask}\n").as_bytes()).is_err() {
+            continue;
+        }
+        let mut line = String::new();
+        if BufReader::new(&stream).read_line(&mut line).unwrap_or(0) == 0 {
+            seen = "connection closed".into();
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        match v.pointer("/result/structuredContent/version").and_then(|x| x.as_str()) {
+            Some(got) if got == want => return Ok(Outcome::HandedOver),
+            Some(got) => seen = format!("running version is {got}"),
+            None => seen = "no version in the answer".into(),
+        }
+    }
+    Err(format!(
+        "the connection closed without an answer and the handover to {want} was not confirmed ({seen})"
+    ))
 }

@@ -669,6 +669,9 @@ struct LedgerInner {
     passing: u32,
     /// Every `range` fails while set (see [`MemLedger::fail_range`]).
     fail_range: bool,
+    /// The store fence as (active slot, epoch); `None` until armed.
+    fence: Option<(String, u64)>,
+    flipback_at: Option<i64>,
 }
 
 impl LedgerInner {
@@ -698,6 +701,21 @@ fn lock(l: &Mutex<LedgerInner>) -> MutexGuard<'_, LedgerInner> {
 }
 
 impl MemLedger {
+    /// Arm the store fence, as the operator path does on a store server.
+    pub fn arm_fence(&self, slot: &str, epoch: u64) {
+        lock(&self.0).fence = Some((slot.to_string(), epoch));
+    }
+
+    /// Mark the fence as moved back by the driver store token at `at`.
+    pub fn mark_flipback(&self, at: i64) {
+        lock(&self.0).flipback_at = Some(at);
+    }
+
+    /// The store fence as (active slot, epoch).
+    pub fn fence(&self) -> Option<(String, u64)> {
+        lock(&self.0).fence.clone()
+    }
+
     /// A fault for tests: the next `n` appends fail as `Unavailable` and write nothing,
     /// on this handle and on every [`MemSpace`] that shares it (a space write's own entry).
     /// A compare-and-set conflict is checked first, as a real store would.
@@ -764,6 +782,26 @@ impl LedgerStore for MemLedger {
         l.entries.push(second);
         Ok((l.entries.len() - 2) as u64)
     }
+    async fn append_advancing(
+        &mut self,
+        expected_head: Option<Hash>,
+        entry: (Hash, Vec<u8>),
+        slot: &str,
+        epoch: u64,
+    ) -> Result<u64, StoreError> {
+        let mut l = lock(&self.0);
+        if l.entries.last().map(|(h, _)| *h) != expected_head {
+            return Err(StoreError::CasConflict);
+        }
+        l.fault()?;
+        if !matches!(&l.fence, Some((active, at)) if active != slot && *at == epoch) {
+            return Err(StoreError::Unavailable("fence: the advance moved nothing".into()));
+        }
+        l.fence = Some((slot.to_string(), epoch + 1));
+        l.flipback_at = None;
+        l.entries.push(entry);
+        Ok((l.entries.len() - 1) as u64)
+    }
     async fn get(&self, index: u64) -> Result<Option<(Hash, Vec<u8>)>, StoreError> {
         Ok(lock(&self.0).entries.get(index as usize).cloned())
     }
@@ -782,6 +820,12 @@ impl LedgerStore for MemLedger {
             .take((to.saturating_sub(from)) as usize)
             .map(|(i, (h, b))| (i as u64, *h, b.clone()))
             .collect())
+    }
+    async fn active_fence(&self) -> Result<Option<(String, u64)>, StoreError> {
+        Ok(self.fence())
+    }
+    async fn fence_flipback_at(&self) -> Result<Option<i64>, StoreError> {
+        Ok(lock(&self.0).flipback_at)
     }
     async fn checkpoint(&self) -> Result<Option<Vec<u8>>, StoreError> {
         Ok(lock(&self.0).checkpoint.clone())
@@ -1152,6 +1196,25 @@ mod tests {
         let l = MemLedger::default();
         l.fail_appends(1);
         block_on(conformance::ledger_pair_fault(l)).unwrap();
+    }
+
+    #[test]
+    fn an_advancing_append_writes_both_or_neither() {
+        let mut l = MemLedger::default();
+        let unarmed = block_on(l.append_advancing(None, ([1; 32], b"a".to_vec()), "green", 1));
+        assert!(unarmed.is_err());
+        assert_eq!(block_on(l.active_fence()).unwrap(), None);
+        l.arm_fence("blue", 1);
+        assert_eq!(block_on(l.active_fence()).unwrap(), Some(("blue".to_string(), 1)));
+        for (slot, epoch) in [("green", 0), ("blue", 1)] {
+            let refused = block_on(l.append_advancing(None, ([1; 32], b"a".to_vec()), slot, epoch));
+            assert!(refused.is_err(), "{slot} {epoch}");
+        }
+        assert_eq!(block_on(l.head()).unwrap(), None);
+        assert_eq!(l.fence(), Some(("blue".to_string(), 1)));
+        let at = block_on(l.append_advancing(None, ([1; 32], b"a".to_vec()), "green", 1)).unwrap();
+        assert_eq!(at, 0);
+        assert_eq!(l.fence(), Some(("green".to_string(), 2)));
     }
 
     #[test]

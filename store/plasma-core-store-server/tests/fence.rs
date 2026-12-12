@@ -89,6 +89,21 @@ fn a_refused_write_leaves_the_transaction_uncommitted() {
     assert_eq!(stored(&w, &green), 1);
 }
 
+/// A-167: what `info` sends for the fence. A fenced slot is answered, and an unarmed store has the
+/// schema question answered without a fence table to select from.
+#[test]
+fn both_slots_read_the_fence_row() {
+    const TABLE: &str = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'fence'";
+    const ROW: &str = "SELECT slot, epoch FROM fence WHERE id = 1";
+    let w = world("fence_info");
+    let green = token(&w, Some("green"));
+    assert_eq!(run(&w, &green, None, TABLE, &[]).error(), None);
+    w.server.fence_arm("blue", 1).expect("arm");
+    for sql in [TABLE, ROW] {
+        assert_eq!(run(&w, &green, None, sql, &[]).error(), None, "{sql}");
+    }
+}
+
 #[test]
 fn the_row_is_read_at_each_write() {
     let (w, blue, green) = armed("fence_flip");
@@ -117,6 +132,14 @@ fn an_epoch_is_never_reused() {
     assert!(w.server.fence_arm("blue", 1).is_err());
     w.server.fence_arm("blue", 2).expect("re-arm");
     assert_eq!(write(&w, &blue, 9).error(), None);
+}
+
+#[test]
+fn disarming_a_never_armed_database_is_a_no_op() {
+    let w = world("fence_disarm_unarmed");
+    w.server.fence_disarm().expect("disarm of a never-armed database");
+    w.server.fence_disarm().expect("and again");
+    assert_eq!(write(&w, &token(&w, None), 3).error(), None);
 }
 
 #[test]
@@ -154,7 +177,7 @@ fn only_the_active_slot_advances() {
     assert_eq!(advance(&w, &green, "green", 1).code(), Some("fenced"));
     assert_eq!(advance(&w, &blue, "red", 1).code(), Some("fenced"));
     // a stale epoch changes nothing
-    assert_eq!(advance(&w, &blue, "green", 0).error(), None);
+    assert_eq!(advance(&w, &blue, "green", 0).code(), Some("fenced"));
     assert_eq!(write(&w, &blue, 2).error(), None);
     assert_eq!(advance(&w, &blue, "green", 1).error(), None);
     assert_eq!(write(&w, &blue, 3).code(), Some("fenced"));
@@ -172,10 +195,16 @@ fn the_driver_token_flips_back_once() {
     assert_eq!(advance(&w, &driver, "green", 2).code(), Some("flipback"));
     assert_eq!(advance(&w, &driver, "blue", 1).code(), Some("flipback"));
     assert_eq!(write(&w, &green, 5).error(), None);
+    const USED: &str = "SELECT flipback_used_at FROM fence WHERE id = 1 AND flipback_used_at IS NOT NULL";
+    assert!(run(&w, &blue, None, USED, &[]).rows.is_empty());
     assert_eq!(advance(&w, &driver, "blue", 2).error(), None);
+    assert!(run(&w, &blue, None, USED, &[]).one_int() > 0);
     assert_eq!(write(&w, &green, 6).code(), Some("fenced"));
     assert_eq!(write(&w, &blue, 7).error(), None);
     assert_eq!(advance(&w, &driver, "green", 3).code(), Some("flipback"));
+    // a forward advance clears the mark
+    assert_eq!(advance(&w, &blue, "green", 3).error(), None);
+    assert!(run(&w, &green, None, USED, &[]).rows.is_empty());
 }
 
 #[test]
@@ -346,4 +375,34 @@ fn a_commented_begin_from_a_fenced_slot_holds_no_write_lock() {
         assert!(held.baton.is_some(), "{sql:?}");
         assert_eq!(write(&w, &blue, 20 + n as i64).error(), None, "{sql:?}");
     }
+}
+
+/// What shares a transaction with an advance that moves nothing is not committed.
+#[test]
+fn an_advance_that_moves_nothing_takes_its_transaction_with_it() {
+    let (w, blue, _) = armed("fence_advance_noop");
+    let begun = run(&w, &blue, None, "BEGIN IMMEDIATE", &[]);
+    let wrote = run(&w, &blue, begun.baton.as_deref(), WRITE, &[Arg::Int(9)]);
+    assert_eq!(wrote.error(), None);
+    let args = [Arg::Owned("green".into()), Arg::Int(0)];
+    let stale = run(&w, &blue, wrote.baton.as_deref(), FENCE_ADVANCE, &args);
+    assert_eq!(stale.code(), Some("fenced"));
+    if let Some(baton) = stale.baton {
+        assert!(run(&w, &blue, Some(&baton), "COMMIT", &[]).error().is_some());
+    }
+    assert_eq!(stored(&w, &blue), 1);
+}
+
+/// With no connection arriving at all, the accept loop's own sweep closes an idle holder.
+/// Takes the real idle bound: nothing else drives that path.
+#[test]
+fn an_idle_holder_is_swept_with_no_traffic() {
+    let (w, blue, _) = armed("fence_idle_sweep");
+    let begun = run(&w, &blue, None, "BEGIN IMMEDIATE", &[]);
+    let baton = begun.baton.expect("baton");
+    assert_eq!(run(&w, &blue, Some(&baton), WRITE, &[Arg::Int(2)]).error(), None);
+    std::thread::sleep(plasma_core_store_server::limits::STREAM_IDLE + std::time::Duration::from_secs(2));
+    assert_eq!(w.server.sweep(), 0, "the loop left the idle stream for us");
+    assert_eq!(stored(&w, &blue), 1, "rolled back");
+    assert_eq!(write(&w, &blue, 3).error(), None, "the write lock is free");
 }

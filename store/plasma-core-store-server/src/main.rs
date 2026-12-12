@@ -13,6 +13,10 @@
 //!     PLASMA_CORE_STORE_LISTEN=0.0.0.0:8080 \
 //!     plasma-core-store-server
 //!
+//! A-167 store fence, operator only, with the server **stopped** and the same environment:
+//! `plasma-core-store-server fence arm <blue|green> <epoch>` or `plasma-core-store-server fence disarm`.
+//! Either one exits without listening.
+//!
 //! The key file holds 64 hex characters and must not be group- or world-readable; the identities
 //! file holds one `identity <64 hex>` line per bus identity (public keys, so it may be a
 //! ConfigMap). The cipher defaults to `aes256gcm`; `aegis256` is the only other value.
@@ -75,7 +79,30 @@ fn var(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("{name} must be set"))
 }
 
+#[derive(Debug, PartialEq)]
+enum Command {
+    Serve,
+    Arm(String, i64),
+    Disarm,
+}
+
+/// No arguments serves. Anything not exactly a fence command is refused, never served.
+fn command(args: &[String]) -> Result<Command, String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] => Ok(Command::Serve),
+        ["fence", "arm", slot @ ("blue" | "green"), epoch] => match epoch.parse::<i64>() {
+            Ok(epoch) if epoch > 0 => Ok(Command::Arm((*slot).to_string(), epoch)),
+            _ => Err("fence arm: the epoch must be a positive number".into()),
+        },
+        ["fence", "disarm"] => Ok(Command::Disarm),
+        _ => Err("usage: plasma-core-store-server [fence arm <blue|green> <epoch> | fence disarm]".into()),
+    }
+}
+
 fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = command(&args)?;
     let db_path = var("PLASMA_CORE_STORE_DB")?;
     let key_file = var("PLASMA_CORE_STORE_KEY_FILE")?;
     let identities = var("PLASMA_CORE_STORE_IDENTITIES")?;
@@ -109,6 +136,11 @@ fn run() -> Result<(), String> {
     // Before the database, so a signal during a slow open is remembered rather than fatal.
     install_handlers()?;
 
+    // A fence command on a wrong path must not create a new database and arm that.
+    if command != Command::Serve && !Path::new(&db_path).is_file() {
+        return Err(format!("{db_path}: no database to fence"));
+    }
+
     let key = DbKey::from_file(Path::new(&key_file)).map_err(|e| format!("{key_file}: {e}"))?;
     // The database opens first and the identities are read inside `Server::open`, after it: the
     // audience every token must name is `<database>@<instance>/<epoch>`, and two of those three
@@ -126,6 +158,23 @@ fn run() -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?,
     );
+
+    let fenced = match &command {
+        Command::Serve => None,
+        Command::Arm(slot, epoch) => Some((
+            server.fence_arm(slot, *epoch),
+            format!("armed: {slot} at epoch {epoch}"),
+        )),
+        Command::Disarm => Some((server.fence_disarm(), "disarmed".to_string())),
+    };
+    if let Some((result, done)) = fenced {
+        result.map_err(|e| format!("fence: {}: {}", e.code, e.message))?;
+        // The process stops here, so the fence state is made whole in the file before an operator
+        // copies or snapshots it, not left in the `-wal`.
+        server.checkpoint().map_err(|e| format!("fence: checkpoint: {e}"))?;
+        eprintln!("plasma-core-store-server: fence {done}, audience {}", server.audience());
+        return Ok(());
+    }
 
     let listener = TcpListener::bind(&listen).map_err(|e| format!("{listen}: {e}"))?;
     // The audience is on the startup line because it is the one value an operator cannot derive
@@ -147,5 +196,33 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("plasma-core-store-server: {e}");
         std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, command};
+
+    fn parse(line: &str) -> Result<Command, String> {
+        let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+        command(&args)
+    }
+
+    #[test]
+    fn only_an_exact_fence_command_is_taken_and_nothing_else_serves() {
+        assert_eq!(parse(""), Ok(Command::Serve));
+        assert_eq!(parse("fence arm green 7"), Ok(Command::Arm("green".into(), 7)));
+        assert_eq!(parse("fence disarm"), Ok(Command::Disarm));
+        for bad in [
+            "fence",
+            "fence arm",
+            "fence arm red 1",
+            "fence arm blue 0",
+            "fence arm blue x",
+            "fence disarm now",
+            "serve",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 }

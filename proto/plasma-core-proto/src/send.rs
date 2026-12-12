@@ -158,15 +158,7 @@ pub fn plan(
         return Err(rej("stale_ts", "envelope ts outside the window", caller));
     }
     if classification == Classification::Fresh {
-        if header.step != chain.last_step + 1 {
-            return Err(rej("bad_step", "step is not last + 1", caller));
-        }
-        if header.psh != chain.last_step_hash {
-            return Err(rej("bad_prev", "psh is not the last step hash", caller));
-        }
-        if header.seq != chain.last_seq_of_sender + 1 {
-            return Err(rej("seq_gap", "seq is not the sender's last + 1", caller));
-        }
+        check_fresh_chain(&header, chain, caller)?;
     }
     Ok(Plan {
         msg_id: id,
@@ -176,6 +168,22 @@ pub fn plan(
         classification,
         request_hash: auth.request_hash,
     })
+}
+
+/// §8.1/§8.2 for a step nobody holds: `step` is `last + 1`, `psh` the last hash, `seq` the sender's
+/// `last + 1`. The `+ 1` is checked: a counter at `u64::MAX` has no successor and refuses (it must
+/// not wrap to 0 and accept step 0).
+pub(crate) fn check_fresh_chain(header: &Header, chain: &ChainState, caller: &str) -> Result<(), Reject> {
+    if chain.last_step.checked_add(1) != Some(header.step) {
+        return Err(rej("bad_step", "step is not last + 1", caller));
+    }
+    if header.psh != chain.last_step_hash {
+        return Err(rej("bad_prev", "psh is not the last step hash", caller));
+    }
+    if chain.last_seq_of_sender.checked_add(1) != Some(header.seq) {
+        return Err(rej("seq_gap", "seq is not the sender's last + 1", caller));
+    }
+    Ok(())
 }
 
 /// §8.4: what an already-recorded `(txn, step)` means for this envelope.
@@ -204,5 +212,62 @@ pub fn rcp_party(header: &Header) -> Option<&str> {
     match &header.rcp {
         Rcp::Inbox(id) => Some(id.as_str()),
         Rcp::Topic(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod chain_tests {
+    use super::*;
+    use crate::header::{Kind, Typ};
+
+    fn header(step: u64, seq: u64, psh: Option<[u8; 32]>) -> Header {
+        Header {
+            typ: Typ::Msg,
+            snd: "alice".into(),
+            rcp: Rcp::Inbox("bob".into()),
+            txn: [7; 16],
+            step,
+            seq,
+            nonce: [1; 16],
+            ts: 1_700_000_000,
+            kind: Kind::Fyi,
+            class: None,
+            bh: [2; 32],
+            blen: 9,
+            psh,
+            enc: None,
+            bct: None,
+            refs: vec![],
+            deadline: None,
+            reply_to: None,
+            att: None,
+            rcpt: false,
+            tpc: None,
+        }
+    }
+
+    fn chain(last_step: u64, seq: u64, head: Option<[u8; 32]>) -> ChainState {
+        ChainState {
+            last_step,
+            last_step_hash: head,
+            last_seq_of_sender: seq,
+            ..ChainState::default()
+        }
+    }
+
+    #[test]
+    fn the_next_step_and_seq_pass() {
+        let h = [3; 32];
+        assert!(check_fresh_chain(&header(2, 5, Some(h)), &chain(1, 4, Some(h)), "c").is_ok());
+    }
+
+    #[test]
+    fn a_counter_at_u64_max_has_no_successor() {
+        // Before the checked add, MAX + 1 wrapped to 0 and step 0 / seq 0 were accepted.
+        let h = [3; 32];
+        let e = check_fresh_chain(&header(0, 1, Some(h)), &chain(u64::MAX, 0, Some(h)), "c").unwrap_err();
+        assert_eq!(e.code, "bad_step");
+        let e = check_fresh_chain(&header(1, 0, Some(h)), &chain(0, u64::MAX, Some(h)), "c").unwrap_err();
+        assert_eq!(e.code, "seq_gap");
     }
 }

@@ -159,6 +159,8 @@ struct State {
     stdin_busy: bool,
     sockets_stopped: bool,
     socket_busy: usize,
+    /// An update (or a bare quiesce) is in flight. See [`Gate::enter`].
+    updating: bool,
 }
 
 impl State {
@@ -210,6 +212,7 @@ impl Gate {
                 stdin_busy: false,
                 sockets_stopped: false,
                 socket_busy: 0,
+                updating: false,
             }),
             cv: Condvar::new(),
         }
@@ -229,10 +232,46 @@ impl Gate {
         self.cv.wait_timeout(g, d).unwrap_or_else(|p| p.into_inner()).0
     }
 
+    /// Take the single-flight slot: only one update runs at a time. A second caller gets
+    /// `Deferred::Busy` at once (the client retries a deferral), rather than racing the first
+    /// over the lanes' stop flags, the `.bak` and the install. The slot is held until the
+    /// returned [`Flight`] is dropped.
+    pub fn enter(&self) -> Result<Flight<'_>, Deferred> {
+        let mut g = self.lock();
+        if g.updating {
+            return Err(Deferred::Busy);
+        }
+        g.updating = true;
+        Ok(Flight { gate: self })
+    }
+
+    /// Step 5.1 to 5.3 with the single-flight slot already held. See [`Gate::quiesce`].
+    pub fn quiesce_in(
+        &self,
+        _flight: &Flight<'_>,
+        plan: &Plan,
+        journal_idle: impl FnOnce() -> bool,
+    ) -> Result<Quiet, Deferred> {
+        self.quiesce_inner(plan, journal_idle)
+    }
+
     /// Step 5.1 to 5.3. On `Ok` every lane is stopped, and the caller goes on to step 6. If step
     /// 6 or anything after it fails before the exec, the caller must call [`Gate::resume`]. On
     /// `Err` the process is already serving again.
+    ///
+    /// Single-flight: a call while another quiesce or update is in flight is `Deferred::Busy`.
+    /// On `Ok` the slot stays taken until [`Gate::resume`].
     pub fn quiesce(&self, plan: &Plan, journal_idle: impl FnOnce() -> bool) -> Result<Quiet, Deferred> {
+        let flight = self.enter()?;
+        let r = self.quiesce_inner(plan, journal_idle);
+        if r.is_ok() {
+            // Held until `resume`, which clears the slot.
+            std::mem::forget(flight);
+        }
+        r
+    }
+
+    fn quiesce_inner(&self, plan: &Plan, journal_idle: impl FnOnce() -> bool) -> Result<Quiet, Deferred> {
         // 5.1: MCP quiet, with accept() still running.
         let mut g = self.lock();
         let until = Instant::now() + plan.mcp_cap;
@@ -265,15 +304,38 @@ impl Gate {
 
         // 5.3: no journal transaction open.
         if !journal_idle() {
-            self.resume();
+            // Reopen the lanes only: the slot belongs to whoever holds the `Flight` (or to
+            // `quiesce`, which drops it on `Err`). Clearing it here let a second `enter()` in
+            // before the `Flight` dropped, and the drop then cleared that caller's slot (syrio U2-a).
+            {
+                let mut g = self.lock();
+                g.reopen();
+            }
+            self.cv.notify_all();
             return Err(Deferred::Journal);
         }
         Ok(Quiet { carry })
     }
 
-    /// Reopen every lane after a quiesce whose update did not go ahead.
+    /// Reopen every lane and leave the single-flight slot alone. For a caller that holds a
+    /// [`Flight`]: the `Flight`'s drop is then the one and only release of the slot.
+    pub fn reopen_lanes(&self) {
+        {
+            let mut g = self.lock();
+            g.reopen();
+        }
+        self.cv.notify_all();
+    }
+
+    /// Reopen every lane after a [`Gate::quiesce`] (no `Flight` held) whose update did not go
+    /// ahead, and release the slot `quiesce` kept. NOT for a caller holding a `Flight`: use
+    /// [`Gate::reopen_lanes`] there, or the slot is cleared twice (syrio U2-a).
     pub fn resume(&self) {
-        self.lock().reopen();
+        {
+            let mut g = self.lock();
+            g.reopen();
+            g.updating = false;
+        }
         self.cv.notify_all();
     }
 
@@ -285,6 +347,33 @@ impl Gate {
             g = self.wait(g);
         }
         g
+    }
+}
+
+/// The single-flight slot, held for one update. Dropping it frees the slot.
+pub struct Flight<'a> {
+    gate: &'a Gate,
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        self.gate.lock().updating = false;
+        self.gate.cv.notify_all();
+    }
+}
+
+/// One counted in-flight call on a lane. The count is already taken (under the gate lock, in the
+/// same step as taking the line); dropping this gives it back even if the dispatcher panics, so
+/// a drain never waits on a call that is gone.
+struct BusyGuard<'a> {
+    gate: &'a Gate,
+    lane: Lane,
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.gate.lock().busy(self.lane, false);
+        self.gate.cv.notify_all();
     }
 }
 
@@ -384,7 +473,18 @@ pub fn serve_stage<D: Dispatch>(
             !hit || serve_ready(d, c, &mut chunk).unwrap_or(false)
         });
         if ready[1] {
-            let (stream, _) = l.accept()?;
+            let (stream, _) = match l.accept() {
+                Ok(c) => c,
+                Err(e) => match accept_backoff(&e) {
+                    Some(wait) => {
+                        if !wait.is_zero() {
+                            std::thread::sleep(wait);
+                        }
+                        continue;
+                    }
+                    None => return Err(e),
+                },
+            };
             if conns.len() < max && stream.set_write_timeout(Some(write_cap)).is_ok() {
                 conns.push(Staged {
                     stream,
@@ -392,6 +492,26 @@ pub fn serve_stage<D: Dispatch>(
                 });
             }
         }
+    }
+}
+
+/// What to do with an `accept` error in the stage: `Some(wait)` to carry on after `wait`, `None`
+/// to give up. A peer that went away before the accept (ECONNABORTED), a signal (EINTR) and a
+/// spurious wake-up (EAGAIN) are retried at once; running out of descriptors (EMFILE, ENFILE) is
+/// retried after a short back-off so the loop does not spin.
+fn accept_backoff(e: &io::Error) -> Option<Duration> {
+    use rustix::io::Errno;
+    if matches!(
+        e.kind(),
+        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    ) {
+        return Some(Duration::ZERO);
+    }
+    match e.raw_os_error() {
+        Some(n) if n == Errno::MFILE.raw_os_error() || n == Errno::NFILE.raw_os_error() => {
+            Some(Duration::from_millis(50))
+        }
+        _ => None,
     }
 }
 
@@ -438,10 +558,8 @@ fn serve_from<D: Dispatch, F: AsFd, W: Write>(
             t
         };
         if let Some(t) = took {
-            let r = answer(d, t, &mut w);
-            gate.lock().busy(lane, false);
-            gate.cv.notify_all();
-            r?;
+            let _busy = BusyGuard { gate, lane };
+            answer(d, t, &mut w)?;
             continue;
         }
 
@@ -466,10 +584,8 @@ fn serve_from<D: Dispatch, F: AsFd, W: Write>(
             }
             drop(g);
             if let Some(t) = tail {
-                let r = answer(d, Take::Line(t), &mut w);
-                gate.lock().busy(lane, false);
-                gate.cv.notify_all();
-                r?;
+                let _busy = BusyGuard { gate, lane };
+                answer(d, Take::Line(t), &mut w)?;
             }
             return Ok(());
         }
@@ -497,5 +613,24 @@ pub fn accept_gated(gate: &Gate, l: &UnixListener, mut on: impl FnMut(io::Result
             l.accept().map(|(s, _)| s)
         };
         on(got);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_accept_errors_are_retried_and_others_are_not() {
+        for k in [
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::WouldBlock,
+        ] {
+            assert_eq!(accept_backoff(&io::Error::from(k)), Some(Duration::ZERO), "{k:?}");
+        }
+        let emfile = io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error());
+        assert!(accept_backoff(&emfile).is_some_and(|d| !d.is_zero()));
+        assert_eq!(accept_backoff(&io::Error::from(io::ErrorKind::PermissionDenied)), None);
     }
 }

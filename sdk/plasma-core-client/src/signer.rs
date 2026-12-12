@@ -924,7 +924,9 @@ impl<L: BusLink> Signer<L> {
         if opts.txn.is_some() {
             self.check_party(&row, to, kind, opts.reply_to)?;
         }
-        let (step, seq) = (row.last_step + 1, row.my_last_seq + 1);
+        let (Some(step), Some(seq)) = (row.last_step.checked_add(1), row.my_last_seq.checked_add(1)) else {
+            return Err(Error::State("step or seq counter exhausted"));
+        };
         // our previous step is signed and still queued: this send waits for the flush, and is
         // refused before anything is built, reserved or signed (client-api §8 `step_queued`)
         if step <= row.my_hwm && self.journal.step_queued(&txn, step)? {
@@ -1905,6 +1907,12 @@ impl<L: BusLink> Signer<L> {
             return Ok(Posted::Queued { msg_id: s.msg_id });
         }
         self.journal.mark_failed(&s.msg_id, code, now)?;
+        if code == "stale_ts" {
+            // the refresh was spent and the bus still calls the bytes stale: the step cannot go,
+            // and a failed step left on a live transaction would strand it
+            self.journal.abandon_txn(&s.txn, now)?;
+            return Err(refused());
+        }
         if code == "fork" {
             // §8.6: two statements for one step. Never add another.
             self.journal.abandon_txn(&s.txn, now)?;
@@ -2159,13 +2167,18 @@ pub fn chain_verdict(row: Option<&TxnRow>, held: Option<&Header>, arriving: &Hea
     let Some(row) = row else {
         return if arriving.step == 1 && arriving.psh.is_none() {
             Chain::First
+        } else if arriving.step == 1 {
+            // the same empty chain as `last_step == 0` below: a first step naming a predecessor
+            Chain::Fork
         } else {
             Chain::Gap
         };
     };
-    if arriving.step == row.last_step + 1 {
+    if row.last_step.checked_add(1) == Some(arriving.step) {
         return match (row.last_step, row.last_step_hash, arriving.psh) {
             (0, _, None) => Chain::First,
+            // step 1 names a predecessor, and there is none to hold: not a first step
+            (0, _, Some(_)) => Chain::Fork,
             (_, Some(head), Some(psh)) if head == psh => Chain::Next,
             // a step built on a predecessor we do not hold: our step n-1 is a different statement
             (_, Some(_), _) => Chain::Fork,
@@ -2173,7 +2186,7 @@ pub fn chain_verdict(row: Option<&TxnRow>, held: Option<&Header>, arriving: &Hea
             (_, None, _) => Chain::Next,
         };
     }
-    if arriving.step > row.last_step + 1 {
+    if row.last_step.checked_add(1).is_some_and(|n| arriving.step > n) {
         Chain::Gap
     } else {
         Chain::Old
@@ -3270,6 +3283,12 @@ mod chain_tests {
         );
         // no row at all and a later step: everything before it is missing
         assert_eq!(chain_verdict(None, None, &header(3, Some([9; 32]))), Chain::Gap);
+        assert_eq!(chain_verdict(None, None, &header(1, Some([9; 32]))), Chain::Fork);
+        // A-201 LOW: a first step that names a predecessor is not a first step, head or no head
+        assert_eq!(
+            chain_verdict(Some(&row(0, None)), None, &header(1, Some([9; 32]))),
+            Chain::Fork
+        );
     }
 
     #[test]
@@ -3295,6 +3314,19 @@ mod chain_tests {
                 "a held step that differs in anything but nonce/ts is a fork (change {change})"
             );
         }
+    }
+
+    #[test]
+    fn a_chain_at_the_top_of_the_counter_has_no_next_step() {
+        // u64::MAX + 1 wrapped to 0 before the checked add: step 0 was read as "the next step"
+        // (a panic in a debug build). Nothing follows the last step, so nothing is Next or Gap.
+        let top = row(u64::MAX, Some([3; 32]));
+        assert_eq!(chain_verdict(Some(&top), None, &header(0, Some([3; 32]))), Chain::Old);
+        assert_eq!(
+            chain_verdict(Some(&top), None, &header(u64::MAX, Some([3; 32]))),
+            Chain::Old
+        );
+        assert_eq!(chain_verdict(Some(&top), None, &header(1, None)), Chain::Old);
     }
 
     #[test]
