@@ -1346,12 +1346,18 @@ mod old_shape_open_tests {
         let mut perms = std::fs::metadata(&fx.path).expect("file").permissions();
         perms.set_readonly(true);
         std::fs::set_permissions(&fx.path, perms).expect("chmod");
-        if std::fs::OpenOptions::new().write(true).open(&fx.path).is_ok() {
-            eprintln!("skipped: the file is still writable (running as root)");
-            return;
-        }
+        // Fail loudly, never skip: a root runner ignores the mode bits, and a silent early return
+        // would show this test green without having tested anything.
+        assert!(
+            std::fs::OpenOptions::new().write(true).open(&fx.path).is_err(),
+            "R8b cannot run: the file is still writable (a root runner ignores the read-only bit); \
+             run this test as a non-root user"
+        );
         match fx.open().err() {
-            Some(OpenError::Database(msg)) => assert!(!msg.is_empty(), "the refusal says why"),
+            Some(OpenError::Database(msg)) => assert!(
+                msg.starts_with("fence table:"),
+                "the refusal must come from the fence repair, not an earlier open step: {msg}"
+            ),
             Some(_) => panic!("wrong error kind: the open must fail as a database error"),
             None => panic!("a store that cannot flip back must not start"),
         }
