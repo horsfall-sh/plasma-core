@@ -136,10 +136,15 @@ refused. `arm` is not repeatable: a used epoch is refused.
   so a restart is enough and no re-arm is needed for the column. A repair that fails stops the
   server from starting, by design: on a read-only or restored database the open cannot write the
   column, so the store refuses to start rather than run with a fence it cannot update. Restore onto
-  a writable file, or arm and repair on a writable copy first. To arm an old-shape database, use
+  a writable file, or arm and repair on a writable copy first. The column probe cannot tell a
+  missing column from a read that failed for another reason, so a failed repair is probed once
+  more: a column that reads then is fine and the store starts; one that still does not read stops
+  the start. Either way a restart is safe. To arm an old-shape database, use
   `fence arm <live slot> <epoch higher than the current one>` with the server stopped. Read the
-  current epoch from the `info` answer (`fence_epoch`, while the server runs) or from the `epoch`
-  column of the `fence` row (`id = 1`) in the stopped database: an epoch
+  current epoch from the `info` answer (`fence_epoch`, only when the store is armed; a first arm has
+  none to read) or from the `epoch` column of the `fence` row (`id = 1`) in the stopped database, or
+  from the `meta` key `fence_epoch` when the row is gone (a disarm removes the row, the used epoch
+  stays in `meta`; the next arm must beat the larger of the two): an epoch
   not above any used is refused (the column is still repaired first). Tokens carry a slot, not the
   fence epoch, so a higher epoch does not invalidate tokens already minted.
 - `fence arm` and `fence disarm` assume the server is stopped. Nothing in the command checks it,
@@ -174,7 +179,8 @@ refused. `arm` is not repeatable: a used epoch is refused.
 2. Roll both slots onto the new tokens (still unarmed, so nothing changes in behaviour). Confirm
    the live slot's `info` answers and a send succeeds.
 3. In the switch window, with no write in flight (a transaction begun unarmed must finish first):
-   read the current epoch (the `info` answer or the fence row), stop the store server,
+   read the current epoch (the `info` answer if armed, else the fence row or the `meta` value;
+   a first arm has none), stop the store server,
    `plasma-core-store-server fence arm <live slot> <epoch higher than the current one>`, start it with
    `PLASMA_CORE_STORE_REQUIRE_FENCE=1`. This is a short store outage.
 4. Confirm `info` reports `fence_slot` = the live slot. The driver refuses to swap otherwise.

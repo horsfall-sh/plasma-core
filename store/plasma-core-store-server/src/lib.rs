@@ -870,10 +870,25 @@ impl Server {
 /// EXISTS` leaves it alone, so every advance and flip back would be refused. Add the column when
 /// a probe read fails; a second call finds it and does nothing. Any other failure is returned.
 fn ensure_fence_columns(conn: &turso::Connection) -> Result<(), Error> {
-    if first(conn, "SELECT flipback_used_at FROM fence LIMIT 1", &[]).is_ok() {
+    repair_column(
+        || first(conn, "SELECT flipback_used_at FROM fence LIMIT 1", &[]).is_ok(),
+        || control(conn, "ALTER TABLE fence ADD COLUMN flipback_used_at INTEGER"),
+    )
+}
+
+/// Add a column that a probe read says is missing. The probe cannot tell a missing column from a
+/// read that failed for another reason, so a failed ALTER is not final: the column is probed
+/// once more, and if it reads now the table was good and nothing is wrong. Only a column that is
+/// still unreadable after a failed ALTER is an error, and that stops the store from starting.
+fn repair_column(mut present: impl FnMut() -> bool, alter: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+    if present() {
         return Ok(());
     }
-    control(conn, "ALTER TABLE fence ADD COLUMN flipback_used_at INTEGER")
+    match alter() {
+        Ok(()) => Ok(()),
+        Err(_) if present() => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// At open: bring an existing fence table up to the current shape. No table means the fence was
@@ -1124,6 +1139,14 @@ mod fence_state_tests {
         let dir = std::env::temp_dir().join(format!("plasma-core-fence-open-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("test dir");
+        // removed on every exit, a failed assert included
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
         let path = dir.join("bus.db").to_string_lossy().into_owned();
         // derived per run, never a committed key
         let mut h = Sha256::new();
@@ -1170,6 +1193,30 @@ mod fence_state_tests {
         assert_eq!(kept, Some(Value::Text("blue".into())));
         drop(conn);
         drop(server);
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The failed-repair path that stops `Server::open`: a column that is missing and cannot be
+    /// added (a read-only or restored file) is an error, and a probe that failed for another
+    /// reason on a good table is not. The open path maps this error to `OpenError::Database`.
+    #[test]
+    fn a_repair_that_cannot_add_the_column_fails_and_a_false_alarm_does_not() {
+        use std::cell::Cell;
+        let refused = || Err(Error::new("PLASMA_CORE_UNAVAILABLE", "attempt to write a readonly database"));
+        assert!(
+            repair_column(|| false, refused).is_err(),
+            "still missing after a failed ALTER"
+        );
+        assert!(repair_column(|| true, || panic!("no ALTER on a good table")).is_ok());
+        assert!(repair_column(|| false, || Ok(())).is_ok(), "added");
+        let probes = Cell::new(0);
+        let flaky = || {
+            probes.set(probes.get() + 1);
+            probes.get() > 1
+        };
+        assert!(
+            repair_column(flaky, refused).is_ok(),
+            "the probe failed once; the column was there"
+        );
+        assert_eq!(probes.get(), 2);
     }
 }
