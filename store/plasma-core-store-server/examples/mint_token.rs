@@ -190,23 +190,24 @@ fn main() {
     }
     let grants = expand(&args.caps);
     // the driver token is `flipback` alone with no slot; the server refuses any other shape
-    if args.slot.is_some() && grants.contains(&Grant::Flipback) {
-        fail("a flipback token carries no slot");
+    if grants.contains(&Grant::Flipback) {
+        if args.slot.is_some() {
+            fail("a flipback token carries no slot");
+        }
+        if grants.len() > 1 {
+            fail("a flipback token carries no other grant: the server refuses every statement of a mixed one");
+        }
     }
     let signer = signing_key(&args.key_file);
     let exp = plasma_core_store_server::now_secs() + args.seconds;
 
     let cap: Vec<String> = grants.iter().map(|g| g.to_string()).collect();
-    let cap = serde_json::to_string(&cap).expect("a list of strings serializes");
-    let slot = args.slot.map(|s| format!(r#","slot":"{s}""#)).unwrap_or_default();
+    let mut claims = serde_json::json!({"sub": args.identity, "aud": args.audience, "exp": exp, "cap": cap});
+    if let Some(slot) = args.slot {
+        claims["slot"] = serde_json::Value::String(slot);
+    }
     let header = b64url(br#"{"alg":"EdDSA","typ":"JWT"}"#);
-    let claims = b64url(
-        format!(
-            r#"{{"sub":"{}","aud":"{}","exp":{exp},"cap":{cap}{slot}}}"#,
-            args.identity, args.audience
-        )
-        .as_bytes(),
-    );
+    let claims = b64url(claims.to_string().as_bytes());
     let signing_input = format!("{header}.{claims}");
     let signature = signer.sign(signing_input.as_bytes());
 

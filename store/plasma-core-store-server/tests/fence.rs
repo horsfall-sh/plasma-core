@@ -135,6 +135,14 @@ fn an_epoch_is_never_reused() {
 }
 
 #[test]
+fn disarming_a_never_armed_database_is_a_no_op() {
+    let w = world("fence_disarm_unarmed");
+    w.server.fence_disarm().expect("disarm of a never-armed database");
+    w.server.fence_disarm().expect("and again");
+    assert_eq!(write(&w, &token(&w, None), 3).error(), None);
+}
+
+#[test]
 fn an_unknown_slot_claim_is_no_token() {
     let w = world("fence_bad_slot");
     let body = rig::cursor_body(None, READ, &[]);

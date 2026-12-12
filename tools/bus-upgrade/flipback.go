@@ -63,10 +63,51 @@ func storeFlipback(url, tokenFile string) func(ctx context.Context, to string, e
 		if res.StatusCode != http.StatusOK {
 			return fmt.Errorf("store flipback: HTTP %d", res.StatusCode)
 		}
-		// A refused statement is a 200 whose body says why.
-		if bytes.Contains(answer, []byte(`"error"`)) {
-			return fmt.Errorf("store flipback refused: %s", answer)
-		}
-		return nil
+		// A refused statement is a 200 whose body says why: a result of type "error", or a
+		// batch whose step_errors holds a non-null entry. An answer that cannot be read as
+		// either is not taken as success.
+		return pipelineRefusal(answer)
 	}
+}
+
+// pipelineRefusal reads a /v3/pipeline answer for the one batch the flipback sends and returns
+// an error unless every result is a batch with no step error.
+func pipelineRefusal(answer []byte) error {
+	var resp struct {
+		Results []struct {
+			Type     string          `json:"type"`
+			Error    json.RawMessage `json:"error"`
+			Response struct {
+				Type   string `json:"type"`
+				Result struct {
+					StepErrors []json.RawMessage `json:"step_errors"`
+				} `json:"result"`
+			} `json:"response"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(answer, &resp); err != nil {
+		return fmt.Errorf("store flipback: answer is not JSON: %w", err)
+	}
+	if len(resp.Results) == 0 {
+		return fmt.Errorf("store flipback: no result in the answer: %s", answer)
+	}
+	batches := 0
+	for _, r := range resp.Results {
+		if r.Type == "error" {
+			return fmt.Errorf("store flipback refused: %s", r.Error)
+		}
+		if r.Response.Type != "batch" {
+			continue
+		}
+		batches++
+		for _, e := range r.Response.Result.StepErrors {
+			if len(e) > 0 && string(e) != "null" {
+				return fmt.Errorf("store flipback refused: %s", e)
+			}
+		}
+	}
+	if batches == 0 {
+		return fmt.Errorf("store flipback: no batch result in the answer: %s", answer)
+	}
+	return nil
 }

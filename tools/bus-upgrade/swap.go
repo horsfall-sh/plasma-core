@@ -286,9 +286,13 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 			advanceErr = errors.New("the row did not move")
 		}
 		out, back := flipBack(fmt.Errorf("fence not handed to %s: %w", to, advanceErr))
-		// An advance still in flight could land after the read above.
+		// An advance still in flight could land after the read above. If it did, the flip back
+		// has already stopped `to` while the row names it: the fence is on a slot with no pods.
+		// This path does not send the store flipback (the old slot is not confirmed running, so
+		// a hand-back would fence nobody); a person restarts `to`, or flips back with the driver
+		// token inside its 900 s window, per the message.
 		if slot, _, err := d.row(context.WithoutCancel(ctx), from); err != nil || slot != from {
-			back = errors.Join(back, err, d.fencedManual("the advance may have landed late"))
+			back = errors.Join(back, err, d.fencedManual("the advance may have landed late: the new slot was already stopped and the fence row names it; start it again, or run the store flipback within 900 s of the advance"))
 		}
 		return out, back
 	case err != nil || slot != to || now != epoch+1:

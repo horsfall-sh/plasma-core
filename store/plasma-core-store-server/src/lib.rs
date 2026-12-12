@@ -220,13 +220,17 @@ impl Server {
     pub fn fence_disarm(&self) -> Result<(), Error> {
         let conn = self.db.connect().map_err(|e| exec::engine_error(&e))?;
         control(&conn, "BEGIN IMMEDIATE")?;
-        let done = [
-            "INSERT OR REPLACE INTO meta(key, value) SELECT 'fence_epoch', epoch FROM fence WHERE id = 1",
-            "DELETE FROM fence",
-            "DELETE FROM meta WHERE key = 'fence_armed'",
-        ]
-        .iter()
-        .try_for_each(|sql| control(&conn, sql));
+        // A database that was never armed has no fence table: disarming it only clears the marker.
+        let steps: &[&str] = if table_exists(&conn, "fence")? {
+            &[
+                "INSERT OR REPLACE INTO meta(key, value) SELECT 'fence_epoch', epoch FROM fence WHERE id = 1",
+                "DELETE FROM fence",
+                "DELETE FROM meta WHERE key = 'fence_armed'",
+            ]
+        } else {
+            &["DELETE FROM meta WHERE key = 'fence_armed'"]
+        };
+        let done = steps.iter().try_for_each(|sql| control(&conn, sql));
         control(&conn, if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
         done
     }

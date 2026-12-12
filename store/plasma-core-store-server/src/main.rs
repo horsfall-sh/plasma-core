@@ -169,6 +169,9 @@ fn run() -> Result<(), String> {
     };
     if let Some((result, done)) = fenced {
         result.map_err(|e| format!("fence: {}: {}", e.code, e.message))?;
+        // The process stops here, so the fence state is made whole in the file before an operator
+        // copies or snapshots it, not left in the `-wal`.
+        server.checkpoint().map_err(|e| format!("fence: checkpoint: {e}"))?;
         eprintln!("plasma-core-store-server: fence {done}, audience {}", server.audience());
         return Ok(());
     }

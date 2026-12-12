@@ -137,6 +137,15 @@ refused. `arm` is not repeatable: a used epoch is refused.
   stopped before the first live upgrade that uses either.
 - `fence arm` and `fence disarm` assume the server is stopped. Nothing in the command checks it,
   and the database layer takes no lock the command could test. The runbook stop step is the guard.
+- `fence arm` and `fence disarm` checkpoint the database before they exit. `fence disarm` on a
+  database that was never armed only clears the marker.
+- A flipback token carries no slot and no other grant; `mint_token` refuses a mixed one.
+- The driver reads a store flipback answer as refused when any result is of type `error` or any
+  `step_errors` entry is not null, and as failed when it names no batch at all.
+- **Late advance, known gap.** If the advance request times out locally but commits on the old slot
+  while the pre-advance flip back runs, the new slot is already stopped and the row names it. The
+  driver ends in the manual-step path and does not send the store flipback; the message says to
+  start the new slot again or run the flipback within 900 s of the advance.
 - A handover is confirmed by the version `bus_whoami` reports, so an update that names the
   running version is refused (rollback included). A same-version swap would be indistinguishable
   from no swap.
