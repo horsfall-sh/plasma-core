@@ -1220,3 +1220,140 @@ mod fence_state_tests {
         assert_eq!(probes.get(), 2);
     }
 }
+
+/// R8 of the shadow rehearsal, without a shadow database: a store file with the pre-v1.3 fence
+/// table is built with raw SQL and put through `Server::open`, once writable and once not.
+#[cfg(test)]
+mod old_shape_open_tests {
+    use super::*;
+    use sha2::{Digest as _, Sha256};
+
+    /// Removes the test directory on every exit, a failed assert included.
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Ok(entries) = std::fs::read_dir(&self.0) {
+                for entry in entries.flatten() {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    let _ = std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600));
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Fixture {
+        _cleanup: Cleanup,
+        path: String,
+        key: String,
+    }
+
+    impl Fixture {
+        fn new(label: &str) -> Fixture {
+            let dir = std::env::temp_dir().join(format!("plasma-core-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("test dir");
+            let path = dir.join("bus.db").to_string_lossy().into_owned();
+            // derived per run, never a committed key
+            let mut h = Sha256::new();
+            h.update(label.as_bytes());
+            h.update(std::process::id().to_be_bytes());
+            h.update(
+                SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .expect("clock")
+                    .as_nanos()
+                    .to_be_bytes(),
+            );
+            Fixture {
+                _cleanup: Cleanup(dir),
+                path,
+                key: hex::encode(h.finalize()),
+            }
+        }
+
+        fn open(&self) -> Result<Server, OpenError> {
+            Server::open(Config {
+                listen: "127.0.0.1:0".to_string(),
+                db_path: self.path.clone(),
+                cipher: Cipher::Aes256Gcm,
+                key: DbKey::from_hex(&self.key).expect("key"),
+                identities: Identities::Fixed(Keys::from_pairs(&[])),
+                database_name: "old-shape-test".to_string(),
+                max_streams: 1,
+                require_fence: false,
+            })
+        }
+
+        /// Create the file, then rewrite its fence table to the pre-v1.3 shape (no
+        /// `flipback_used_at`) holding an armed row, all with raw SQL.
+        fn build_old_shape(&self) {
+            let Ok(server) = self.open() else {
+                panic!("first open creates the file");
+            };
+            let conn = server.db.connect().expect("conn");
+            control(&conn, "DROP TABLE IF EXISTS fence").expect("drop");
+            control(
+                &conn,
+                "CREATE TABLE fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+            )
+            .expect("old shape");
+            control(
+                &conn,
+                "INSERT INTO fence(id, slot, epoch, prev, advanced_at) VALUES (1, 'green', 7, 'blue', 1234)",
+            )
+            .expect("armed row");
+            assert!(
+                control(&conn, "UPDATE fence SET flipback_used_at = 1 WHERE id = 1").is_err(),
+                "the fixture really lacks the column"
+            );
+            drop(conn);
+            drop(server);
+        }
+    }
+
+    /// R8(a): a writable pre-v1.3 file is repaired at open, the armed row is untouched, and a
+    /// further open is a no-op.
+    #[test]
+    fn a_writable_pre_v13_store_is_repaired_at_open_and_keeps_its_row() {
+        let fx = Fixture::new("old-shape-rw");
+        fx.build_old_shape();
+        for round in 0..2 {
+            let Ok(server) = fx.open() else {
+                panic!("open {round} repairs and starts");
+            };
+            let conn = server.db.connect().expect("conn");
+            control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").expect("column present");
+            for (col, want) in [
+                ("slot", Value::Text("green".into())),
+                ("epoch", Value::Integer(7)),
+                ("prev", Value::Text("blue".into())),
+                ("advanced_at", Value::Integer(1234)),
+                ("flipback_used_at", Value::Integer(5)),
+            ] {
+                let got = first(&conn, &format!("SELECT {col} FROM fence WHERE id = 1"), &[]).expect("read");
+                assert_eq!(got, Some(want), "{col} after open {round}");
+            }
+        }
+    }
+
+    /// R8(b): a pre-v1.3 file that cannot be written does not start. Skipped where the file stays
+    /// writable despite the permission bits (a build run as root).
+    #[test]
+    fn a_read_only_pre_v13_store_refuses_to_open() {
+        let fx = Fixture::new("old-shape-ro");
+        fx.build_old_shape();
+        let mut perms = std::fs::metadata(&fx.path).expect("file").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&fx.path, perms).expect("chmod");
+        if std::fs::OpenOptions::new().write(true).open(&fx.path).is_ok() {
+            eprintln!("skipped: the file is still writable (running as root)");
+            return;
+        }
+        match fx.open().err() {
+            Some(OpenError::Database(msg)) => assert!(!msg.is_empty(), "the refusal says why"),
+            Some(_) => panic!("wrong error kind: the open must fail as a database error"),
+            None => panic!("a store that cannot flip back must not start"),
+        }
+    }
+}
