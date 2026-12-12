@@ -83,6 +83,9 @@ pub enum Refused {
     Deferred(Deferred),
     /// The new version is not above the running one and the request is not a rollback.
     Downgrade { running: String, new: String },
+    /// The request names the running version, rollback or not. The CLI confirms a handover by
+    /// the version `bus_whoami` reports, so a same-version swap could not be told from no swap.
+    SameVersion { running: String },
     /// `selfcheck` reported a different version from the one the request named.
     VersionMismatch { asked: String, got: String },
     /// The carry does not fit, or the memfd could not be made.
@@ -97,6 +100,10 @@ impl std::fmt::Display for Refused {
             Refused::Downgrade { running, new } => write!(
                 f,
                 "UPDATE REFUSED: {new} is not above the running {running}; a rollback must say so"
+            ),
+            Refused::SameVersion { running } => write!(
+                f,
+                "UPDATE REFUSED: the request names the running version {running}; a handover is confirmed by a changed version"
             ),
             Refused::VersionMismatch { asked, got } => write!(
                 f,
@@ -173,7 +180,12 @@ pub fn prepare(req: &Request, host: &Host<'_>) -> Result<(HeldBinary, std::path:
             got: got.to_string(),
         });
     }
-    // 3. No downgrade without a rollback; then the `.bak`.
+    // 3. Never the running version (a rollback included), then no downgrade without a rollback.
+    if compare_versions(&req.version, &host.running_version) == std::cmp::Ordering::Equal {
+        return Err(Refused::SameVersion {
+            running: host.running_version.clone(),
+        });
+    }
     if !req.rollback && compare_versions(&req.version, &host.running_version) != std::cmp::Ordering::Greater {
         return Err(Refused::Downgrade {
             running: host.running_version.clone(),
@@ -210,6 +222,9 @@ pub fn drive(
         Ok(q) => q,
         Err(d) => return Refused::Deferred(d),
     };
+    // A panic between here and the exec drops the flight, which frees the slot but leaves the
+    // lanes stopped. This guard reopens them on any unwind; reopening twice is harmless.
+    let reopen = ReopenOnDrop(gate);
     // 5 and 6. Install, carry, handover, exec. Anything that fails from here restores the name
     // and reopens the gate.
     let go = || -> Result<UpdateError, Refused> {
@@ -263,11 +278,21 @@ pub fn drive(
     if let Err(e) = HeldBinary::open(&bak).and_then(|kept| restore_name(&kept, &bak, &host.exe)) {
         eprintln!("plasma-core-sidecar: could not restore {}: {e}", host.exe.display());
     }
-    gate.reopen_lanes(); // the slot is released once, by dropping the flight
+    // Lanes first, then the slot: the slot is released once, by dropping the flight.
+    drop(reopen);
     drop(flight);
     match out {
         Ok(e) => Refused::Update(e),
         Err(r) => r,
+    }
+}
+
+/// Reopens the lanes when dropped, so an unwind after a quiesce cannot leave them stopped.
+struct ReopenOnDrop<'a>(&'a Gate);
+
+impl Drop for ReopenOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.reopen_lanes();
     }
 }
 

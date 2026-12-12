@@ -189,6 +189,7 @@ impl Server {
             &conn,
             "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER, flipback_used_at INTEGER)",
         )?;
+        ensure_fence_columns(&conn)?;
         control(&conn, "BEGIN IMMEDIATE")?;
         let done = (|| {
             let used = first(
@@ -855,6 +856,16 @@ impl Server {
 
 // ---- small shared helpers ------------------------------------------------------------------
 
+/// A fence table made by an earlier slice has no `flipback_used_at`, and `CREATE TABLE IF NOT
+/// EXISTS` leaves it alone, so every advance and flip back would be refused. Add the column when
+/// a probe read fails; a second call finds it and does nothing. Any other failure is returned.
+fn ensure_fence_columns(conn: &turso::Connection) -> Result<(), Error> {
+    if first(conn, "SELECT flipback_used_at FROM fence LIMIT 1", &[]).is_ok() {
+        return Ok(());
+    }
+    control(conn, "ALTER TABLE fence ADD COLUMN flipback_used_at INTEGER")
+}
+
 fn control(conn: &turso::Connection, sql: &str) -> Result<(), Error> {
     exec::run(conn, sql, &[], false).map(|_| ())
 }
@@ -1051,5 +1062,23 @@ mod fence_state_tests {
         control(&conn, "INSERT INTO meta(key, value) VALUES ('fence_armed', 1)").expect("marker");
         assert!(fence_armed(&conn).expect("read"));
         assert_eq!(active_slot(&conn).expect("read"), None);
+    }
+
+    #[test]
+    fn a_fence_table_from_an_earlier_slice_gains_the_flipback_column() {
+        let db = drive(turso::Builder::new_local(":memory:").build()).expect("db");
+        let conn = db.connect().expect("conn");
+        control(
+            &conn,
+            "CREATE TABLE fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+        )
+        .expect("old shape");
+        control(&conn, "INSERT INTO fence(id, slot, epoch) VALUES (1, 'blue', 1)").expect("row");
+        assert!(control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").is_err());
+        ensure_fence_columns(&conn).expect("add");
+        control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").expect("column is there");
+        ensure_fence_columns(&conn).expect("second call is a no-op");
+        let kept = first(&conn, "SELECT slot FROM fence WHERE id = 1", &[]).expect("read");
+        assert_eq!(kept, Some(Value::Text("blue".into())));
     }
 }

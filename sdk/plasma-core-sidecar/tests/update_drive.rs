@@ -224,6 +224,29 @@ fn a_downgrade_is_refused_unless_it_is_a_rollback() {
 }
 
 #[test]
+fn the_running_version_is_refused_even_as_a_rollback() {
+    let d = Dir::new("same");
+    let exe = exe_in(&d);
+    let before = fs::read(&exe).unwrap();
+    let (new, sha) = new_bin(&d);
+    let f = fds(&d);
+    let h = host(&exe, NEW, &f);
+    let gate = Gate::new(None);
+    for rollback in [false, true] {
+        let r = drive(
+            &req(&new, sha, NEW, rollback),
+            &h,
+            &gate,
+            &Plan::default(),
+            || true,
+            |_, _| panic!("no exec for the running version"),
+        );
+        assert!(matches!(r, Refused::SameVersion { .. }), "{r}");
+    }
+    assert_eq!(fs::read(&exe).unwrap(), before, "nothing installed");
+}
+
+#[test]
 fn installing_from_a_bak_keeps_that_bak() {
     let d = Dir::new("frombak");
     let exe = exe_in(&d);

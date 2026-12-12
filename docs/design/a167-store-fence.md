@@ -128,6 +128,21 @@ refused. `arm` is not repeatable: a used epoch is refused.
   entry (slice 2).
 - The 900 s boundary is tested on the rule function, not by moving the server's clock.
 
+## Fence table from an earlier slice, and what is not checked
+
+- **A fence table made by an earlier slice has no `flipback_used_at` column.** `fence arm` now adds
+  it when a probe read of the column fails (`ALTER TABLE ... ADD COLUMN`, safe to run again).
+  Until `fence arm` has run once on such a database, **advance and flip back are refused**
+  (fail closed, nothing is half written). Run `fence arm <live slot> <epoch>` with the server
+  stopped before the first live upgrade that uses either.
+- `fence arm` and `fence disarm` assume the server is stopped. Nothing in the command checks it,
+  and the database layer takes no lock the command could test. The runbook stop step is the guard.
+- A handover is confirmed by the version `bus_whoami` reports, so an update that names the
+  running version is refused (rollback included). A same-version swap would be indistinguishable
+  from no swap.
+- The accept retry after `EMFILE` sleeps 50 ms and has no bound; a descriptor leak shows as a
+  busy loop in the server log, not as a stop.
+
 ## Before the first production switch (red-keep PASS of 0a810540, conditions C1 and C5)
 - **C1, identity.** The server bounds the token, not the identity: whoever holds a registered
   private key can mint any `cap` for it. So the driver has its own `sub`; its private key is never
