@@ -170,38 +170,36 @@ impl RememberArgs {
         }
         // QW2 optional-field gates (validated at the door, same as rationale/
         // root_cause). Absent fields pass; malformed present fields are rejected.
-        if let Some(c) = self.confidence {
-            if !(0.0..=1.0).contains(&c) {
-                return Err("confidence must be in [0.0, 1.0]".into());
-            }
+        if self.confidence.is_some_and(|c| !(0.0..=1.0).contains(&c)) {
+            return Err("confidence must be in [0.0, 1.0]".into());
         }
-        if let Some(t) = &self.transformation {
-            if !TRANSFORMATIONS.contains(&t.as_str()) {
-                return Err(
-                    "transformation must be one of verbatim|distilled|summarized|inferred".into(),
-                );
-            }
+        if let Some(t) = &self.transformation
+            && !TRANSFORMATIONS.contains(&t.as_str())
+        {
+            return Err(
+                "transformation must be one of verbatim|distilled|summarized|inferred".into(),
+            );
         }
-        if let Some(ps) = &self.paths {
-            if ps.iter().any(|s| s.trim().is_empty()) {
-                return Err("paths entries must be non-empty".into());
-            }
+        if let Some(ps) = &self.paths
+            && ps.iter().any(|s| s.trim().is_empty())
+        {
+            return Err("paths entries must be non-empty".into());
         }
-        if let Some(es) = &self.entities {
-            if es.iter().any(|s| s.trim().is_empty()) {
-                return Err("entities entries must be non-empty".into());
-            }
+        if let Some(es) = &self.entities
+            && es.iter().any(|s| s.trim().is_empty())
+        {
+            return Err("entities entries must be non-empty".into());
         }
         // BB1: door-validate lineage/route the same way (absent passes).
-        if let Some(df) = &self.derived_from {
-            if df.iter().any(|s| s.trim().is_empty()) {
-                return Err("derived_from entries must be non-empty".into());
-            }
+        if let Some(df) = &self.derived_from
+            && df.iter().any(|s| s.trim().is_empty())
+        {
+            return Err("derived_from entries must be non-empty".into());
         }
-        if let Some(r) = &self.route {
-            if !route_valid(r) {
-                return Err("route must be one of add|update|delete".into());
-            }
+        if let Some(r) = &self.route
+            && !route_valid(r)
+        {
+            return Err("route must be one of add|update|delete".into());
         }
         match self.entity_type {
             EntityType::Decision if self.rationale.as_deref().unwrap_or("").trim().is_empty() => {
@@ -222,14 +220,14 @@ impl RememberArgs {
 #[serde(deny_unknown_fields)]
 pub struct SessionBriefArgs {
     pub scope: Scope,
-    /// Approx token budget; default 1200, clamped to `[300, 1500]` server-side
+    /// Approx token budget; default 700, clamped to `[300, 1500]` server-side
     /// so a caller cannot request an unbounded brief.
     #[serde(default = "default_budget")]
     pub token_budget: usize,
 }
 
 fn default_budget() -> usize {
-    1200
+    700
 }
 
 /// Arguments for `memory_recall`.
@@ -243,6 +241,10 @@ pub struct RecallArgs {
     /// Include episodic session-history records (default: curated only).
     #[serde(default)]
     pub include_episodes: bool,
+    /// W-10 phase 2: append the `[key=...]` token to each line (default false:
+    /// the key costs tokens and only curation and the eval harness need it).
+    #[serde(default)]
+    pub include_keys: bool,
     // --- CU2 bi-temporal audit / time-travel (additive; default-off so a caller
     // passing neither gets today's behavior plus the `@active:{1}` freshness
     // filter). Both drop `@active:{1}` and hand the fuse-stage election the whole
@@ -276,7 +278,7 @@ pub struct RankingOverride {
 }
 
 fn default_limit() -> usize {
-    8
+    4
 }
 
 /// Arguments for `memory_ingest_episode` — automated session-history capture.
@@ -287,6 +289,25 @@ pub struct EpisodeArgs {
     pub session_id: String,
     pub created_at: i64,
     pub text: String,
+}
+
+/// The longest session id an episode may name, in bytes.
+pub const MAX_SESSION_ID: usize = 200;
+
+impl EpisodeArgs {
+    /// A session id is one word: at most [`MAX_SESSION_ID`] bytes of visible
+    /// ASCII (`!` to `~`), without `=`, `,` or `|`. The reply repeats it in a
+    /// line of `name=value` words and the store keeps it in a tag field, so an
+    /// id that could hold a word, a separator or a look-alike letter of its
+    /// own would let the caller write one.
+    pub fn validate(&self) -> Result<(), String> {
+        let id = &self.session_id;
+        let plain = |b: u8| (0x21..=0x7e).contains(&b) && !matches!(b, b'=' | b',' | b'|');
+        if id.len() > MAX_SESSION_ID || !id.bytes().all(plain) {
+            return Err(format!("session_id must be at most {MAX_SESSION_ID} bytes of visible ASCII without '=', ',' or '|'"));
+        }
+        Ok(())
+    }
 }
 
 /// Arguments for `memory_delete` — remove one memory by key (curation).
@@ -314,6 +335,48 @@ impl StatsArgs {
     }
 }
 
+/// Arguments for `memory_by_ledger`: what became of the write call that used
+/// one relay ledger entry. Read-only and no-embed. The shape of `ledger_id` is
+/// checked by the handler, which owns that grammar.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ByLedgerArgs {
+    pub scope: Scope,
+    /// One entry: `<relay id>/<index>`. Give this or `since`, never both.
+    #[serde(default)]
+    pub ledger_id: Option<String>,
+    /// A time window: every entry claimed from `since` (epoch seconds, inclusive)…
+    #[serde(default)]
+    pub since: Option<i64>,
+    /// …to `until` (inclusive). Omitted: up to now.
+    #[serde(default)]
+    pub until: Option<i64>,
+}
+
+/// What a `memory_by_ledger` call asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LedgerQuery {
+    Entry(String),
+    /// `since` and `until`, with `None` for "up to now".
+    Window(i64, Option<i64>),
+}
+
+impl ByLedgerArgs {
+    pub fn validate(&self) -> Result<(), String> {
+        reject_disabled_scope(self.scope)
+    }
+
+    /// Exactly one of the two forms, or a refusal that says which are allowed.
+    pub fn query(&self) -> Result<LedgerQuery, String> {
+        match (&self.ledger_id, self.since, self.until) {
+            (Some(id), None, None) => Ok(LedgerQuery::Entry(id.clone())),
+            (None, Some(since), until) if since >= 0 && until.is_none_or(|u| u >= since) => Ok(LedgerQuery::Window(since, until)),
+            (None, Some(_), _) => Err("since must be 0 or more, and until must not be before since".into()),
+            _ => Err("give either ledger_id, or since (with an optional until)".into()),
+        }
+    }
+}
+
 /// Arguments for `memory_episodes_since` — the deterministic, time-sorted
 /// "episodes since the watermark" read (finding d). **No-embed.** `scope=project-b`
 /// is rejected outright and the query itself appends `-@scope:{project-b}` (ADR 0018
@@ -333,7 +396,7 @@ pub struct EpisodesSinceArgs {
 }
 
 fn default_since_limit() -> usize {
-    200
+    40
 }
 
 impl EpisodesSinceArgs {
@@ -453,17 +516,17 @@ impl DistillCandidateArgs {
         if self.evidence.trim().is_empty() {
             return Err("evidence span must not be empty (evidence-or-drop)".into());
         }
-        if let Some(t) = &self.transformation {
-            if !TRANSFORMATIONS.contains(&t.as_str()) {
-                return Err(
-                    "transformation must be one of verbatim|distilled|summarized|inferred".into(),
-                );
-            }
+        if let Some(t) = &self.transformation
+            && !TRANSFORMATIONS.contains(&t.as_str())
+        {
+            return Err(
+                "transformation must be one of verbatim|distilled|summarized|inferred".into(),
+            );
         }
-        if let Some(es) = &self.entities {
-            if es.iter().any(|s| s.trim().is_empty()) {
-                return Err("entities entries must be non-empty".into());
-            }
+        if let Some(es) = &self.entities
+            && es.iter().any(|s| s.trim().is_empty())
+        {
+            return Err("entities entries must be non-empty".into());
         }
         // An update/delete candidate must name its curated target key.
         if matches!(self.route.as_str(), "update" | "delete")
@@ -769,7 +832,7 @@ mod tests {
     fn session_brief_defaults_budget() {
         let j = serde_json::json!({ "scope": "site" });
         let a: SessionBriefArgs = serde_json::from_value(j).unwrap();
-        assert_eq!(a.token_budget, 1200);
+        assert_eq!(a.token_budget, 700);
     }
 
     // --- BB1 (ADR 0018): route validation + derived_from round-trip ---
@@ -822,7 +885,7 @@ mod tests {
     fn episodes_since_defaults_limit() {
         let j = serde_json::json!({ "scope":"site", "since": 1000 });
         let a: EpisodesSinceArgs = serde_json::from_value(j).unwrap();
-        assert_eq!(a.limit, 200);
+        assert_eq!(a.limit, 40);
     }
 
     // --- BB1: memory_distill_candidate door — evidence-or-drop, lineage, project-b ---

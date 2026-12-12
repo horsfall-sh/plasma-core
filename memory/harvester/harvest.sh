@@ -89,9 +89,11 @@ harvest_file() {
     else echo 0; return 0; fi
   fi
   last=$(cat "$statef" 2>/dev/null || echo 0)
-  eps=$(jq -s "$JQ_PROG" "$file" 2>/dev/null) || { rmdir "$lockd"; echo 0; return 0; }
+  # W-10 LOW: release the lock if the shell is signalled mid-run.
+  trap 'rmdir "$lockd" 2>/dev/null; exit 130' INT TERM
+  eps=$(jq -s "$JQ_PROG" "$file" 2>/dev/null) || { rmdir "$lockd"; trap - INT TERM; echo 0; return 0; }
   total=$(jq 'length' <<<"$eps" 2>/dev/null || echo 0)
-  if [ "$total" -le "$last" ]; then rmdir "$lockd"; echo 0; return 0; fi
+  if [ "$total" -le "$last" ]; then rmdir "$lockd"; trap - INT TERM; echo 0; return 0; fi
   local i n=0 sent_through=$last
   for ((i=last; i<total; i++)); do
     local seg ts epoch text payload
@@ -103,7 +105,7 @@ harvest_file() {
       + "\nACTIONS: " + (.cmds|length|tostring) + " tool call(s)" + (if (.cmds|length)>0 then " — " + (.cmds|join(" ; ")) else "" end)' <<<"$seg")
     payload=$(jq -nc --arg s "$scope" --arg sid "$sess" --argjson ca "$epoch" --arg t "$text" \
       '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"memory_ingest_episode",arguments:{scope:$s,session_id:$sid,created_at:$ca,text:$t}}}')
-    if curl -s -m20 -X POST "$MEMORY_URL" -H "authorization: Bearer $TOKEN" -H "content-type: application/json" -d "$payload" | grep -q "episode stored"; then
+    if curl -s -m20 -X POST "$MEMORY_URL" -H "authorization: Bearer $TOKEN" -H "content-type: application/json" -d "$payload" | grep -Fq "episode stored — scope="; then
       n=$((n+1)); sent_through=$((i+1))
     else
       break   # store unreachable: stop here so the next run resumes from this turn
@@ -113,6 +115,7 @@ harvest_file() {
   # even when every POST failed, silently losing those turns forever).
   echo "$sent_through" > "$statef"
   rmdir "$lockd"
+  trap - INT TERM
   echo "$n"
 }
 

@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "claude-memory"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -118,6 +118,7 @@ dependencies = [
  "http-body-util",
  "serde",
  "serde_json",
+ "sha2",
  "spin-sdk",
  "unicode-normalization",
 ]
