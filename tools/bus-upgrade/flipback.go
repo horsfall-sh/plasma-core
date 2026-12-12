@@ -71,7 +71,8 @@ func storeFlipback(url, tokenFile string) func(ctx context.Context, to string, e
 }
 
 // pipelineRefusal reads a /v3/pipeline answer for the one batch the flipback sends and returns
-// an error unless every result is a batch with no step error.
+// an error unless there is at least one batch result and no result is an error or carries a step
+// error. A close result is accepted and ignored.
 func pipelineRefusal(answer []byte) error {
 	var resp struct {
 		Results []struct {

@@ -132,9 +132,12 @@ refused. `arm` is not repeatable: a used epoch is refused.
 
 - **A fence table made by an earlier slice has no `flipback_used_at` column.** `fence arm` now adds
   it when a probe read of the column fails (`ALTER TABLE ... ADD COLUMN`, safe to run again).
-  Until `fence arm` has run once on such a database, **advance and flip back are refused**
-  (fail closed, nothing is half written). Run `fence arm <live slot> <epoch>` with the server
-  stopped before the first live upgrade that uses either.
+  The server now makes the same repair when it opens, if a fence table is there (none is created),
+  so a restart is enough and no re-arm is needed for the column. A repair that fails stops the
+  server from starting. To arm an old-shape database, use
+  `fence arm <live slot> <epoch higher than the current one>` with the server stopped: an epoch
+  not above any used is refused (the column is still repaired first). Tokens carry a slot, not the
+  fence epoch, so a higher epoch does not invalidate tokens already minted.
 - `fence arm` and `fence disarm` assume the server is stopped. Nothing in the command checks it,
   and the database layer takes no lock the command could test. The runbook stop step is the guard.
 - `fence arm` and `fence disarm` checkpoint the database before they exit. `fence disarm` on a
@@ -148,7 +151,8 @@ refused. `arm` is not repeatable: a used epoch is refused.
   start the new slot again or run the flipback within 900 s of the advance.
 - A handover is confirmed by the version `bus_whoami` reports, so an update that names the
   running version is refused (rollback included). A same-version swap would be indistinguishable
-  from no swap.
+  from no swap. Runbook: a rebuild that keeps the same version number must be given a version
+  bump before it can go through the update path.
 - The accept retry after `EMFILE` sleeps 50 ms and has no bound; a descriptor leak shows as a
   busy loop in the server log, not as a stop.
 
@@ -166,7 +170,7 @@ refused. `arm` is not repeatable: a used epoch is refused.
 2. Roll both slots onto the new tokens (still unarmed, so nothing changes in behaviour). Confirm
    the live slot's `info` answers and a send succeeds.
 3. In the switch window, with no write in flight (a transaction begun unarmed must finish first):
-   stop the store server, `plasma-core-store-server fence arm <live slot> <epoch>`, start it with
+   stop the store server, `plasma-core-store-server fence arm <live slot> <epoch higher than the current one>`, start it with
    `PLASMA_CORE_STORE_REQUIRE_FENCE=1`. This is a short store outage.
 4. Confirm `info` reports `fence_slot` = the live slot. The driver refuses to swap otherwise.
 Back out: stop the server, `fence disarm`, start without the flag.

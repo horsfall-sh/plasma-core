@@ -155,6 +155,12 @@ impl Server {
         ))
         .map_err(|e| OpenError::Database(e.to_string()))?;
         drop(cfg.key);
+        // A fence table from an earlier slice lacks a column the driver paths need; repair it here
+        // so no one has to remember to re-arm. Fatal on failure: a store that cannot flip back
+        // should not start.
+        let conn = db.connect().map_err(|e| OpenError::Database(e.to_string()))?;
+        ensure_fence_shape(&conn).map_err(|e| OpenError::Database(format!("fence table: {}", e.message)))?;
+        drop(conn);
         let allow = Allowlist::new().map_err(|e| OpenError::Allowlist(e.to_string()))?;
         // Keys second, and only now: a database that refuses to open has nothing to guard, and the
         // audience a token must name is not knowable until the file has told us its lineage.
@@ -870,6 +876,15 @@ fn ensure_fence_columns(conn: &turso::Connection) -> Result<(), Error> {
     control(conn, "ALTER TABLE fence ADD COLUMN flipback_used_at INTEGER")
 }
 
+/// At open: bring an existing fence table up to the current shape. No table means the fence was
+/// never armed, and nothing is created.
+fn ensure_fence_shape(conn: &turso::Connection) -> Result<(), Error> {
+    if table_exists(conn, "fence")? {
+        ensure_fence_columns(conn)?;
+    }
+    Ok(())
+}
+
 fn control(conn: &turso::Connection, sql: &str) -> Result<(), Error> {
     exec::run(conn, sql, &[], false).map(|_| ())
 }
@@ -1084,5 +1099,20 @@ mod fence_state_tests {
         ensure_fence_columns(&conn).expect("second call is a no-op");
         let kept = first(&conn, "SELECT slot FROM fence WHERE id = 1", &[]).expect("read");
         assert_eq!(kept, Some(Value::Text("blue".into())));
+    }
+
+    #[test]
+    fn open_repairs_an_old_fence_table_and_leaves_a_missing_one_alone() {
+        let db = drive(turso::Builder::new_local(":memory:").build()).expect("db");
+        let conn = db.connect().expect("conn");
+        ensure_fence_shape(&conn).expect("no table is fine");
+        assert!(!table_exists(&conn, "fence").expect("read"), "nothing is created");
+        control(
+            &conn,
+            "CREATE TABLE fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+        )
+        .expect("old shape");
+        ensure_fence_shape(&conn).expect("repair");
+        control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").expect("column is there");
     }
 }
