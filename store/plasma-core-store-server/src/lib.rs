@@ -155,6 +155,12 @@ impl Server {
         ))
         .map_err(|e| OpenError::Database(e.to_string()))?;
         drop(cfg.key);
+        // A fence table from an earlier slice lacks a column the driver paths need; repair it here
+        // so no one has to remember to re-arm. Fatal on failure: a store that cannot flip back
+        // should not start.
+        let conn = db.connect().map_err(|e| OpenError::Database(e.to_string()))?;
+        ensure_fence_shape(&conn).map_err(|e| OpenError::Database(format!("fence table: {}", e.message)))?;
+        drop(conn);
         let allow = Allowlist::new().map_err(|e| OpenError::Allowlist(e.to_string()))?;
         // Keys second, and only now: a database that refuses to open has nothing to guard, and the
         // audience a token must name is not knowable until the file has told us its lineage.
@@ -187,8 +193,9 @@ impl Server {
         let conn = self.db.connect().map_err(|e| exec::engine_error(&e))?;
         control(
             &conn,
-            "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+            "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER, flipback_used_at INTEGER)",
         )?;
+        ensure_fence_columns(&conn)?;
         control(&conn, "BEGIN IMMEDIATE")?;
         let done = (|| {
             let used = first(
@@ -219,13 +226,17 @@ impl Server {
     pub fn fence_disarm(&self) -> Result<(), Error> {
         let conn = self.db.connect().map_err(|e| exec::engine_error(&e))?;
         control(&conn, "BEGIN IMMEDIATE")?;
-        let done = [
-            "INSERT OR REPLACE INTO meta(key, value) SELECT 'fence_epoch', epoch FROM fence WHERE id = 1",
-            "DELETE FROM fence",
-            "DELETE FROM meta WHERE key = 'fence_armed'",
-        ]
-        .iter()
-        .try_for_each(|sql| control(&conn, sql));
+        // A database that was never armed has no fence table: disarming it only clears the marker.
+        let steps: &[&str] = if table_exists(&conn, "fence")? {
+            &[
+                "INSERT OR REPLACE INTO meta(key, value) SELECT 'fence_epoch', epoch FROM fence WHERE id = 1",
+                "DELETE FROM fence",
+                "DELETE FROM meta WHERE key = 'fence_armed'",
+            ]
+        } else {
+            &["DELETE FROM meta WHERE key = 'fence_armed'"]
+        };
+        let done = steps.iter().try_for_each(|sql| control(&conn, sql));
         control(&conn, if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
         done
     }
@@ -692,13 +703,20 @@ impl Server {
     fn run_fenced(&self, stream: &Stream, stmt: &Stmt, want_rows: bool) -> Result<exec::Executed, Error> {
         let run = || {
             let done = exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows)?;
-            if done.affected == 1 && self.allow.is_advance(&stmt.sql) {
+            if self.allow.is_advance(&stmt.sql) {
+                // An advance that moves nothing is refused, so what shares its transaction is
+                // never committed without it. A guest cannot count rows, so it is done here.
+                if done.affected != 1 {
+                    stream.fenced.set(true);
+                    return Err(Error::new(
+                        "fenced",
+                        "fenced: the epoch is not the expected one, or the slot is already active",
+                    ));
+                }
                 stream.advanced.set(true);
-            }
-            // the server's clock, in the same transaction, starts the flip-back window
-            if done.affected == 1 && self.allow.is_advance(&stmt.sql) {
+                // the server's clock, in the same transaction, starts the flip-back window
                 let at = [Value::Integer(now_secs())];
-                let stamp = "UPDATE fence SET advanced_at = ?1 WHERE id = 1";
+                let stamp = "UPDATE fence SET advanced_at = ?1, flipback_used_at = NULL WHERE id = 1";
                 if let Err(e) = exec::run(&stream.conn, stamp, &at, false) {
                     stream.fenced.set(true);
                     return Err(e);
@@ -848,6 +866,40 @@ impl Server {
 
 // ---- small shared helpers ------------------------------------------------------------------
 
+/// A fence table made by an earlier slice has no `flipback_used_at`, and `CREATE TABLE IF NOT
+/// EXISTS` leaves it alone, so every advance and flip back would be refused. Add the column when
+/// a probe read fails; a second call finds it and does nothing. Any other failure is returned.
+fn ensure_fence_columns(conn: &turso::Connection) -> Result<(), Error> {
+    repair_column(
+        || first(conn, "SELECT flipback_used_at FROM fence LIMIT 1", &[]).is_ok(),
+        || control(conn, "ALTER TABLE fence ADD COLUMN flipback_used_at INTEGER"),
+    )
+}
+
+/// Add a column that a probe read says is missing. The probe cannot tell a missing column from a
+/// read that failed for another reason, so a failed ALTER is not final: the column is probed
+/// once more, and if it reads now the table was good and nothing is wrong. Only a column that is
+/// still unreadable after a failed ALTER is an error, and that stops the store from starting.
+fn repair_column(mut present: impl FnMut() -> bool, alter: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+    if present() {
+        return Ok(());
+    }
+    match alter() {
+        Ok(()) => Ok(()),
+        Err(_) if present() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// At open: bring an existing fence table up to the current shape. No table means the fence was
+/// never armed, and nothing is created.
+fn ensure_fence_shape(conn: &turso::Connection) -> Result<(), Error> {
+    if table_exists(conn, "fence")? {
+        ensure_fence_columns(conn)?;
+    }
+    Ok(())
+}
+
 fn control(conn: &turso::Connection, sql: &str) -> Result<(), Error> {
     exec::run(conn, sql, &[], false).map(|_| ())
 }
@@ -899,7 +951,9 @@ fn flipback(conn: &turso::Connection, stmt: &Stmt, want_rows: bool, now: i64) ->
         if done.affected != 1 {
             return Err(refuse("epoch is not the expected one"));
         }
-        control(conn, "UPDATE fence SET prev = NULL, advanced_at = NULL WHERE id = 1")?;
+        // the restored slot reads this and records that the driver token was used
+        let used = "UPDATE fence SET prev = NULL, advanced_at = NULL, flipback_used_at = ?1 WHERE id = 1";
+        exec::run(conn, used, &[Value::Integer(now)], false)?;
         Ok(done)
     })();
     match done {
@@ -1042,5 +1096,127 @@ mod fence_state_tests {
         control(&conn, "INSERT INTO meta(key, value) VALUES ('fence_armed', 1)").expect("marker");
         assert!(fence_armed(&conn).expect("read"));
         assert_eq!(active_slot(&conn).expect("read"), None);
+    }
+
+    #[test]
+    fn a_fence_table_from_an_earlier_slice_gains_the_flipback_column() {
+        let db = drive(turso::Builder::new_local(":memory:").build()).expect("db");
+        let conn = db.connect().expect("conn");
+        control(
+            &conn,
+            "CREATE TABLE fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+        )
+        .expect("old shape");
+        control(&conn, "INSERT INTO fence(id, slot, epoch) VALUES (1, 'blue', 1)").expect("row");
+        assert!(control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").is_err());
+        ensure_fence_columns(&conn).expect("add");
+        control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").expect("column is there");
+        ensure_fence_columns(&conn).expect("second call is a no-op");
+        let kept = first(&conn, "SELECT slot FROM fence WHERE id = 1", &[]).expect("read");
+        assert_eq!(kept, Some(Value::Text("blue".into())));
+    }
+
+    #[test]
+    fn open_repairs_an_old_fence_table_and_leaves_a_missing_one_alone() {
+        let db = drive(turso::Builder::new_local(":memory:").build()).expect("db");
+        let conn = db.connect().expect("conn");
+        ensure_fence_shape(&conn).expect("no table is fine");
+        assert!(!table_exists(&conn, "fence").expect("read"), "nothing is created");
+        control(
+            &conn,
+            "CREATE TABLE fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+        )
+        .expect("old shape");
+        ensure_fence_shape(&conn).expect("repair");
+        control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").expect("column is there");
+    }
+
+    /// The unit test above calls the helper; this one proves `Server::open` calls it, through a
+    /// real close and reopen of an encrypted file.
+    #[test]
+    fn a_reopened_server_repairs_an_old_fence_table() {
+        use sha2::{Digest as _, Sha256};
+        let dir = std::env::temp_dir().join(format!("plasma-core-fence-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test dir");
+        // removed on every exit, a failed assert included
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("bus.db").to_string_lossy().into_owned();
+        // derived per run, never a committed key
+        let mut h = Sha256::new();
+        h.update(b"fence open test");
+        h.update(std::process::id().to_be_bytes());
+        h.update(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+                .to_be_bytes(),
+        );
+        let key = hex::encode(h.finalize());
+        let open = || {
+            Server::open(Config {
+                listen: "127.0.0.1:0".to_string(),
+                db_path: path.clone(),
+                cipher: Cipher::Aes256Gcm,
+                key: DbKey::from_hex(&key).expect("key"),
+                identities: Identities::Fixed(Keys::from_pairs(&[])),
+                database_name: "fence-open-test".to_string(),
+                max_streams: 1,
+                require_fence: false,
+            })
+            .expect("the server opens")
+        };
+        let server = open();
+        let conn = server.db.connect().expect("conn");
+        control(&conn, "DROP TABLE IF EXISTS fence").expect("drop");
+        control(
+            &conn,
+            "CREATE TABLE fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+        )
+        .expect("old shape");
+        control(&conn, "INSERT INTO fence(id, slot, epoch) VALUES (1, 'blue', 1)").expect("row");
+        assert!(control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").is_err());
+        drop(conn);
+        drop(server);
+
+        let server = open();
+        let conn = server.db.connect().expect("conn");
+        control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").expect("open added the column");
+        let kept = first(&conn, "SELECT slot FROM fence WHERE id = 1", &[]).expect("read");
+        assert_eq!(kept, Some(Value::Text("blue".into())));
+        drop(conn);
+        drop(server);
+    }
+
+    /// The failed-repair path that stops `Server::open`: a column that is missing and cannot be
+    /// added (a read-only or restored file) is an error, and a probe that failed for another
+    /// reason on a good table is not. The open path maps this error to `OpenError::Database`.
+    #[test]
+    fn a_repair_that_cannot_add_the_column_fails_and_a_false_alarm_does_not() {
+        use std::cell::Cell;
+        let refused = || Err(Error::new("PLASMA_CORE_UNAVAILABLE", "attempt to write a readonly database"));
+        assert!(
+            repair_column(|| false, refused).is_err(),
+            "still missing after a failed ALTER"
+        );
+        assert!(repair_column(|| true, || panic!("no ALTER on a good table")).is_ok());
+        assert!(repair_column(|| false, || Ok(())).is_ok(), "added");
+        let probes = Cell::new(0);
+        let flaky = || {
+            probes.set(probes.get() + 1);
+            probes.get() > 1
+        };
+        assert!(
+            repair_column(flaky, refused).is_ok(),
+            "the probe failed once; the column was there"
+        );
+        assert_eq!(probes.get(), 2);
     }
 }

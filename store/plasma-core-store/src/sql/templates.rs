@@ -104,6 +104,9 @@ pub const WIRE: &[&str] = &[
     "UPDATE queue SET lease_until = ?3 WHERE channel = ?1 AND msg_id = ?2",
     "UPDATE queue_f4 SET ever_held = 1 WHERE channel = ?1 AND msg_id = ?2",
     "UPDATE queue_f4 SET strikes = strikes + 1 WHERE channel = ?1 AND msg_id = ?2",
+    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'fence'",
+    "SELECT slot, epoch FROM fence WHERE id = 1",
+    "SELECT flipback_used_at FROM fence WHERE id = 1 AND flipback_used_at IS NOT NULL",
 ];
 
 /// Statements only an in-process backend issues: the pragmas a connection sets for itself, the

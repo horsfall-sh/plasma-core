@@ -2,6 +2,11 @@
 //!
 //!   plasma-core-quiesce quiesce   --slot blue|green --session HEX32 --until UNIX
 //!   plasma-core-quiesce unquiesce --slot blue|green --session HEX32
+//!   plasma-core-quiesce advance   --slot blue|green --epoch N
+//!
+//! `advance` hands the store fence to `--slot`. Send it to the ACTIVE slot, with the epoch
+//! that slot's `info` reports. Its ok line also carries `"epoch"`, the new one. An error
+//! leaves the outcome unknown: read `info` before anything else.
 //!
 //! The switch identity comes from PLASMA_CORE_SWITCH_URL, PLASMA_CORE_SWITCH_BUS_ID,
 //! PLASMA_CORE_SWITCH_NAME and PLASMA_CORE_SWITCH_KEYS (a key directory). Prints one JSON
@@ -27,20 +32,30 @@ fn flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("{name} is required"))
 }
 
-/// `(until, drain_ms)`, both 0 for unquiesce.
-fn run(args: &[String]) -> Result<(u64, u64), String> {
+/// `(until, drain_ms, epoch)`: the first two are 0 unless quiescing, `epoch` only for advance.
+fn run(args: &[String]) -> Result<(u64, u64, Option<u64>), String> {
     let op = args.first().map(String::as_str).unwrap_or("");
     let slot = flag(args, "--slot")?.to_string();
-    let mut session = [0u8; 16];
-    hex::decode_to_slice(flag(args, "--session")?, &mut session).map_err(|e| format!("--session: {e}"))?;
+    let session = || -> Result<[u8; 16], String> {
+        let mut session = [0u8; 16];
+        hex::decode_to_slice(flag(args, "--session")?, &mut session).map_err(|e| format!("--session: {e}"))?;
+        Ok(session)
+    };
     let call = match op {
         "quiesce" => Args::Quiesce {
             slot,
-            session,
+            session: session()?,
             until: flag(args, "--until")?.parse().map_err(|e| format!("--until: {e}"))?,
         },
-        "unquiesce" => Args::Unquiesce { slot, session },
-        _ => return Err("usage: plasma-core-quiesce quiesce|unquiesce".into()),
+        "unquiesce" => Args::Unquiesce {
+            slot,
+            session: session()?,
+        },
+        "advance" => Args::Advance {
+            slot,
+            epoch: flag(args, "--epoch")?.parse().map_err(|e| format!("--epoch: {e}"))?,
+        },
+        _ => return Err("usage: plasma-core-quiesce quiesce|unquiesce|advance".into()),
     };
     let keys = Keys::load(Path::new(&env("PLASMA_CORE_SWITCH_KEYS")?)).map_err(|e| e.to_string())?;
     let now = SystemTime::now()
@@ -60,18 +75,26 @@ fn run(args: &[String]) -> Result<(u64, u64), String> {
         return Err("result is not a map".into());
     };
     if op == "unquiesce" {
-        return Ok((0, 0));
+        return Ok((0, 0, None));
+    }
+    if op == "advance" {
+        let epoch = bus::uint(&m, 1, "epoch").map_err(|e| e.to_string())?;
+        return Ok((0, 0, Some(epoch)));
     }
     Ok((
         bus::uint(&m, 1, "until").map_err(|e| e.to_string())?,
         bus::uint(&m, 4, "drain_ms").map_err(|e| e.to_string())?,
+        None,
     ))
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
-        Ok((until, drain_ms)) => println!(r#"{{"ok":true,"until":{until},"drain_ms":{drain_ms},"error":""}}"#),
+        Ok((until, drain_ms, epoch)) => {
+            let epoch = epoch.map(|e| format!(r#","epoch":{e}"#)).unwrap_or_default();
+            println!(r#"{{"ok":true,"until":{until},"drain_ms":{drain_ms},"error":""{epoch}}}"#)
+        }
         Err(error) => {
             // The text may hold bus-supplied bytes: keep only what needs no JSON escape.
             let safe: String = error

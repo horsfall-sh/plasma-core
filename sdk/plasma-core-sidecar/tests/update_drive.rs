@@ -12,7 +12,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 mod common;
 
-use plasma_core_sidecar::quiesce::{Gate, Plan};
+use plasma_core_sidecar::quiesce::{Deferred, Gate, Plan};
 use plasma_core_sidecar::selfupdate::{
     ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ExecPlan, FileId, UpdateError,
     hash_fd, read_carry,
@@ -176,7 +176,13 @@ fn an_upgrade_runs_steps_one_to_six_and_hands_over() {
     // The exec failed: the name is the old bytes again, so is the .bak, and the gate is open.
     assert_eq!(fs::read(&exe).unwrap(), old_bytes);
     assert_eq!(fs::read(d.0.join("x-sidecar.0.0.1.bak")).unwrap(), old_bytes);
-    assert!(!new.exists(), "the .new was renamed over the name");
+    // The .new was renamed over the name, then the name was restored; the new bytes are kept
+    // under their old name so a retry finds them.
+    assert_eq!(
+        fs::read(&new).unwrap(),
+        fs::read(env!("CARGO_BIN_EXE_plasma-core-sidecar")).unwrap(),
+        "the new bytes are re-linked at the .new"
+    );
     gate.quiesce(&Plan::default(), || true)
         .expect("the gate was resumed, so it can quiesce again");
 }
@@ -215,6 +221,29 @@ fn a_downgrade_is_refused_unless_it_is_a_rollback() {
         |_, _| UpdateError::Exec(std::io::Error::other("stand-in")),
     );
     assert!(matches!(r, Refused::Update(UpdateError::Exec(_))), "{r}");
+}
+
+#[test]
+fn the_running_version_is_refused_even_as_a_rollback() {
+    let d = Dir::new("same");
+    let exe = exe_in(&d);
+    let before = fs::read(&exe).unwrap();
+    let (new, sha) = new_bin(&d);
+    let f = fds(&d);
+    let h = host(&exe, NEW, &f);
+    let gate = Gate::new(None);
+    for rollback in [false, true] {
+        let r = drive(
+            &req(&new, sha, NEW, rollback),
+            &h,
+            &gate,
+            &Plan::default(),
+            || true,
+            |_, _| panic!("no exec for the running version"),
+        );
+        assert!(matches!(r, Refused::SameVersion { .. }), "{r}");
+    }
+    assert_eq!(fs::read(&exe).unwrap(), before, "nothing installed");
 }
 
 #[test]
@@ -312,6 +341,54 @@ fn an_open_journal_defers_without_installing_and_reopens() {
     gate.quiesce(&Plan::default(), || true).expect("serving again");
 }
 
+#[test]
+fn a_second_update_while_one_is_in_flight_is_deferred_busy() {
+    let d = Dir::new("flight");
+    let exe = exe_in(&d);
+    let (new, sha) = new_bin(&d);
+    let f = fds(&d);
+    let h = host(&exe, "0.0.1", &f);
+    let gate = Gate::new(None);
+    let (in_idle, idle_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    // a `Receiver` is not `Sync`; the scoped thread borrows it
+    let go_rx = std::sync::Mutex::new(go_rx);
+    std::thread::scope(|sc| {
+        let first = sc.spawn(|| {
+            drive(
+                &req(&new, sha, NEW, false),
+                &h,
+                &gate,
+                &Plan::default(),
+                || {
+                    // Step 5.3: parked here, with the slot held.
+                    in_idle.send(()).unwrap();
+                    go_rx.lock().unwrap().recv().unwrap();
+                    false
+                },
+                |_, _| panic!("the journal is not idle"),
+            )
+        });
+        idle_rx.recv().unwrap();
+        // A second drive, and a bare quiesce, are both turned away at once.
+        let r = drive(
+            &req(&new, sha, NEW, false),
+            &h,
+            &gate,
+            &Plan::default(),
+            || true,
+            |_, _| panic!("no exec for a second update"),
+        );
+        assert!(matches!(r, Refused::Deferred(Deferred::Busy)), "{r}");
+        assert_eq!(gate.quiesce(&Plan::default(), || true).unwrap_err(), Deferred::Busy);
+        go_tx.send(()).unwrap();
+        assert!(matches!(first.join().unwrap(), Refused::Deferred(Deferred::Journal)));
+    });
+    // The slot is free again.
+    gate.quiesce(&Plan::default(), || true)
+        .expect("single-flight slot released");
+}
+
 mod request_and_client {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
@@ -343,52 +420,95 @@ mod request_and_client {
         assert!(with("rollback", true.into()).unwrap().rollback);
     }
 
-    /// A stub socket: answers each connection with the next canned line, or closes on `None`.
-    fn stub(d: &Dir, answers: Vec<Option<&'static str>>) -> (PathBuf, std::thread::JoinHandle<usize>) {
+    /// A stub socket. An update request gets the next canned line, or is closed on `None` (or
+    /// when the lines run out). A `bus_whoami` gets `{version}` if `whoami` is set, else is
+    /// closed. Serves until the test process ends; the counter is the update requests seen.
+    fn stub(
+        d: &Dir,
+        answers: Vec<Option<&'static str>>,
+        whoami: Option<&'static str>,
+    ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let path = d.0.join("stub.sock");
         let l = UnixListener::bind(&path).unwrap();
-        let h = std::thread::spawn(move || {
-            let mut seen = 0;
-            for a in answers {
-                let (s, _) = l.accept().unwrap();
+        let seen = std::sync::Arc::new(AtomicUsize::new(0));
+        let n = seen.clone();
+        std::thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            while let Ok((s, _)) = l.accept() {
                 let mut line = String::new();
-                BufReader::new(&s).read_line(&mut line).unwrap();
-                assert!(line.contains("sidecar.update"), "{line}");
-                seen += 1;
-                if let Some(a) = a {
+                if BufReader::new(&s).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let reply = if line.contains("bus_whoami") {
+                    whoami.map(|v| {
+                        format!(r#"{{"jsonrpc":"2.0","id":2,"result":{{"structuredContent":{{"version":"{v}"}}}}}}"#)
+                    })
+                } else {
+                    assert!(line.contains("sidecar.update"), "{line}");
+                    n.fetch_add(1, Ordering::SeqCst);
+                    answers.next().flatten().map(str::to_string)
+                };
+                if let Some(a) = reply {
                     (&s).write_all(format!("{a}\n").as_bytes()).unwrap();
                 }
             }
-            seen
         });
-        (path, h)
+        (path, seen)
+    }
+
+    fn count(c: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        c.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     const BUSY: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"update deferred: busy (a journal transaction is open)"}}"#;
     const NO: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"UPDATE REFUSED: nope"}}"#;
 
     #[test]
-    fn a_deferral_is_retried_and_a_closed_connection_means_handed_over() {
+    fn a_deferral_is_retried_and_a_closed_connection_is_a_handover_only_if_the_new_version_answers() {
         let d = Dir::new("cli-ok");
-        let (sock, h) = stub(&d, vec![Some(BUSY), Some(BUSY), None]);
-        let out = client(&sock, &serde_json::json!({}), 5, Duration::from_millis(10)).unwrap();
+        let (sock, seen) = stub(&d, vec![Some(BUSY), Some(BUSY), None], Some("1.2.3"));
+        let p = serde_json::json!({"version": "1.2.3"});
+        let out = client(&sock, &p, 5, Duration::from_millis(10)).unwrap();
         assert_eq!(out, Outcome::HandedOver);
-        assert_eq!(h.join().unwrap(), 3);
+        assert_eq!(count(&seen), 3);
+    }
+
+    #[test]
+    fn a_closed_connection_with_no_new_version_is_an_error_not_a_handover() {
+        // The sidecar dropped this connection (the connection cap) and is still the old version.
+        let d = Dir::new("cli-old");
+        let (sock, seen) = stub(&d, vec![None], Some("1.0.0"));
+        let p = serde_json::json!({"version": "1.2.3"});
+        let e = client(&sock, &p, 5, Duration::from_millis(10)).unwrap_err();
+        assert!(e.contains("not confirmed") && e.contains("1.0.0"), "{e}");
+        assert_eq!(count(&seen), 1, "no second update request");
+
+        // Nothing answers whoami at all.
+        let d = Dir::new("cli-dead");
+        let (sock, _) = stub(&d, vec![None], None);
+        let e = client(&sock, &p, 5, Duration::from_millis(10)).unwrap_err();
+        assert!(e.contains("not confirmed"), "{e}");
+
+        // No version to confirm against: never a silent success.
+        let d = Dir::new("cli-nover");
+        let (sock, _) = stub(&d, vec![None], Some("1.2.3"));
+        assert!(client(&sock, &serde_json::json!({}), 5, Duration::from_millis(10)).is_err());
     }
 
     #[test]
     fn any_other_refusal_is_final_and_deferrals_are_bounded() {
         let d = Dir::new("cli-no");
-        let (sock, h) = stub(&d, vec![Some(NO)]);
+        let (sock, seen) = stub(&d, vec![Some(NO)], None);
         let out = client(&sock, &serde_json::json!({}), 5, Duration::from_millis(10)).unwrap();
         assert_eq!(out, Outcome::Refused("UPDATE REFUSED: nope".into()));
-        assert_eq!(h.join().unwrap(), 1);
+        assert_eq!(count(&seen), 1);
 
         let d = Dir::new("cli-busy");
-        let (sock, h) = stub(&d, vec![Some(BUSY), Some(BUSY)]);
+        let (sock, seen) = stub(&d, vec![Some(BUSY), Some(BUSY)], None);
         let out = client(&sock, &serde_json::json!({}), 2, Duration::from_millis(10)).unwrap();
         assert!(matches!(out, Outcome::Refused(m) if m.starts_with("update deferred")));
-        assert_eq!(h.join().unwrap(), 2);
+        assert_eq!(count(&seen), 2);
     }
 }
 

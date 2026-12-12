@@ -346,8 +346,26 @@ pub trait LedgerStore {
         first: (Hash, Vec<u8>),
         second: (Hash, Vec<u8>),
     ) -> Result<u64, StoreError>;
+    /// A-167: one entry on `expected_head` AND the store fence advanced to `slot` from `epoch`,
+    /// in ONE store transaction with the advance last. If either does not happen, neither does.
+    /// A head that moved is `CasConflict`; an advance that moves nothing is `Unavailable`, so
+    /// no caller retries it as a lost race. Required, as [`LedgerStore::append_pair`] is.
+    /// Returns the entry's index.
+    async fn append_advancing(
+        &mut self,
+        expected_head: Option<Hash>,
+        entry: (Hash, Vec<u8>),
+        slot: &str,
+        epoch: u64,
+    ) -> Result<u64, StoreError>;
     async fn get(&self, index: u64) -> Result<Option<(Hash, Vec<u8>)>, StoreError>;
     async fn range(&self, from: u64, to: u64) -> Result<Vec<(u64, Hash, Vec<u8>)>, StoreError>;
+    /// A-167: the store fence as (active slot, epoch); `None` when it was never armed. A store
+    /// that cannot be asked is an error, never `None`.
+    async fn active_fence(&self) -> Result<Option<(String, u64)>, StoreError>;
+    /// A-167: when the driver store token last moved the fence back; `None` if it did not since
+    /// the last forward advance, or the fence was never armed.
+    async fn fence_flipback_at(&self) -> Result<Option<i64>, StoreError>;
     /// The stored checkpoint note (§10.3), if any.
     async fn checkpoint(&self) -> Result<Option<Vec<u8>>, StoreError>;
     /// Replace the stored checkpoint note, compare-and-set (Q3-26): `expected_prev` is the note

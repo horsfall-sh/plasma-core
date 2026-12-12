@@ -21,6 +21,9 @@ re-assert the same session every 10 s; unquiesce when done; use the returned `un
 **Gate:** while a slot has a row in force, that slot's backend answers every op except `info`,
 `quiesce`, `unquiesce` with `store_unavailable` "quiesced", retry_after 1, HTTP 503. The refusal
 comes before authentication: nothing is written. `/v1/info` shows `quiesced`, `quiesce_until`.
+A slotted backend on an armed store also shows `fence_slot`, `fence_epoch` (the active slot and
+epoch). Both are absent when unarmed, or when the store refuses the read (a token without
+`fence:read` and `sqlite_schema:read`).
 
 | code | detail | HTTP |
 |---|---|---|
@@ -64,6 +67,15 @@ journal, one per caller key: `{1: high_water, 2: [ {1: session bstr16, 2: start,
 the session id (32 hex), `until-<unix s>` (the granted end; for `unquiesce`, the time of the
 release). If the entry cannot be written the op answers the store error although the slot row
 changed: the driver treats that as a failure and flips back; the grant lapses within 30 s.
+
+## Advance (store fence hand-over)
+
+Op `advance`, args `{1: slot tstr (takes over), 2: epoch uint (fence epoch the signer read)}`,
+switchers only, answered on a held slot. The serving process appends one ledger entry (`ev`
+`failover`, labels `advance`, `slot-<to>`, `epoch-<epoch+1>`) and advances the fence in the same
+transaction, advance last. Result `{1: epoch+1}`. A stale epoch or an already active target is
+`store_unavailable` with nothing appended; its own slot is `conflict`. No session is required,
+because a flip back is asked of the new slot, which is not quiesced.
 
 ## Info read: public trust values (ee293b40a74b)
 

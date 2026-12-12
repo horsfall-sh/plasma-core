@@ -23,6 +23,9 @@ type BackendInfo struct {
 	StoreSchema  *int    `json:"store_schema"`
 	Quiesced     *bool   `json:"quiesced"`
 	Build        *string `json:"build"`
+	// The store fence row (A-167). Absent while the fence is not armed.
+	FenceSlot  *string `json:"fence_slot"`
+	FenceEpoch *uint64 `json:"fence_epoch"`
 	Trust
 }
 
@@ -40,7 +43,10 @@ type Driver struct {
 	// Quiesce holds the live slot. A nil Quiesce stops
 	// the swap: the single-writer rule (A-139 S5) is not optional.
 	Quiesce func(ctx context.Context, slot string) (Hold, error)
-	Log     func(Result)
+	// StoreFlipback moves the fence with the driver store token when the new slot
+	// cannot. Nil: no token, and a person is rung.
+	StoreFlipback func(ctx context.Context, to string, epoch uint64) error
+	Log           func(Result)
 	// FailAfterOldGone makes Swap fail once the old slot is deleted, so that a
 	// rehearsal can time the flip back. main sets it for a shadow apply only.
 	FailAfterOldGone bool
@@ -196,8 +202,26 @@ func (d *Driver) servedBy(ctx context.Context, slot string) error {
 	return nil
 }
 
+// row reads the store fence row through whichever of the slots answers.
+func (d *Driver) row(ctx context.Context, slots ...string) (string, uint64, error) {
+	var errs []error
+	for _, slot := range slots {
+		in, err := d.PodInfo(ctx, slot)
+		if err == nil && (in.FenceSlot == nil || in.FenceEpoch == nil) {
+			err = fmt.Errorf("%s reports no fence row", slot)
+		}
+		if err == nil {
+			return *in.FenceSlot, *in.FenceEpoch, nil
+		}
+		errs = append(errs, err)
+	}
+	return "", 0, fmt.Errorf("UNREADABLE fence row: %w", errors.Join(errs...))
+}
+
 // Swap runs S4 steps 1 to 6 from slot `from` to the other one. check decides
 // whether the target may take traffic. Any failure after the flip flips back.
+// The store fence is handed to the target before the flip, so the route follows the
+// row (A-167). An unarmed fence is refused.
 // It returns the time from the quiesce to the first answer from the new slot.
 func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle BackendInfo, to string) error) (time.Duration, error) {
 	to := other(from)
@@ -211,6 +235,10 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	if err != nil {
 		return 0, err
 	}
+	if live.FenceSlot == nil || live.FenceEpoch == nil || *live.FenceSlot != from {
+		return 0, fmt.Errorf("the store fence is not armed for %s: refusing to swap (A-167)", from)
+	}
+	epoch := *live.FenceEpoch
 	// Whatever is already there was not made by this run: leave it alone.
 	if err := d.stopped(ctx, to); err != nil {
 		return 0, fmt.Errorf("the idle slot must be absent before a swap: %w", err)
@@ -249,6 +277,32 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	if err := hold.Check(); err != nil {
 		return flipBack(err)
 	}
+	advanceErr := hold.Advance(ctx, to, epoch)
+	// The answer may be lost or wrong: only the row says who can write.
+	slot, now, err := d.row(context.WithoutCancel(ctx), to, from)
+	switch {
+	case err == nil && slot == from && now == epoch:
+		if advanceErr == nil {
+			advanceErr = errors.New("the row did not move")
+		}
+		out, back := flipBack(fmt.Errorf("fence not handed to %s: %w", to, advanceErr))
+		// An advance still in flight could land after the read above. If it did, the flip back
+		// has already stopped `to` while the row names it: the fence is on a slot with no pods.
+		// This path does not send the store flipback (the old slot is not confirmed running, so
+		// a hand-back would fence nobody); a person restarts `to`, or flips back with the driver
+		// token inside its 900 s window, per the message.
+		if slot, _, err := d.row(context.WithoutCancel(ctx), from); err != nil || slot != from {
+			back = errors.Join(back, err, d.fencedManual("the advance may have landed late: the new slot was already stopped and the fence row names it; start it again, or run the store flipback within 900 s of the advance"))
+		}
+		return out, back
+	case err != nil || slot != to || now != epoch+1:
+		return 0, errors.Join(advanceErr, err, hold.Release(),
+			d.fencedManual(fmt.Sprintf("the fence row after the advance is unknown or unexpected: slot %q epoch %d", slot, now)))
+	}
+	hold.HandedOver()
+	flipBack = func(cause error) (time.Duration, error) {
+		return 0, d.handBack(context.WithoutCancel(ctx), from, hold, epoch+1, cause)
+	}
 	if err := d.flip(ctx, to); err != nil {
 		return flipBack(err)
 	}
@@ -260,7 +314,7 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	if err := hold.Check(); err != nil {
 		return flipBack(err)
 	}
-	// The old slot stops before its quiesce is released, so it never writes again.
+	// The old slot is fenced; it is stopped before the quiesce is released all the same.
 	if err := d.stop(ctx, from); err != nil {
 		return flipBack(err)
 	}
@@ -273,11 +327,76 @@ func (d *Driver) Swap(ctx context.Context, from string, check func(live, idle Ba
 	if err := hold.Check(); err != nil {
 		return flipBack(err)
 	}
-	// A release error means the quiesce had a gap or its end is unconfirmed.
+	// The new slot is the only writer: an unconfirmed release is no reason to go back.
 	if err := hold.Release(); err != nil {
-		return flipBack(err)
+		d.say(err.Error())
 	}
 	return took, nil
+}
+
+// handBack is the flip back after the fence moved to the new slot. The old slot is
+// started first (it starts fenced), then the new slot, the active one, is asked to
+// advance back. The route goes to the old slot only once the row names it. If that
+// fails, nothing is deleted and the route stays with the row.
+func (d *Driver) handBack(ctx context.Context, from string, hold Hold, epoch uint64, cause error) error {
+	to := other(from)
+	routeErr := d.flip(ctx, to)
+	var startErr, advanceErr error
+	ready := func() error {
+		if startErr = d.ensure(ctx, from, d.RestoreFile); startErr != nil {
+			return startErr
+		}
+		_, err := d.PodInfo(ctx, from)
+		return err
+	}
+	stay := func(err error) error {
+		return errors.Join(cause, routeErr, startErr, advanceErr, err, hold.Release(),
+			d.fencedManual(fmt.Sprintf("the fence was not handed back; %s is still the writer", to)))
+	}
+	if err := d.wait(from+" ready", ready); err != nil {
+		return stay(err)
+	}
+	// A resend with a used epoch changes nothing, so asking again is safe.
+	handed := func() error {
+		advanceErr = hold.Advance(ctx, from, epoch)
+		slot, now, err := d.row(ctx, to, from)
+		// The row still names the new slot: it did not hand over, so the driver token does.
+		if err == nil && slot == to && now == epoch && d.StoreFlipback != nil {
+			advanceErr = errors.Join(advanceErr, d.StoreFlipback(ctx, from, epoch))
+			slot, now, err = d.row(ctx, to, from)
+		}
+		if err != nil {
+			return err
+		}
+		if slot != from || now != epoch+1 {
+			return fmt.Errorf("fence row names %s at epoch %d", slot, now)
+		}
+		return nil
+	}
+	if err := d.wait("fence back on "+from, handed); err != nil {
+		return stay(err)
+	}
+	flipErr := d.flip(ctx, from)
+	// The new slot is fenced now: if it will not stop, it still cannot write.
+	stopErr := d.stop(ctx, to)
+	goneErr := d.wait(to+" gone", func() error { return d.stopped(ctx, to) })
+	if err := d.wait("service back on "+from, func() error { return d.servedBy(ctx, from) }); err != nil {
+		return errors.Join(cause, flipErr, stopErr, goneErr, err, hold.Release(),
+			d.fencedManual("the fence is back on "+from+" but the Service does not answer from it"))
+	}
+	if goneErr != nil {
+		goneErr = fmt.Errorf("%s is fenced but still present, delete it: %w", to, errors.Join(stopErr, goneErr))
+	}
+	return errors.Join(fmt.Errorf("FLIPPED BACK to %s: %w", from, cause), goneErr, hold.Release())
+}
+
+// fencedManual is the way out once the fence row, not this tool, decides.
+func (d *Driver) fencedManual(state string) error {
+	return fmt.Errorf(`SWITCH NEEDS A PERSON. RING orchestrator URGENT NOW (this tool does not send it).
+%s
+The route follows the fence row: read fence_slot from /v1/info of a slot pod, then
+  kubectl -n %s patch service %s --type=merge -p '{"spec":{"selector":{"%s":"<fence_slot>"}}}'
+Delete no slot that fence_slot names.`, state, d.Run.Namespace, d.Run.Service, slotLabel)
 }
 
 // flipBack routes to the old slot, stops the new one, then starts and unquiesces

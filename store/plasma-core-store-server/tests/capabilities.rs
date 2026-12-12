@@ -197,6 +197,9 @@ fn every_statement_the_server_serves_has_the_grants_this_table_names() {
         ("SELECT hash, bytes FROM ledger WHERE idx = ?1", &["ledger:read"]),
         ("SELECT hash, bytes FROM registry_log WHERE subject = ?1 ORDER BY idx", &["registry_log:read"]),
         ("SELECT idx, hash FROM ledger ORDER BY idx DESC LIMIT 1", &["ledger:read"]),
+        ("SELECT slot, epoch FROM fence WHERE id = 1", &["fence:read"]),
+        ("SELECT flipback_used_at FROM fence WHERE id = 1 AND flipback_used_at IS NOT NULL", &["fence:read"]),
+        ("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'fence'", &["sqlite_schema:read"]),
         ("SELECT idx, hash FROM registry_log WHERE subject = ?1 ORDER BY idx DESC LIMIT 1", &["registry_log:read"]),
         ("SELECT idx, hash, bytes FROM ledger WHERE idx >= ?1 AND idx < ?2 ORDER BY idx", &["ledger:read"]),
         ("SELECT last_step, last_hash FROM heads WHERE txn = ?1", &["heads:read"]),
@@ -300,14 +303,15 @@ fn every_statement_the_server_serves_has_the_grants_this_table_names() {
     let role: Vec<String> = allowlist.bus_role().iter().map(|g| g.to_string()).collect();
     assert_eq!(
         role.len(),
-        2 * tables + 3,
-        "a read and a write per table (the indexes are not tables), tx, schema, fence:write"
+        2 * tables + 5,
+        "a read and a write per table (the indexes are not tables), tx, schema, fence:read, fence:write, \
+         sqlite_schema:read"
     );
     assert!(role.contains(&"tx".to_string()) && role.contains(&"schema".to_string()));
     assert_eq!(
         role.iter().filter(|g| g.ends_with(":read")).count(),
-        tables,
-        "the bus reads every table it has"
+        tables + 2,
+        "the bus reads every table it has, plus fence and sqlite_schema (not in SCHEMA)"
     );
 }
 
