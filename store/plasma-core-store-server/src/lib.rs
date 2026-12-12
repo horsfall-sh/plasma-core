@@ -1115,4 +1115,61 @@ mod fence_state_tests {
         ensure_fence_shape(&conn).expect("repair");
         control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").expect("column is there");
     }
+
+    /// The unit test above calls the helper; this one proves `Server::open` calls it, through a
+    /// real close and reopen of an encrypted file.
+    #[test]
+    fn a_reopened_server_repairs_an_old_fence_table() {
+        use sha2::{Digest as _, Sha256};
+        let dir = std::env::temp_dir().join(format!("plasma-core-fence-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let path = dir.join("bus.db").to_string_lossy().into_owned();
+        // derived per run, never a committed key
+        let mut h = Sha256::new();
+        h.update(b"fence open test");
+        h.update(std::process::id().to_be_bytes());
+        h.update(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+                .to_be_bytes(),
+        );
+        let key = hex::encode(h.finalize());
+        let open = || {
+            Server::open(Config {
+                listen: "127.0.0.1:0".to_string(),
+                db_path: path.clone(),
+                cipher: Cipher::Aes256Gcm,
+                key: DbKey::from_hex(&key).expect("key"),
+                identities: Identities::Fixed(Keys::from_pairs(&[])),
+                database_name: "fence-open-test".to_string(),
+                max_streams: 1,
+                require_fence: false,
+            })
+            .expect("the server opens")
+        };
+        let server = open();
+        let conn = server.db.connect().expect("conn");
+        control(&conn, "DROP TABLE IF EXISTS fence").expect("drop");
+        control(
+            &conn,
+            "CREATE TABLE fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER)",
+        )
+        .expect("old shape");
+        control(&conn, "INSERT INTO fence(id, slot, epoch) VALUES (1, 'blue', 1)").expect("row");
+        assert!(control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").is_err());
+        drop(conn);
+        drop(server);
+
+        let server = open();
+        let conn = server.db.connect().expect("conn");
+        control(&conn, "UPDATE fence SET flipback_used_at = 5 WHERE id = 1").expect("open added the column");
+        let kept = first(&conn, "SELECT slot FROM fence WHERE id = 1", &[]).expect("read");
+        assert_eq!(kept, Some(Value::Text("blue".into())));
+        drop(conn);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
