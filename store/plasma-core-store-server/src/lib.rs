@@ -196,6 +196,11 @@ impl Server {
             "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER, flipback_used_at INTEGER)",
         )?;
         ensure_fence_columns(&conn)?;
+        // arming may be the first thing to touch a new database: the epoch read and the marker need `meta`
+        control(
+            &conn,
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value NOT NULL)",
+        )?;
         control(&conn, "BEGIN IMMEDIATE")?;
         let done = (|| {
             let used = first(

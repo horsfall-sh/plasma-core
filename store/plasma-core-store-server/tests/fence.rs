@@ -261,6 +261,16 @@ fn a_stamp_on_a_fresh_required_store_says_fenced() {
     }
 }
 
+/// Arming a database that has no `meta` table yet creates it instead of failing closed.
+#[test]
+fn arming_a_database_without_meta_creates_it() {
+    let w = world_requiring_fence("fence_arm_no_meta");
+    w.server.fence_arm("blue", 1).expect("arm on a database with no tables");
+    w.apply_schema();
+    assert_eq!(write(&w, &token(&w, Some("blue")), 1).error(), None);
+    assert_eq!(write(&w, &token(&w, Some("green")), 2).code(), Some("fenced"));
+}
+
 #[test]
 fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
     let (w, _, green) = armed("fence_pipeline_batch");
