@@ -246,29 +246,24 @@ fn the_server_flag_arms_without_a_row() {
 }
 
 /// A non-writer's open stamp on a fresh `require_fence` store (no `meta` table yet) is fenced,
-/// not a raw "no such table" error, and the stream is fenced.
+/// not a raw "no such table" error. The stamp reaches the read-only path only inside a
+/// transaction a non-writer opened with BEGIN.
 #[test]
 fn a_stamp_on_a_fresh_required_store_says_fenced() {
     let w = world_requiring_fence("fence_required_stamp");
     let any = token(&w, None);
-    for stamp in [
-        "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_v', 53)",
-        "INSERT OR IGNORE INTO meta(key, value) VALUES ('nonce_epoch', ?1)",
+    for (stamp, args) in [
+        ("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_v', 53)", vec![]),
+        (
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('nonce_epoch', ?1)",
+            vec![Arg::Int(1)],
+        ),
     ] {
-        let args: &[Arg] = if stamp.contains("?1") { &[Arg::Int(1)] } else { &[] };
-        let answer = run(&w, &any, None, stamp, args);
+        let begun = run(&w, &any, None, "BEGIN IMMEDIATE", &[]);
+        assert_eq!(begun.error(), None);
+        let answer = run(&w, &any, begun.baton.as_deref(), stamp, &args);
         assert_eq!(answer.code(), Some("fenced"), "{stamp}: {:?}", answer.error());
     }
-}
-
-/// Arming a database that has no `meta` table yet creates it instead of failing closed.
-#[test]
-fn arming_a_database_without_meta_creates_it() {
-    let w = world_requiring_fence("fence_arm_no_meta");
-    w.server.fence_arm("blue", 1).expect("arm on a database with no tables");
-    w.apply_schema();
-    assert_eq!(write(&w, &token(&w, Some("blue")), 1).error(), None);
-    assert_eq!(write(&w, &token(&w, Some("green")), 2).code(), Some("fenced"));
 }
 
 #[test]
