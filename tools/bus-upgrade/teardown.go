@@ -32,14 +32,22 @@ func (d *Driver) Teardown(ctx context.Context, st State) error {
 	if st.Phase != "applied" && st.Phase != "rolled-back" && st.Phase != "torn-down" {
 		return fmt.Errorf("teardown needs a finished swap, state is %q", st.Phase)
 	}
+	// After an apply traffic is on To and From is idle. After a rollback it is
+	// the other way round: traffic is back on From and the slot the rollback
+	// removed from service is To. The record's Objects entry names that idle
+	// slot in both cases (it is the slot that was live when the swap began).
+	wantLive, idle := st.To, st.From
+	if st.Phase == "rolled-back" {
+		wantLive, idle = st.From, st.To
+	}
 	live, err := d.LiveSlot(ctx)
 	if err != nil {
 		return err
 	}
-	if live != st.To || live == st.From {
-		return fmt.Errorf("live slot is %s, the record says %s: not deleting", live, st.To)
+	if live != wantLive || live == idle {
+		return fmt.Errorf("live slot is %s, the record says %s: not deleting", live, wantLive)
 	}
-	if len(st.Objects) != 1 || st.Objects[0].Kind != "spinapp" || st.Objects[0].Name != d.Run.App(st.From) {
+	if len(st.Objects) != 1 || st.Objects[0].Kind != "spinapp" || st.Objects[0].Name != d.Run.App(idle) {
 		return fmt.Errorf("the state file does not name the idle backend: not deleting")
 	}
 	want := st.Objects[0]
@@ -54,10 +62,10 @@ func (d *Driver) Teardown(ctx context.Context, st State) error {
 	if gone, err := absent(); err != nil || gone {
 		return err
 	}
-	if err := d.noPods(ctx, st.From); err != nil {
+	if err := d.noPods(ctx, idle); err != nil {
 		return err
 	}
-	got, err := d.Record(ctx, st.From)
+	got, err := d.Record(ctx, idle)
 	if err != nil {
 		return err
 	}
