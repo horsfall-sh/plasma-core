@@ -80,8 +80,8 @@ func TestTeardownAfterRollback(t *testing.T) {
 		ok      bool
 	}{
 		"deletes the slot the rollback left idle": {live: "blue", objects: rolled.Objects, deletes: 1, ok: true},
-		"the rolled-back-from slot is still live":  {live: "green", objects: rolled.Objects},
-		"record names the live slot":               {live: "blue", objects: []Object{{Kind: "spinapp", Name: "bus-blue", UID: "u1"}}},
+		"the rolled-back-from slot is still live": {live: "green", objects: rolled.Objects},
+		"record names the live slot":              {live: "blue", objects: []Object{{Kind: "spinapp", Name: "bus-blue", UID: "u1"}}},
 	} {
 		deletes := 0
 		exec := func(_ context.Context, _ string, args ...string) Read {
