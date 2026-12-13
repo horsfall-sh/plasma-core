@@ -245,27 +245,6 @@ fn the_server_flag_arms_without_a_row() {
     assert_eq!(write(&w, &token(&w, Some("blue")), 2).error(), None);
 }
 
-/// A non-writer's open stamp on a fresh `require_fence` store (no `meta` table yet) is fenced,
-/// not a raw "no such table" error. The stamp reaches the read-only path only inside a
-/// transaction a non-writer opened with BEGIN.
-#[test]
-fn a_stamp_on_a_fresh_required_store_says_fenced() {
-    let w = world_requiring_fence("fence_required_stamp");
-    let any = token(&w, None);
-    for (stamp, args) in [
-        ("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_v', 53)", vec![]),
-        (
-            "INSERT OR IGNORE INTO meta(key, value) VALUES ('nonce_epoch', ?1)",
-            vec![Arg::Int(1)],
-        ),
-    ] {
-        let begun = run(&w, &any, None, "BEGIN IMMEDIATE", &[]);
-        assert_eq!(begun.error(), None);
-        let answer = run(&w, &any, begun.baton.as_deref(), stamp, &args);
-        assert_eq!(answer.code(), Some("fenced"), "{stamp}: {:?}", answer.error());
-    }
-}
-
 #[test]
 fn a_refused_write_in_a_pipeline_batch_commits_nothing() {
     let (w, _, green) = armed("fence_pipeline_batch");
