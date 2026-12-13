@@ -480,3 +480,11 @@ func TestSwapKeepsASlotItDidNotCreate(t *testing.T) {
 		t.Fatalf("deleted: %q", f.calls)
 	}
 }
+
+func TestRevisionTakesNoArguments(t *testing.T) {
+	for _, args := range [][]string{{"revision", "x"}, {"revision", "--go=abc"}, {"revision", "a", "b"}} {
+		if err := run(context.Background(), args); err == nil || !strings.Contains(err.Error(), "revision takes no arguments") {
+			t.Errorf("%v: want the no-arguments refusal, got %v", args, err)
+		}
+	}
+}
