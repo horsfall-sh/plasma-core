@@ -826,8 +826,10 @@ impl Server {
             ReadOnlyClass::Table(name) => table_exists(&stream.conn, &name)?,
             ReadOnlyClass::Index(name) => index_exists(&stream.conn, &name)?,
             ReadOnlyClass::Stamp(key) => {
+                // a fresh store has no `meta` yet: that is "not stamped" (fenced), not a SQL error
                 let args = [Value::Text(key.into())];
-                first(&stream.conn, "SELECT 1 FROM meta WHERE key = ?1", &args)?.is_some()
+                table_exists(&stream.conn, "meta")?
+                    && first(&stream.conn, "SELECT 1 FROM meta WHERE key = ?1", &args)?.is_some()
             }
             ReadOnlyClass::Refuse => false,
         };
