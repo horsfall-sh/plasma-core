@@ -1166,9 +1166,12 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let fused = rrf_weighted(&[(knn, rp.knn_weight), (txt, rp.text_weight)], rp.rrf_k);
             let mut items: Vec<(f64, store::Record)> = Vec::new();
             for (key, base) in fused.into_iter().take(pool) {
-                if let Ok(rec) = store::fetch_record(&conn, &key).await {
-                    items.push((base, rec));
-                }
+                // Fail closed: a store error on a fused hit aborts the recall
+                // rather than silently dropping the record (W-10 K10-3 sibling).
+                let rec = store::fetch_record(&conn, &key)
+                    .await
+                    .map_err(|e| format!("recall fetch failed for {key}: {e}"))?;
+                items.push((base, rec));
             }
             let elected = elect(a.scope.as_str(), items, mode);
             let now = now_secs();
