@@ -46,6 +46,39 @@ func TestSameSpecs(t *testing.T) {
 	}
 }
 
+func TestSameSpecsSlotToken(t *testing.T) {
+	app := func(name, slot, tokenSecret string) string {
+		return fmt.Sprintf(`{"kind":"SpinApp","metadata":{"name":%q,"namespace":"shadow"},"spec":{"image":"i","replicas":1,`+
+			`"podLabels":{"plasma-core.io/slot":%q},"variables":[{"name":"slot","value":%q}],`+
+			`"runtimeConfig":{"sqliteDatabases":[{"name":"default","options":[{"name":"token","valueFrom":{"secretKeyRef":{"name":%q,"key":"token"}}}]}]}}}`,
+			name, slot, slot, tokenSecret)
+	}
+	rf, _, err := ParseRunFile([]byte(goodRun))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		live, manifest string
+		ok             bool
+	}{
+		"own token per slot": {"shadow-slot-blue-token", "shadow-slot-green-token", true},
+		"same token":         {"shadow-slot-blue-token", "shadow-slot-blue-token", false},
+		"other prefix":       {"shadow-slot-blue-token", "prod-slot-green-token", false},
+		"unnamed slot":       {"shadow-token", "shadow-slot-green-token", false},
+		"both unnamed":       {"shadow-token", "shadow-token", true},
+	} {
+		d := &Driver{Run: rf, Exec: func(_ context.Context, _ string, args ...string) Read {
+			if strings.Contains(strings.Join(args, " "), "--dry-run=server") {
+				return Read{Out: app("bus-green", "green", c.manifest)}
+			}
+			return Read{Out: app("bus-blue", "blue", c.live)}
+		}}
+		if _, err := d.SameSpecs(context.Background(), "blue", "m"); (err == nil) != c.ok {
+			t.Errorf("%s: err %v", name, err)
+		}
+	}
+}
+
 func TestShadowRolledBack(t *testing.T) {
 	good := State{Phase: "rolled-back", Namespace: "shadow", Image: "r/bus@sha256:aa", Tool: "t1"}
 	path := filepath.Join(t.TempDir(), "state.json")
