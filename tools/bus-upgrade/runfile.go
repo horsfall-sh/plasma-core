@@ -36,6 +36,11 @@ type RunFile struct {
 	AdminsPin  AdminsPin  `json:"admins_pin"`
 	// Pods ("namespace/pod") of an agent namespace that hold no sidecar journal.
 	NoSidecar []string `json:"pods_without_sidecar"`
+	// Controllers ("namespace/name") whose pods hold no sidecar journal. A pod is
+	// matched by its owning controller, never by its generated name: a Job pod by
+	// the Job, a ReplicaSet pod by the Deployment (the pod-template hash is dropped).
+	// A trailing "*" matches a name prefix (Jobs named with a timestamp).
+	NoSidecarControllers []string `json:"controllers_without_sidecar"`
 }
 
 // Prediction is gate 2: what goldcloaks wrote before the run, and in which message.
