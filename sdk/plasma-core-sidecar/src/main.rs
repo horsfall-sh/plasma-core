@@ -139,12 +139,8 @@ struct UpdateCtx {
 fn run_update(ctx: &UpdateCtx, params: &serde_json::Value) -> RpcError {
     use plasma_core_sidecar::update;
     let refuse = |code, m: String| RpcError::new(code, m);
-    let exe = match std::env::current_exe() {
-        // After a failed exec restored the name, Linux still marks this process's old entry.
-        Ok(e) => match e.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
-            Some(s) => PathBuf::from(s),
-            None => e,
-        },
+    let exe = match live_exe() {
+        Ok(e) => e,
         Err(e) => return refuse(INTERNAL_ERROR, format!("UPDATE REFUSED: current_exe: {e}")),
     };
     let req = match update::request_from_params(params, &exe) {
@@ -253,6 +249,19 @@ struct Successor {
     started: Instant,
 }
 
+/// The path of the running binary. After a failed exec restored the name, Linux still marks
+/// this process's old entry " (deleted)"; the name is what step 7 and step 8 must use (M2).
+fn live_exe() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(strip_deleted)
+}
+
+fn strip_deleted(e: PathBuf) -> PathBuf {
+    match e.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => PathBuf::from(s),
+        None => e,
+    }
+}
+
 /// Step 7, its first half. If step 6 handed this process over ([`selfupdate::ENV_UPGRADE_FROM`]
 /// is set), the fds are checked and adopted now, while the process has one thread: this runs
 /// before anything in `main` can spawn one (D87). A failure here is step 8 at once.
@@ -262,7 +271,7 @@ fn successor() -> Option<Successor> {
         return None;
     }
     let started = Instant::now();
-    let early = std::env::current_exe()
+    let early = live_exe()
         .map_err(|e| selfupdate::UpdateError::Inherited(format!("current_exe: {e}")))
         .and_then(|exe| selfupdate::check_upgrade_from(&env, &exe));
     if let Err(why) = early {
@@ -365,7 +374,7 @@ fn step8(why: &str) -> ! {
     }
     let bak = PathBuf::from(std::env::var_os(selfupdate::ENV_UPGRADE_FROM).unwrap_or_default());
     eprintln!("plasma-core-sidecar: step 8: rolling back to {}", bak.display());
-    let refused = match (std::env::current_exe(), selfupdate::upgrade_digest(&env)) {
+    let refused = match (live_exe(), selfupdate::upgrade_digest(&env)) {
         (Ok(exe), Ok(want)) => selfupdate::rollback(&bak, &want, &exe, &ExecPlan::current()).to_string(),
         (Err(e), _) => format!("current_exe: {e}"),
         (_, Err(e)) => e.to_string(),
@@ -533,6 +542,9 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     // Every transport reads through one gate, so a self-update can stop them in the order step
     // 5 needs (a139 T3-d2a). The stdio lane's buffer starts as the carry, if one was handed over.
     let gate = Arc::new(Gate::new(t.stdio.then_some(carried)));
+    // M1: with no stdio lane, a dead accept loop leaves a process nobody can reach.
+    let accept_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let socket_only = !t.stdio;
     if t.stdio {
         let jobs = jobs.clone();
         let g = gate.clone();
@@ -572,6 +584,7 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
                 None
             }
         };
+        let accept_failed = accept_failed.clone();
         std::thread::spawn(move || {
             // Bounded concurrency (R4 finding 7). A thread per connection with no ceiling is
             // several megabytes of stack per caller for anything able to open the socket, and
@@ -619,8 +632,13 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
                 }
                 Err(e) => eprintln!("plasma-core-sidecar: accept failed: {e}"),
             });
+            // `accept_gated` only ever returns on a failure.
             if let Err(e) = accepted {
                 eprintln!("plasma-core-sidecar: accept loop ended: {e}");
+            }
+            if socket_only {
+                accept_failed.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = jobs.send(Job::Stop);
             }
         });
         eprintln!("plasma-core-sidecar: socket at {}", t.socket.as_ref().unwrap().display());
@@ -670,6 +688,11 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
     }
     if let (Some(p), Some(bound)) = (&t.socket, bound) {
         socket::remove_if_ours(p, bound);
+    }
+    if accept_failed.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Fail::Refused(
+            "the socket accept loop ended; nothing can reach this process".into(),
+        ));
     }
     Ok(())
 }
@@ -905,5 +928,17 @@ mod tests {
 
         // A tick with nothing due does not forget what the last one said.
         assert_eq!(report(Upkeep::default(), Some(Status::Working)), Some(Status::Working));
+    }
+
+    #[test]
+    fn a_deleted_marker_is_stripped_from_the_exe_path() {
+        assert_eq!(
+            strip_deleted(PathBuf::from("/opt/plasma-core/plasma-core-sidecar (deleted)")),
+            PathBuf::from("/opt/plasma-core/plasma-core-sidecar")
+        );
+        assert_eq!(
+            strip_deleted(PathBuf::from("/opt/plasma-core/plasma-core-sidecar")),
+            PathBuf::from("/opt/plasma-core/plasma-core-sidecar")
+        );
     }
 }
