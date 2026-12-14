@@ -149,6 +149,7 @@ fn an_upgrade_runs_steps_one_to_six_and_hands_over() {
                 ENV_STDIN_CARRY,
                 ENV_MCP_RESUME,
                 ENV_UPGRADE_FROM,
+                plasma_core_sidecar::selfupdate::ENV_UPGRADE_SHA256,
                 "KEEP",
             ] {
                 assert!(keys.iter().any(|x| x == k), "{k} missing from {keys:?}");

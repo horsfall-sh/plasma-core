@@ -228,6 +228,8 @@ pub fn drive(
     // 5 and 6. Install, carry, handover, exec. Anything that fails from here restores the name
     // and reopens the gate.
     let go = || -> Result<UpdateError, Refused> {
+        // The `.bak` is hashed here, before anything changes, so step 8 can pin it (H1).
+        let bak_sha = HeldBinary::open(&bak)?.sha256();
         install(&held, &req.new, &host.exe)?;
         // A rollback installed from a `.bak` keeps that `.bak`. The rename comes first so the
         // successor's `current_exe` is the name, not the `.bak`.
@@ -253,6 +255,10 @@ pub fn drive(
         ));
         // Step 7 reads this as the absolute `.bak` path to roll back to (Inherited::check), not a version.
         env.push((OsString::from(ENV_UPGRADE_FROM), bak.clone().into_os_string()));
+        env.push((
+            OsString::from(selfupdate::ENV_UPGRADE_SHA256),
+            OsString::from(selfupdate::sha256_hex(&bak_sha)),
+        ));
         let mut inherit = vec![host.listen, host.lock];
         if let Some(c) = &carry {
             inherit.push(c.as_fd());

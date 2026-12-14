@@ -365,9 +365,10 @@ fn step8(why: &str) -> ! {
     }
     let bak = PathBuf::from(std::env::var_os(selfupdate::ENV_UPGRADE_FROM).unwrap_or_default());
     eprintln!("plasma-core-sidecar: step 8: rolling back to {}", bak.display());
-    let refused = match std::env::current_exe() {
-        Ok(exe) => selfupdate::rollback(&bak, &exe, &ExecPlan::current()).to_string(),
-        Err(e) => format!("current_exe: {e}"),
+    let refused = match (std::env::current_exe(), selfupdate::upgrade_digest(&env)) {
+        (Ok(exe), Ok(want)) => selfupdate::rollback(&bak, &want, &exe, &ExecPlan::current()).to_string(),
+        (Err(e), _) => format!("current_exe: {e}"),
+        (_, Err(e)) => e.to_string(),
     };
     let line = format!("refused: step 8: rollback to {}: {refused}\n", bak.display());
     let _ = std::io::stderr().write_all(line.as_bytes());

@@ -100,14 +100,18 @@ pub const ENV_STDIN_CARRY: &str = "PLASMA_CORE_STDIN_CARRY";
 pub const ENV_MCP_RESUME: &str = "PLASMA_CORE_MCP_RESUME";
 /// The `.bak` path the new process rolls back to if step 7 fails.
 pub const ENV_UPGRADE_FROM: &str = "PLASMA_CORE_UPGRADE_FROM";
+/// The sha256 (64 lower-case hex digits) of that `.bak`, taken by the old process before the
+/// install. A rollback executes the `.bak` only if it still hashes to this.
+pub const ENV_UPGRADE_SHA256: &str = "PLASMA_CORE_UPGRADE_SHA256";
 
 /// Every handover variable, in one list so a scrub cannot miss one.
-pub const HANDOVER_ENV: [&str; 5] = [
+pub const HANDOVER_ENV: [&str; 6] = [
     ENV_LISTEN_FD,
     ENV_LOCK_FD,
     ENV_STDIN_CARRY,
     ENV_MCP_RESUME,
     ENV_UPGRADE_FROM,
+    ENV_UPGRADE_SHA256,
 ];
 
 /// Why an update step refused. Each one leaves the running process as it was, except
@@ -281,7 +285,7 @@ impl HeldBinary {
         // S2: O_NOFOLLOW, so a symlink swapped in for the name is refused, not followed.
         let file = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
             .open(path)
             .map_err(io_err(format!("open {}", path.display())))?;
         // fstat, not stat: the question is what this fd is, not what the name is now.
@@ -289,6 +293,10 @@ impl HeldBinary {
         if !meta.is_file() {
             return Err(UpdateError::NotRegular(path.to_path_buf()));
         }
+        // S5: NONBLOCK only so that a FIFO at the path cannot hang open(2); a regular file ignores it.
+        // It is cleared now so no later read of the held fd is affected by it.
+        rustix::fs::fcntl_setfl(&file, rustix::fs::OFlags::empty())
+            .map_err(|e| io_err(format!("clear O_NONBLOCK on {}", path.display()))(e.into()))?;
         let euid = rustix::process::geteuid().as_raw();
         // Root may own it too (an image-installed binary, a `.bak` of it): root can write
         // anything anyway, so that adds no writer.
@@ -778,10 +786,31 @@ pub fn install(held: &HeldBinary, new: &Path, exe: &Path) -> Result<(), UpdateEr
     if FileId::of_path(new)? != held.id {
         return Err(UpdateError::NotHeld(new.to_path_buf()));
     }
+    // S6: the bytes are the ones that were verified, as of now.
+    held.recheck()?;
     held.file
         .sync_all()
         .map_err(io_err(format!("sync {}", new.display())))?;
-    fs::rename(new, exe).map_err(io_err(format!("rename {} -> {}", new.display(), exe.display())))?;
+    // S6: rename a private link of the held inode, not the name `new` itself, so a swap of `new`
+    // after the check above cannot be what lands on `exe`. `new` stays where it was.
+    let (_, name) = split_exe(exe)?;
+    let tmp = tmp_path(dir, name, "install");
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(format!("remove {}", tmp.display()))(e)),
+    }
+    fs::hard_link(new, &tmp).map_err(io_err(format!("link {}", tmp.display())))?;
+    if FileId::of_path(&tmp)? != held.id {
+        let _ = fs::remove_file(&tmp);
+        return Err(UpdateError::NotHeld(new.to_path_buf()));
+    }
+    if let Err(e) = fs::rename(&tmp, exe) {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_err(format!("rename {} -> {}", tmp.display(), exe.display()))(e));
+    }
+    // The old behaviour consumed `new` by the rename; keep that: the name is now `exe`.
+    let _ = fs::remove_file(new);
     if FileId::of_path(exe).ok() != Some(held.id) {
         return Err(UpdateError::InstalledMismatch(exe.to_path_buf()));
     }
@@ -1205,7 +1234,42 @@ pub fn rollback_target(bak: &Path, exe: &Path) -> Result<String, UpdateError> {
 pub fn check_upgrade_from(env: &[(OsString, OsString)], exe: &Path) -> Result<String, UpdateError> {
     let bak = lookup(env, ENV_UPGRADE_FROM)
         .ok_or_else(|| UpdateError::Inherited(format!("{ENV_UPGRADE_FROM} is not set")))?;
-    rollback_target(Path::new(bak), exe)
+    let version = rollback_target(Path::new(bak), exe)?;
+    // The pin must be there and well formed too: without it a rollback could not tell the `.bak`
+    // from whatever replaced it (H1), so step 7 refuses here rather than at step 8.
+    upgrade_digest(env)?;
+    Ok(version)
+}
+
+/// The sha256 the old process took of the `.bak` ([`ENV_UPGRADE_SHA256`]): exactly 64 lower-case
+/// hex digits, or an error. Never defaulted: no pin means no rollback exec (fail closed).
+pub fn upgrade_digest(env: &[(OsString, OsString)]) -> Result<[u8; 32], UpdateError> {
+    let v = lookup(env, ENV_UPGRADE_SHA256)
+        .ok_or_else(|| UpdateError::Inherited(format!("{ENV_UPGRADE_SHA256} is not set")))?;
+    parse_sha256_hex(v.as_bytes())
+        .ok_or_else(|| UpdateError::Inherited(format!("{ENV_UPGRADE_SHA256} is not 64 lower-case hex digits")))
+}
+
+/// `64` lower-case hex digits to 32 bytes.
+pub fn parse_sha256_hex(b: &[u8]) -> Option<[u8; 32]> {
+    if b.len() != 64 {
+        return None;
+    }
+    let nib = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = nib(b[2 * i])? << 4 | nib(b[2 * i + 1])?;
+    }
+    Some(out)
+}
+
+/// A sha256 as the 64 lower-case hex digits [`ENV_UPGRADE_SHA256`] carries.
+pub fn sha256_hex(d: &[u8; 32]) -> String {
+    d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Puts the held `.bak` back at the name `exe`, so a later restart runs what the rollback
@@ -1258,14 +1322,19 @@ pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), Upd
 /// up, nobody holds the journal lock and nobody listens: the listening socket closed with the
 /// exec, so accepting stops there, and a client that connects in that window is refused and must
 /// retry. Nothing already accepted is lost: step 7 failed before the new process accepted.
-pub fn rollback(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> UpdateError {
-    match rollback_inner(bak, exe, plan) {
+pub fn rollback(bak: &Path, want: &[u8; 32], exe: &Path, plan: &ExecPlan<'_>) -> UpdateError {
+    match rollback_inner(bak, want, exe, plan) {
         Ok(never) => match never {},
         Err(e) => e,
     }
 }
 
-fn rollback_inner(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> Result<std::convert::Infallible, UpdateError> {
+fn rollback_inner(
+    bak: &Path,
+    want: &[u8; 32],
+    exe: &Path,
+    plan: &ExecPlan<'_>,
+) -> Result<std::convert::Infallible, UpdateError> {
     // S1: an empty argv is a refusal here, before the name changes, as the exec would refuse it.
     let argv0 = plan
         .argv
@@ -1273,7 +1342,12 @@ fn rollback_inner(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> Result<std::co
         .ok_or_else(|| UpdateError::BadPlan("argv is empty".into()))?;
     check_argv0(argv0)?;
     rollback_target(bak, exe)?;
-    let held = HeldBinary::open(bak)?;
+    // H1: the `.bak` is the one the old process hashed, not whatever sits at that path now.
+    let held = HeldBinary::open_verified(bak, want)?;
+    // L2: an exec of it would fail after the name had already changed, so refuse first.
+    if held.file.metadata().map_err(io_err("fstat the .bak"))?.mode() & 0o111 == 0 {
+        return Err(UpdateError::BadRollback(format!("{} is not executable", bak.display())));
+    }
     let mut env = plan.env.clone();
     scrub_handover_env(&mut env);
     let back = ExecPlan {
@@ -1289,7 +1363,7 @@ fn rollback_inner(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> Result<std::co
     restore_name(&held, bak, exe)?;
     // Execute through the name, not through the `.bak` the first open used: the kernel takes
     // the old binary's `current_exe` from that path, and its next update works beside it.
-    let named = HeldBinary::open(exe)?;
+    let named = HeldBinary::open_verified(exe, want)?;
     if named.id != held.id {
         return Err(UpdateError::InstalledMismatch(exe.to_path_buf()));
     }

@@ -26,7 +26,8 @@ use std::process::{Command, Output, Stdio};
 use plasma_core_client::journal::Journal;
 use plasma_core_sidecar::fault::ENV_T3_FAULT;
 use plasma_core_sidecar::selfupdate::{
-    ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, McpResume, NO_SESSION, set_cloexec,
+    ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ENV_UPGRADE_SHA256, HeldBinary,
+    McpResume, NO_SESSION, set_cloexec, sha256_hex,
 };
 use plasma_core_sidecar::settings::journal_path;
 
@@ -82,6 +83,9 @@ impl Case {
         c.args(self.args()).current_dir(&self.dir).env_clear();
         c.env("PATH", "/usr/bin:/bin");
         c.env(ENV_UPGRADE_FROM, &self.bak);
+        // The old process pins the `.bak` it made (H1); the successor refuses a start without it.
+        let pin = HeldBinary::open(&self.bak).unwrap().sha256();
+        c.env(ENV_UPGRADE_SHA256, sha256_hex(&pin));
         for (k, v) in env {
             c.env(k, v);
         }
@@ -720,6 +724,7 @@ fn main() {
         ENV_STDIN_CARRY,
         ENV_MCP_RESUME,
         ENV_UPGRADE_FROM,
+        ENV_UPGRADE_SHA256,
     ] {
         assert!(
             std::env::var_os(v).is_none(),

@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use plasma_core_sidecar::selfupdate::{
-    self, ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ExecPlan, FileId, HeldBinary,
-    Inherited, LOCAL_CHECK_CAP, UpdateError, may_migrate, restore_name, rollback, rollback_target, within_cap,
+    self, ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ENV_UPGRADE_SHA256, ExecPlan,
+    FileId, HeldBinary, Inherited, LOCAL_CHECK_CAP, UpdateError, may_migrate, restore_name, rollback, rollback_target,
+    within_cap,
 };
 
 const SH: &str = "/bin/sh";
@@ -50,6 +51,11 @@ fn write(path: &Path, bytes: &[u8]) {
 fn sh_at(path: &Path) {
     fs::copy(SH, path).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The sha256 the old process would have pinned for `path`.
+fn dig(path: &Path) -> [u8; 32] {
+    HeldBinary::open(path).unwrap().sha256()
 }
 
 fn id(path: &Path) -> FileId {
@@ -435,7 +441,7 @@ fn rollback_child() {
         env,
         inherit: vec![],
     };
-    let err = rollback(&bak, &exe, &plan);
+    let err = rollback(&bak, &dig(&bak), &exe, &plan);
     panic!("rollback returned: {err}");
 }
 
@@ -452,14 +458,14 @@ fn rollback_refuses_before_touching_the_name() {
         inherit: vec![],
     };
     // The .bak path is never argv[0] (knights-watch MUST-2).
-    let e = rollback(&bak, &exe, &plan(bak.to_str().unwrap()));
+    let e = rollback(&bak, &[0; 32], &exe, &plan(bak.to_str().unwrap()));
     assert!(matches!(e, UpdateError::BadArgv0(_)), "{e}");
     // A .bak that group can write is not run.
     fs::set_permissions(&bak, fs::Permissions::from_mode(0o775)).unwrap();
-    let e = rollback(&bak, &exe, &plan("plasma-core-sidecar"));
+    let e = rollback(&bak, &[0; 32], &exe, &plan("plasma-core-sidecar"));
     assert!(matches!(e, UpdateError::Writable { .. }), "{e}");
     // A target outside the name's pattern is not run.
-    let e = rollback(&exe, &exe, &plan("plasma-core-sidecar"));
+    let e = rollback(&exe, &[0; 32], &exe, &plan("plasma-core-sidecar"));
     assert!(matches!(e, UpdateError::BadRollback(_)), "{e}");
     assert_eq!(fs::read(&exe).unwrap(), b"new", "the name is untouched");
 }
@@ -475,7 +481,7 @@ fn step7_refuses_a_bad_upgrade_from() {
     let other = Dir::new("early-foreign");
     let foreign = other.path("x-sidecar.1.2.3.bak");
     sh_at(&foreign);
-    let at = |v: &str| env(&[(ENV_UPGRADE_FROM, v.to_string())]);
+    let at = |v: &str| env(&[(ENV_UPGRADE_FROM, v.to_string()), (ENV_UPGRADE_SHA256, "ab".repeat(32))]);
     assert_eq!(
         selfupdate::check_upgrade_from(&at(good.to_str().unwrap()), &exe).unwrap(),
         "1.2.3"
@@ -529,7 +535,7 @@ fn rollback_with_an_empty_argv_refuses_before_touching_the_name() {
         env: vec![],
         inherit: vec![],
     };
-    let e = rollback(&bak, &exe, &plan);
+    let e = rollback(&bak, &[0; 32], &exe, &plan);
     assert!(matches!(e, UpdateError::BadPlan(_)), "{e}");
     assert_eq!(fs::read(&exe).unwrap(), b"new", "the name is untouched");
 }
@@ -570,4 +576,80 @@ fn a_failed_restore_leaves_no_temporary_link() {
     before.sort();
     after.sort();
     assert_eq!(before, after, "no temporary link is left behind");
+}
+
+/// H1: a `.bak` that no longer hashes to the digest the old process pinned is never executed, and
+/// the name is not touched.
+#[test]
+fn rollback_refuses_a_bak_that_changed_since_it_was_pinned() {
+    let d = Dir::new("rollback-pin");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"new");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    sh_at(&bak);
+    let pinned = dig(&bak);
+    // Replaced by another file with the same name and mode (the owner can do this).
+    fs::remove_file(&bak).unwrap();
+    fs::write(&bak, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&bak, fs::Permissions::from_mode(0o755)).unwrap();
+    let plan = ExecPlan {
+        argv: vec!["plasma-core-sidecar".into()],
+        env: vec![],
+        inherit: vec![],
+    };
+    let e = rollback(&bak, &pinned, &exe, &plan);
+    assert!(matches!(e, UpdateError::Sha256Mismatch { .. }), "{e}");
+    assert_eq!(fs::read(&exe).unwrap(), b"new", "the name is untouched");
+}
+
+/// L2: a `.bak` without an execute bit is refused before the name changes.
+#[test]
+fn rollback_refuses_a_bak_that_is_not_executable() {
+    let d = Dir::new("rollback-noexec");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"new");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    sh_at(&bak);
+    fs::set_permissions(&bak, fs::Permissions::from_mode(0o644)).unwrap();
+    let plan = ExecPlan {
+        argv: vec!["plasma-core-sidecar".into()],
+        env: vec![],
+        inherit: vec![],
+    };
+    let e = rollback(&bak, &dig(&bak), &exe, &plan);
+    assert!(matches!(e, UpdateError::BadRollback(_)), "{e}");
+    assert_eq!(fs::read(&exe).unwrap(), b"new", "the name is untouched");
+}
+
+/// H1: the pin in the environment is required and must be 64 lower-case hex digits.
+#[test]
+fn the_upgrade_pin_is_required_and_strict() {
+    let want = selfupdate::sha256_hex(&[0xab; 32]);
+    let at = |v: &str| env(&[(ENV_UPGRADE_SHA256, v.to_string())]);
+    assert_eq!(selfupdate::upgrade_digest(&at(&want)).unwrap(), [0xab; 32]);
+    assert!(selfupdate::upgrade_digest(&env(&[])).is_err(), "unset");
+    assert!(selfupdate::upgrade_digest(&at(&want[..62])).is_err(), "short");
+    assert!(
+        selfupdate::upgrade_digest(&at(&want.to_uppercase())).is_err(),
+        "upper case"
+    );
+    assert!(
+        selfupdate::upgrade_digest(&at(&format!("{}zz", &want[..62]))).is_err(),
+        "not hex"
+    );
+}
+
+/// S5: a FIFO at the path is refused as not regular; it does not hang the open.
+#[test]
+fn a_fifo_is_refused_without_hanging() {
+    let d = Dir::new("fifo");
+    let p = d.path("plasma-core-sidecar.fifo");
+    let ok = Command::new("mkfifo")
+        .arg(&p)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(ok, "mkfifo");
+    let e = HeldBinary::open(&p).unwrap_err();
+    assert!(matches!(e, UpdateError::NotRegular(_)), "{e}");
 }

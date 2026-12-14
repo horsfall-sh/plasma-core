@@ -431,6 +431,41 @@ fn install_refuses_a_new_that_is_not_the_held_file() {
     assert_eq!(fs::read(&exe).unwrap(), b"old");
 }
 
+/// S6: a held file whose bytes moved after the open is not installed, and the name is untouched.
+#[test]
+fn install_refuses_bytes_that_changed_since_the_hash() {
+    let d = Dir::new("inst-moved");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"old");
+    let new = d.path("plasma-core-sidecar.new");
+    write(&new, b"verified");
+    let held = HeldBinary::open(&new).unwrap();
+    // Same inode, other bytes: a write into the file after step 1.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&new)
+        .unwrap()
+        .write_all(b"EVIL")
+        .unwrap();
+    let err = install(&held, &new, &exe).unwrap_err();
+    assert!(matches!(err, UpdateError::ChangedSinceVerify { .. }), "{err}");
+    assert_eq!(fs::read(&exe).unwrap(), b"old", "the name is untouched");
+}
+
+/// S6: no private link is left behind by an install, a refused one included.
+#[test]
+fn install_leaves_no_temporary_link() {
+    let d = Dir::new("inst-nolink");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"old");
+    let new = d.path("plasma-core-sidecar.new");
+    write(&new, b"new");
+    let held = HeldBinary::open(&new).unwrap();
+    install(&held, &new, &exe).unwrap();
+    let left: Vec<_> = fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, vec![OsString::from("plasma-core-sidecar")], "{left:?}");
+}
+
 #[test]
 fn version_order() {
     use std::cmp::Ordering::*;
