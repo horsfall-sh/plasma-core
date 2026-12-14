@@ -47,11 +47,16 @@ import subprocess, resource, sys, json, os
 sh, f = sys.argv[1], sys.argv[2]
 env = dict(os.environ)
 for _ in range(3):   # three consecutive hook runs, each capped
-    subprocess.run(["bash", sh], input=json.dumps({"transcript_path": f, "session_id": "b", "cwd": "/x"}).encode(),
+    r = subprocess.run(["bash", sh], input=json.dumps({"transcript_path": f, "session_id": "b", "cwd": "/x"}).encode(),
                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if r.returncode != 0:
+        print("harvest.sh rc=%d" % r.returncode, file=sys.stderr); sys.exit(3)
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
 PY
 )
+# The runs must have done work: stub calls rose and the offset advanced.
+before=42; after=$(wc -l < "$T/calls"); off=$(cat "$T/home/.claude/harvester-state/big.jsonl.off" 2>/dev/null || echo 0)
+if [ "$after" -gt "$before" ] && [ "${off:-0}" -gt 0 ]; then echo "PASS big file processed: calls=$after offset=$off"; else echo "FAIL big file not processed: calls=$after offset=$off"; fail=1; fi
 echo "peak_rss_mb=$peak limit_mb=$LIMIT_MB transcript_mb=$MB"
 if [ "${peak:-99999}" -le "$LIMIT_MB" ]; then echo "PASS memory flat on ${MB} MiB transcript"; else echo "FAIL peak ${peak} MB over ${LIMIT_MB}"; fail=1; fi
 exit $fail
