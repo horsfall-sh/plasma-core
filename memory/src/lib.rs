@@ -1763,9 +1763,10 @@ async fn ledger_report(conn: &spin_sdk::redis::Connection, scope: &str, ledger_i
 
 /// context_pack's memory lane: the same hybrid recall as memory_recall (KNN +
 /// BM25, RRF, live election, decay), but it DEGRADES: with the embedder down it
-/// runs the text lane alone and says so. It degrades ONLY for an absent embedder;
-/// a store error on any lane or fetch fails closed instead of
-/// returning a partial pack as if it were whole.
+/// runs the text lane alone and says so. It degrades ONLY for the embedder: an
+/// unconfigured one, or an `embed()` error (both give "text lane only"). A store
+/// error on any lane or fetch fails closed instead of returning a
+/// partial pack as if it were whole.
 async fn pack_recall(conn: &spin_sdk::redis::Connection, scope: &str, task: &str, limit: usize) -> Result<(Vec<String>, String), String> {
     let pool = limit * 4;
     let mode = Election::Live;
