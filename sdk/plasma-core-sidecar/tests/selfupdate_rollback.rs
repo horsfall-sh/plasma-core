@@ -515,3 +515,59 @@ fn step7_refuses_a_bad_upgrade_from() {
         Err(UpdateError::Inherited(_))
     ));
 }
+
+/// S1: an empty argv is refused before the name is touched, as the exec would refuse it.
+#[test]
+fn rollback_with_an_empty_argv_refuses_before_touching_the_name() {
+    let d = Dir::new("rollback-noargv");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"new");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    sh_at(&bak);
+    let plan = ExecPlan {
+        argv: vec![],
+        env: vec![],
+        inherit: vec![],
+    };
+    let e = rollback(&bak, &exe, &plan);
+    assert!(matches!(e, UpdateError::BadPlan(_)), "{e}");
+    assert_eq!(fs::read(&exe).unwrap(), b"new", "the name is untouched");
+}
+
+/// S2: a symlink is never opened as a binary.
+#[test]
+fn a_symlink_is_not_opened_as_a_held_binary() {
+    let d = Dir::new("nofollow");
+    let real = d.path("real-sidecar");
+    sh_at(&real);
+    let link = d.path("link-sidecar");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(HeldBinary::open(&real).is_ok());
+    assert!(HeldBinary::open(&link).is_err(), "O_NOFOLLOW refuses a symlink");
+}
+
+/// S4: a failed rename in restore_name leaves no temporary link beside the name.
+#[test]
+fn a_failed_restore_leaves_no_temporary_link() {
+    let d = Dir::new("restore-fail");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    sh_at(&bak);
+    let held = HeldBinary::open(&bak).unwrap();
+    // A non-empty directory at the name: the rename onto it fails.
+    let exe = d.path("plasma-core-sidecar");
+    fs::create_dir(&exe).unwrap();
+    write(&exe.join("x"), b"x");
+    let before: Vec<_> = fs::read_dir(d.path(""))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(restore_name(&held, &bak, &exe).is_err());
+    let mut after: Vec<_> = fs::read_dir(d.path(""))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    let mut before = before;
+    before.sort();
+    after.sort();
+    assert_eq!(before, after, "no temporary link is left behind");
+}

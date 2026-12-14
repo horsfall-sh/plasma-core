@@ -68,7 +68,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{FileExt as _, MetadataExt as _};
+use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -278,7 +278,12 @@ impl HeldBinary {
     /// Opens `path` once and hashes the fd. The open is read-only and `CLOEXEC`. Refused unless
     /// the file is regular, owned by this euid or root, and not writable by group or other (S-3).
     pub fn open(path: &Path) -> Result<HeldBinary, UpdateError> {
-        let file = File::open(path).map_err(io_err(format!("open {}", path.display())))?;
+        // S2: O_NOFOLLOW, so a symlink swapped in for the name is refused, not followed.
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(path)
+            .map_err(io_err(format!("open {}", path.display())))?;
         // fstat, not stat: the question is what this fd is, not what the name is now.
         let meta = file.metadata().map_err(io_err(format!("fstat {}", path.display())))?;
         if !meta.is_file() {
@@ -544,7 +549,7 @@ fn check_argv0(argv0: &OsStr) -> Result<(), UpdateError> {
 /// `/proc/self/fdinfo` flags lack `O_CLOEXEC`. An fd that closes while the directory is read
 /// is skipped.
 pub fn stray_inheritable_fds(allowed: &[RawFd]) -> io::Result<Vec<RawFd>> {
-    const O_CLOEXEC: u32 = 0o2_000_000;
+    const O_CLOEXEC: u32 = rustix::fs::OFlags::CLOEXEC.bits();
     let mut stray = Vec::new();
     for entry in fs::read_dir("/proc/self/fdinfo")? {
         let entry = entry?;
@@ -725,7 +730,11 @@ pub fn keep_bak_sparing(
             let _ = fs::remove_file(&tmp);
             return Err(UpdateError::NotRunning(exe.to_path_buf()));
         }
-        fs::rename(&tmp, &bak).map_err(io_err(format!("rename to {}", bak.display())))?;
+        if let Err(e) = fs::rename(&tmp, &bak) {
+            // S4: a failed rename leaves no temporary link behind.
+            let _ = fs::remove_file(&tmp);
+            return Err(io_err(format!("rename to {}", bak.display()))(e));
+        }
     }
     let prefix = format!("{name}.");
     let mut others: Vec<(String, PathBuf)> = Vec::new();
@@ -1221,7 +1230,11 @@ pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), Upd
         let _ = fs::remove_file(&tmp);
         return Err(UpdateError::NotHeld(bak.to_path_buf()));
     }
-    fs::rename(&tmp, exe).map_err(io_err(format!("rename {} -> {}", tmp.display(), exe.display())))?;
+    if let Err(e) = fs::rename(&tmp, exe) {
+        // S4: a failed rename leaves no temporary link behind.
+        let _ = fs::remove_file(&tmp);
+        return Err(io_err(format!("rename {} -> {}", tmp.display(), exe.display()))(e));
+    }
     if FileId::of_path(exe).ok() != Some(held.id) {
         return Err(UpdateError::InstalledMismatch(exe.to_path_buf()));
     }
@@ -1253,11 +1266,14 @@ pub fn rollback(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> UpdateError {
 }
 
 fn rollback_inner(bak: &Path, exe: &Path, plan: &ExecPlan<'_>) -> Result<std::convert::Infallible, UpdateError> {
+    // S1: an empty argv is a refusal here, before the name changes, as the exec would refuse it.
+    let argv0 = plan
+        .argv
+        .first()
+        .ok_or_else(|| UpdateError::BadPlan("argv is empty".into()))?;
+    check_argv0(argv0)?;
     rollback_target(bak, exe)?;
     let held = HeldBinary::open(bak)?;
-    if let Some(argv0) = plan.argv.first() {
-        check_argv0(argv0)?;
-    }
     let mut env = plan.env.clone();
     scrub_handover_env(&mut env);
     let back = ExecPlan {
