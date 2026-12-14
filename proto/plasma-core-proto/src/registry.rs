@@ -28,6 +28,16 @@ pub const SUBJECT_ADMINS: &str = "admins";
 pub const AUDIT_READER: &str = "audit-reader";
 /// The memory index's shared-row owner (a reserved name, spec/protocol.md §9): never an identity.
 pub const RESERVED_SHARED: &str = "shared";
+/// Every subject name no identity may take (A-200): the admin subject, the two switch subjects,
+/// the memory index's shared owner and the audit identity. One list, so a roster row and a
+/// registry entry cannot disagree about what is reserved.
+pub const RESERVED_IDS: [&str; 5] = [
+    SUBJECT_ADMINS,
+    svc::SWITCH_SUBJECT,
+    svc::FREEZE_SUBJECT,
+    RESERVED_SHARED,
+    AUDIT_READER,
+];
 pub const KTY_OKP: i128 = 1;
 pub const CRV_ED25519: i128 = 6;
 /// Private-use `kty` for X-Wing public keys (§9.2).
