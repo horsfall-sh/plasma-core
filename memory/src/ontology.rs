@@ -226,6 +226,10 @@ pub struct SessionBriefArgs {
     pub token_budget: usize,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_budget() -> usize {
     700
 }
@@ -241,9 +245,10 @@ pub struct RecallArgs {
     /// Include episodic session-history records (default: curated only).
     #[serde(default)]
     pub include_episodes: bool,
-    /// W-10 phase 2: append the `[key=...]` token to each line (default false:
-    /// the key costs tokens and only curation and the eval harness need it).
-    #[serde(default)]
+    /// W-13: append the `[key=...]` token to each line. Default TRUE so agents
+    /// see the key they need to supersede or delete a stale item; pass false to
+    /// turn it off.
+    #[serde(default = "default_true")]
     pub include_keys: bool,
     // --- CU2 bi-temporal audit / time-travel (additive; default-off so a caller
     // passing neither gets today's behavior plus the `@active:{1}` freshness
