@@ -2420,6 +2420,62 @@ fn rpc_error(id: Value, code: i32, msg: &str) -> Value {
 mod tests {
     use super::*;
 
+    /// The production source, without this tests module, so a test's own copies of an
+    /// anchor string can never be matched by mistake.
+    fn prod_src() -> &'static str {
+        include_str!("lib.rs").split("#[cfg(test)]\nmod tests").next().expect("production source")
+    }
+
+    /// The text of the fetch loop that starts at the `nth` (0-based) `for (key, base) in
+    /// fused...` in production source and ends at `end`, with all whitespace removed so a
+    /// reformat does not break the match.
+    fn fetch_loop(nth: usize, end: &str) -> String {
+        let src = prod_src();
+        let head = "for (key, base) in fused.into_iter().take(pool) {";
+        let start = src.match_indices(head).nth(nth).unwrap_or_else(|| panic!("fetch loop #{nth}")).0;
+        let body = &src[start..];
+        let stop = body.find(end).unwrap_or_else(|| panic!("loop #{nth} ends at {end:?}"));
+        body[..stop].chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    fn assert_no_swallow(body: &str, which: &str) {
+        for swallow in ["ifletOk", ".ok()", "unwrap_or", "Err(_)=>", "continue;", "Err(_)"] {
+            assert!(!body.contains(swallow), "the {which} fetch loop must not swallow an error: found {swallow:?}");
+        }
+    }
+
+    /// W-10 sibling guard (64609abae714, ccb699c7da4c). The fetch loops take a live Spin
+    /// Redis connection, so a unit test cannot force `fetch_record` to fail there. This pins
+    /// the source of the recall loop: the whole fetch statement is one expression that maps
+    /// the error to a String naming the key and returns it with `?`, and nothing in the loop
+    /// swallows an error. It fails if the loop goes back to dropping a record silently. The
+    /// live path is covered by the e2e rig, not here.
+    #[test]
+    fn recall_returns_a_fetch_record_error_and_never_drops_the_hit() {
+        let body = fetch_loop(0, "let elected = elect(");
+        let stmt = r#"letrec=store::fetch_record(&conn,&key).await.map_err(|e|format!("recallfetchfailedfor{key}:{e}"))?;"#;
+        assert!(body.contains(stmt), "the recall fetch is one statement that returns the error: {body}");
+        assert_no_swallow(&body, "recall");
+        // The message shape a caller sees, built the same way the loop builds it.
+        let e: Result<(), String> = Err::<(), &str>("HMGET: down").map_err(|e| format!("recall fetch failed for {}: {e}", "k1"));
+        let m = e.unwrap_err();
+        assert!(m.contains("recall fetch failed for k1") && m.contains("down"), "{m}");
+    }
+
+    /// The same guard for the context_pack loop (the second fetch loop in production
+    /// source): the error goes through `fail_closed` with a lane that names the key, and
+    /// is returned with `?`.
+    #[test]
+    fn pack_returns_a_fetch_record_error_and_never_drops_the_hit() {
+        let body = fetch_loop(1, "let now = now_secs();");
+        let stmt = r#"letrec=fail_closed(store::fetch_record(conn,&key).await,&format!("packfetch{key}"))?;"#;
+        assert!(body.contains(stmt), "the pack fetch is one statement that returns the error: {body}");
+        assert_no_swallow(&body, "pack");
+        // fail_closed names the lane and the cause for a fetch error.
+        let m = fail_closed(Err::<(), &str>("HMGET: down"), "pack fetch k1").unwrap_err();
+        assert!(m.contains("pack fetch k1 failed") && m.contains("down"), "{m}");
+    }
+
     #[test]
     fn a_store_error_fails_closed_naming_the_lane_and_a_hit_passes_through() {
         let bad: Result<Vec<String>, String> = Err("FT.SEARCH(text): down".into());
