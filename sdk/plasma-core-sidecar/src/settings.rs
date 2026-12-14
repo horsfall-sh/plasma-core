@@ -52,9 +52,17 @@ pub fn split(args: impl Iterator<Item = String>, value_flags: &[&str], switches:
     };
     let mut it = args.peekable();
     while let Some(a) = it.next() {
+        // T2: a bare `--` ends the flags; everything after it is positional.
+        if a == "--" {
+            out.positional.extend(it.by_ref());
+            break;
+        }
         if let Some(name) = a.strip_prefix("--") {
             if value_flags.contains(&name) {
-                let v = it.next().ok_or_else(|| format!("--{name} needs a value"))?;
+                // T2: the next token is the value unless it is itself a flag.
+                let v = it
+                    .next_if(|n| !n.starts_with("--"))
+                    .ok_or_else(|| format!("--{name} needs a value"))?;
                 if out.flags.iter().any(|(k, _)| k == name) {
                     return Err(format!("--{name} given twice"));
                 }
@@ -138,7 +146,8 @@ pub fn comma_list(s: &str) -> Vec<String> {
 
 /// `--home`, else `PLASMA_CORE_HOME`, else `$HOME/.plasma-core` (client-api §4).
 pub fn home_of(a: &Argv) -> Result<PathBuf, String> {
-    if let Some(h) = a.flag("home") {
+    // T2: an empty `--home` is "not given", as an empty variable already is.
+    if let Some(h) = a.flag("home").filter(|h| !h.is_empty()) {
         return Ok(PathBuf::from(h));
     }
     if let Some(h) = env("PLASMA_CORE_HOME") {
@@ -242,8 +251,10 @@ impl Settings {
                     url: bus.clone(),
                     bus_id: bus_id.clone(),
                     bootstrap,
-                    checkpoint_key: f.checkpoint_key.clone().or(config.checkpoint_key.clone()),
-                    witness_keys: f.witness_keys.clone().unwrap_or_else(|| config.witness_keys.clone()),
+                    // T1: the same resolution as the Settings pins (flag, file, then the
+                    // environment), so the one-bus table cannot disagree with them.
+                    checkpoint_key: pin_strings(f, &config).0,
+                    witness_keys: pin_strings(f, &config).1,
                     state: BusState::Dual,
                 }];
                 label
@@ -402,25 +413,40 @@ pub fn resolve_audit(config: &Config) -> Result<AuditPolicy, String> {
 /// between "no finality was configured" and "finality was configured and is broken" has to
 /// survive startup (§4.3.1, D33).
 pub fn resolve_pins(f: &Flags, config: &Config) -> Result<(Option<Known>, Vec<Known>), String> {
-    let checkpoint_key = match pick(
-        f.checkpoint_key.clone(),
-        config.checkpoint_key.clone(),
-        "PLASMA_CORE_CHECKPOINT_KEY",
-    ) {
+    let (checkpoint, witnesses) = pin_strings(f, config);
+    let checkpoint_key = match checkpoint {
         Some(k) => Some(verifier_key(&k, "checkpoint_key")?),
         None => None,
     };
-    let witnesses = f
-        .witness_keys
-        .clone()
-        .or_else(|| (!config.witness_keys.is_empty()).then(|| config.witness_keys.clone()))
-        .or_else(|| env("PLASMA_CORE_WITNESS_KEYS").map(|v| comma_list(&v)))
-        .unwrap_or_default();
     let witness_keys = witnesses
         .iter()
         .map(|k| verifier_key(k, "witness_keys"))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((checkpoint_key, witness_keys))
+}
+
+/// The pin strings before they are parsed: flag, then `config.toml`, then the environment.
+/// The one place that order is written down for the pins, so no caller can skip the
+/// environment (T1).
+pub fn pin_strings(f: &Flags, config: &Config) -> (Option<String>, Vec<String>) {
+    pin_strings_with(f, config, env)
+}
+
+/// [`pin_strings`] with the environment lookup injected (the crate forbids `unsafe`, so a test
+/// cannot set a variable).
+fn pin_strings_with(f: &Flags, config: &Config, var: impl Fn(&str) -> Option<String>) -> (Option<String>, Vec<String>) {
+    let checkpoint = f
+        .checkpoint_key
+        .clone()
+        .or_else(|| config.checkpoint_key.clone())
+        .or_else(|| var("PLASMA_CORE_CHECKPOINT_KEY"));
+    let witnesses = f
+        .witness_keys
+        .clone()
+        .or_else(|| (!config.witness_keys.is_empty()).then(|| config.witness_keys.clone()))
+        .or_else(|| var("PLASMA_CORE_WITNESS_KEYS").map(|v| comma_list(&v)))
+        .unwrap_or_default();
+    (checkpoint, witnesses)
 }
 
 /// What finality costs without the pins, in one line. Without **both** of them nothing a
@@ -499,6 +525,73 @@ pub fn conflicts(f: &Flags, cfg: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flag_after_a_value_flag_is_not_its_value_and_double_dash_ends_flags() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>().into_iter();
+        let e = split(args(&["--home", "--id", "x"]), &["home", "id"], &[]).unwrap_err();
+        assert!(e.contains("--home needs a value"), "{e}");
+        let a = split(args(&["--id", "x", "--", "--home", "y"]), &["home", "id"], &[]).unwrap();
+        assert_eq!(a.flag("id"), Some("x"));
+        assert_eq!(a.flag("home"), None, "after `--` nothing is a flag");
+        assert_eq!(a.positional, vec!["--home", "y"]);
+    }
+
+    #[test]
+    fn an_empty_home_flag_is_ignored() {
+        let args = ["--home".to_string(), String::new()].into_iter();
+        let a = split(args, &["home"], &[]).unwrap();
+        assert_eq!(a.flag("home"), Some(""));
+        let h = home_of(&a);
+        assert_ne!(h.ok(), Some(PathBuf::new()), "an empty --home is never the home");
+    }
+
+    fn flags() -> Flags {
+        Flags {
+            id: None,
+            bus: None,
+            bus_id: None,
+            bootstrap: None,
+            checkpoint_key: None,
+            witness_keys: None,
+        }
+    }
+
+    /// T1: one resolution order for the pins (flag, file, environment), whichever table a caller
+    /// then puts them in.
+    #[test]
+    fn pins_come_from_the_flag_then_the_file_then_the_environment() {
+        let var = |k: &str| match k {
+            "PLASMA_CORE_CHECKPOINT_KEY" => Some("env-ck".to_string()),
+            "PLASMA_CORE_WITNESS_KEYS" => Some("e1, e2,".to_string()),
+            _ => None,
+        };
+        // environment only
+        let (ck, w) = pin_strings_with(&flags(), &Config::default(), var);
+        assert_eq!(ck.as_deref(), Some("env-ck"));
+        assert_eq!(w, vec!["e1", "e2"], "blanks are dropped");
+        // the file beats the environment
+        let c = Config {
+            checkpoint_key: Some("file-ck".into()),
+            witness_keys: vec!["f1".into()],
+            ..Config::default()
+        };
+        let (ck, w) = pin_strings_with(&flags(), &c, var);
+        assert_eq!(ck.as_deref(), Some("file-ck"));
+        assert_eq!(w, vec!["f1"]);
+        // a flag beats both
+        let f = Flags {
+            checkpoint_key: Some("flag-ck".into()),
+            witness_keys: Some(vec!["g1".into()]),
+            ..flags()
+        };
+        let (ck, w) = pin_strings_with(&f, &c, var);
+        assert_eq!(ck.as_deref(), Some("flag-ck"));
+        assert_eq!(w, vec!["g1"]);
+        // nothing anywhere is no pin
+        let (ck, w) = pin_strings_with(&flags(), &Config::default(), |_| None);
+        assert!(ck.is_none() && w.is_empty());
+    }
 
     #[test]
     fn no_classes_means_none_and_the_first_class_is_the_default() {
