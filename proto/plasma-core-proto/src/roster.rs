@@ -112,7 +112,10 @@ impl Roster {
             (Value::Text("at_root".into()), Value::Bytes(self.at_root.to_vec())),
             (Value::Text("at_size".into()), Value::Integer(self.at_size.into())),
             (Value::Text("bus".into()), Value::Text(self.bus.clone())),
-            (Value::Text("rows".into()), Value::Array(self.rows.iter().map(row).collect())),
+            (
+                Value::Text("rows".into()),
+                Value::Array(self.rows.iter().map(row).collect()),
+            ),
             (Value::Text("src".into()), Value::Text(self.src.clone())),
         ])
     }
@@ -147,7 +150,9 @@ impl Roster {
             _ => return Err(Error::header("roster: at_size")),
         };
         let at_root = match get("at_root") {
-            Some(Value::Bytes(b)) => <[u8; 32]>::try_from(b.as_slice()).map_err(|_| Error::header("roster: at_root"))?,
+            Some(Value::Bytes(b)) => {
+                <[u8; 32]>::try_from(b.as_slice()).map_err(|_| Error::header("roster: at_root"))?
+            }
             _ => return Err(Error::header("roster: at_root")),
         };
         let Some(Value::Array(raw)) = get("rows") else {
@@ -219,7 +224,10 @@ mod tests {
     #[test]
     fn rows_are_sorted_and_the_roster_round_trips() {
         let r = two();
-        assert_eq!(r.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["alice", "bob"]);
+        assert_eq!(
+            r.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["alice", "bob"]
+        );
         let bytes = r.encode().unwrap();
         assert_eq!(Roster::decode(&bytes).unwrap(), r);
         let tagged = [ROSTER_HASH_TAG, bytes.as_slice()].concat();
@@ -280,7 +288,9 @@ mod tests {
     }
 
     fn reencode(mut edit: impl FnMut(&mut Vec<(Value, Value)>)) -> Vec<u8> {
-        let Value::Map(mut m) = two().to_value() else { unreachable!() };
+        let Value::Map(mut m) = two().to_value() else {
+            unreachable!()
+        };
         edit(&mut m);
         canonical::encode(&Value::Map(m)).unwrap()
     }
@@ -345,11 +355,16 @@ mod tests {
             ("a fourth row field", four_fields),
             ("a short kid", short_kid),
         ] {
-            assert!(matches!(Roster::decode(&b), Err(Error::BadHeader(_))), "{name} was accepted");
+            assert!(
+                matches!(Roster::decode(&b), Err(Error::BadHeader(_))),
+                "{name} was accepted"
+            );
         }
         // not the deterministic encoding: a valid roster with its map keys out of order
         let mut loose = Vec::new();
-        let Value::Map(mut m) = two().to_value() else { unreachable!() };
+        let Value::Map(mut m) = two().to_value() else {
+            unreachable!()
+        };
         m.reverse();
         ciborium::ser::into_writer(&Value::Map(m), &mut loose).unwrap();
         assert!(matches!(Roster::decode(&loose), Err(Error::BadCbor(_))));
@@ -378,9 +393,16 @@ mod tests {
             k
         };
         let rows = (0..MAX_ROWS)
-            .map(|i| RosterRow { id: format!("a{i:05}"), sig_kid: kid(0x00, i), kem_kid: kid(0xff, i) })
+            .map(|i| RosterRow {
+                id: format!("a{i:05}"),
+                sig_kid: kid(0x00, i),
+                kem_kid: kid(0xff, i),
+            })
             .collect();
-        let full = Roster::new("bus-b", "bus-a", 1, [0; 32], rows).unwrap().encode().unwrap();
+        let full = Roster::new("bus-b", "bus-a", 1, [0; 32], rows)
+            .unwrap()
+            .encode()
+            .unwrap();
         assert!(full.len() <= MAX_BYTES);
         assert!(Roster::decode(&full).is_ok());
     }
