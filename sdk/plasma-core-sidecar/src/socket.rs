@@ -60,6 +60,12 @@ fn prepare_dir(dir: &Path) -> io::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => {
             std::fs::create_dir_all(dir)?;
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(DIR_MODE))?;
+            // Read it back, as the existing-directory branch does: a mode that did not take is
+            // refused, not served.
+            let now = std::fs::symlink_metadata(dir)?.permissions().mode() & 0o777;
+            if now != DIR_MODE {
+                return Err(deny(format!("{} is mode {:o}, not {:o}", dir.display(), now, DIR_MODE)));
+            }
             Ok(())
         }
         Err(e) => Err(e),
@@ -76,12 +82,45 @@ fn someone_is_listening(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Hold an exclusive `flock` on the (0700) parent directory until the guard is dropped.
+///
+/// The check, the unlink and the bind below are three steps. Without a lock, two sidecars
+/// starting together can both see a stale socket, and the slower one unlinks the path the
+/// faster one has just bound: a live socket nobody can reach (K1). The lock is held only for
+/// those steps, so a live sidecar never holds it while serving.
+fn lock_dir(dir: &Path) -> io::Result<std::fs::File> {
+    let f = std::fs::File::open(dir)?;
+    loop {
+        match rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive) {
+            Ok(()) => return Ok(f),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Set the socket's mode and read it back; refuse if it did not take.
+fn secure(path: &Path) -> io::Result<()> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(SOCK_MODE))?;
+    let mode = std::fs::symlink_metadata(path)?.permissions().mode() & 0o777;
+    if mode != SOCK_MODE {
+        return Err(deny(format!("socket ended up mode {mode:o}, not {SOCK_MODE:o}")));
+    }
+    Ok(())
+}
+
 /// Bind the socket, or refuse and say why.
 pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    bind_with(path, secure)
+}
+
+/// [`bind`] with the permission step injected, so a failure of it can be tested.
+fn bind_with(path: &Path, secure: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<UnixListener> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "socket path has no directory"))?;
     prepare_dir(dir)?;
+    let _lock = lock_dir(dir)?;
 
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         // Only a socket can be a dead sidecar's leftover. Anything else at this path (a file,
@@ -113,11 +152,11 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
     }
 
     let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(SOCK_MODE))?;
-    let mode = std::fs::symlink_metadata(path)?.permissions().mode() & 0o777;
-    if mode != SOCK_MODE {
+    // K3: whatever fails after the bind, the socket must not be left at a mode we did not
+    // choose.
+    if let Err(e) = secure(path) {
         let _ = std::fs::remove_file(path);
-        return Err(deny(format!("socket ended up mode {mode:o}, not {SOCK_MODE:o}")));
+        return Err(e);
     }
     Ok(listener)
 }
@@ -130,7 +169,8 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 /// is read with `std::os::unix::fs::MetadataExt`, so no `libc` (ADR 0001).
 pub fn ident(path: &Path) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(path)?;
+    // `symlink_metadata`: a symlink put at the path is its own identity, never the target's.
+    let m = std::fs::symlink_metadata(path)?;
     Ok((m.dev(), m.ino()))
 }
 
@@ -284,5 +324,70 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::PermissionDenied);
         let _ = std::fs::remove_file(&dir);
         let _ = std::fs::remove_dir_all(&real);
+    }
+
+    #[test]
+    fn a_failed_permission_step_leaves_no_socket_behind() {
+        let dir = tmp("k3");
+        let path = dir.join("sidecar.sock");
+        let r = bind_with(&path, |_| Err(deny("forced".into())));
+        assert!(r.is_err());
+        assert!(std::fs::symlink_metadata(&path).is_err(), "the bound socket is removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ident_does_not_follow_a_symlink() {
+        let dir = tmp("k4");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        std::fs::write(&target, b"x").unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let t = std::fs::metadata(&target).unwrap();
+        assert_ne!(ident(&link).unwrap(), (t.dev(), t.ino()), "a symlink is not its target");
+        assert_eq!(ident(&target).unwrap(), (t.dev(), t.ino()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bind_waits_while_the_directory_lock_is_held() {
+        let dir = tmp("k1");
+        let path = dir.join("sidecar.sock");
+        prepare_dir(&dir).unwrap();
+        let guard = lock_dir(&dir).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.clone();
+        let h = std::thread::spawn(move || {
+            let r = bind(&p);
+            tx.send(r.is_ok()).unwrap();
+            r
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+            "bind must not proceed while another holder has the lock"
+        );
+        drop(guard);
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
+        let _l = h.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_concurrent_starts_over_a_stale_socket_leave_one_live_socket() {
+        let dir = tmp("k1b");
+        let path = dir.join("sidecar.sock");
+        drop(bind(&path).unwrap()); // leaves a dead socket file behind
+        let hs: Vec<_> = (0..2)
+            .map(|_| {
+                let p = path.clone();
+                std::thread::spawn(move || bind(&p))
+            })
+            .collect();
+        let rs: Vec<_> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(rs.iter().filter(|r| r.is_ok()).count(), 1, "exactly one start wins");
+        assert!(UnixStream::connect(&path).is_ok(), "the winner's socket is reachable");
+        drop(rs);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
