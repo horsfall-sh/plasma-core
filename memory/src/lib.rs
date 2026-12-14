@@ -1158,7 +1158,9 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             let txt = if terms.is_empty() {
                 Vec::new()
             } else {
-                store::text_keys(&conn, a.scope.as_str(), &filter, &terms, pool).await.unwrap_or_default()
+                // Fail closed: a store error on the text lane aborts the recall
+                // rather than returning a knn-only answer as if it were whole.
+                fail_closed(store::text_keys(&conn, a.scope.as_str(), &filter, &terms, pool).await, "recall text lane")?
             };
             // Fuse (RRF), fetch, THEN elect the live version per ledger key (CU2
             // fuse-stage election — deterministic, before the decay-weight sort),
@@ -1629,11 +1631,11 @@ async fn run_tool(name: &str, args: Value, caller: Option<&Caller>) -> Result<Va
             a.validate()?;
             let scope = a.scope.as_str();
             let conn = redis_conn().await?;
-            let (mem, note) = pack_recall(&conn, scope, &a.task, 6).await;
+            let (mem, note) = pack_recall(&conn, scope, &a.task, 6).await?;
             knowledge::ensure_art_index(&conn).await;
             let terms = sanitize_terms(&a.task);
             let q = knowledge::art_query(scope, None, Some(&a.agent), &[], None, false, &terms);
-            let arts = knowledge::search(&conn, &q, terms.is_empty(), 6).await.unwrap_or_default();
+            let arts = fail_closed(knowledge::search(&conn, &q, terms.is_empty(), 6).await, "context_pack artifact lane")?;
             let art_lines: Vec<String> = arts.iter().map(knowledge::render_artifact).collect();
             let bus = if serves_bus_lane(caller, &a.agent) {
                 match bus_pack(&a.agent).await {
@@ -1761,8 +1763,10 @@ async fn ledger_report(conn: &spin_sdk::redis::Connection, scope: &str, ledger_i
 
 /// context_pack's memory lane: the same hybrid recall as memory_recall (KNN +
 /// BM25, RRF, live election, decay), but it DEGRADES: with the embedder down it
-/// runs the text lane alone and says so. Never errors.
-async fn pack_recall(conn: &spin_sdk::redis::Connection, scope: &str, task: &str, limit: usize) -> (Vec<String>, String) {
+/// runs the text lane alone and says so. It degrades ONLY for an absent embedder;
+/// a store error on any lane or fetch fails closed instead of
+/// returning a partial pack as if it were whole.
+async fn pack_recall(conn: &spin_sdk::redis::Connection, scope: &str, task: &str, limit: usize) -> Result<(Vec<String>, String), String> {
     let pool = limit * 4;
     let mode = Election::Live;
     let filter = recall_filter(false, mode);
@@ -1772,7 +1776,7 @@ async fn pack_recall(conn: &spin_sdk::redis::Connection, scope: &str, task: &str
         Ok(e) => match e.embed(&format!("{}{}", query_prefix().await, task)).await {
             Ok(v) => {
                 store::ensure_index(conn, v.len()).await;
-                store::knn_keys(conn, scope, &filter, &v, pool).await.unwrap_or_default()
+                fail_closed(store::knn_keys(conn, scope, &filter, &v, pool).await, "pack knn lane")?
             }
             Err(_) => {
                 note = "text lane only: embedder unavailable".into();
@@ -1785,13 +1789,12 @@ async fn pack_recall(conn: &spin_sdk::redis::Connection, scope: &str, task: &str
         }
     };
     let terms = sanitize_terms(task);
-    let txt = if terms.is_empty() { Vec::new() } else { store::text_keys(conn, scope, &filter, &terms, pool).await.unwrap_or_default() };
+    let txt = if terms.is_empty() { Vec::new() } else { fail_closed(store::text_keys(conn, scope, &filter, &terms, pool).await, "pack text lane")? };
     let fused = rrf_weighted(&[(knn, rp.knn_weight), (txt, rp.text_weight)], rp.rrf_k);
     let mut items = Vec::new();
     for (key, base) in fused.into_iter().take(pool) {
-        if let Ok(rec) = store::fetch_record(conn, &key).await {
-            items.push((base, rec));
-        }
+        let rec = fail_closed(store::fetch_record(conn, &key).await, &format!("pack fetch {key}"))?;
+        items.push((base, rec));
     }
     let now = now_secs();
     let mut scored: Vec<(f64, store::Record)> = elect(scope, items, mode)
@@ -1800,7 +1803,13 @@ async fn pack_recall(conn: &spin_sdk::redis::Connection, scope: &str, task: &str
         .collect();
     scored.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
     scored.truncate(limit);
-    (scored.iter().map(|(_, r)| format!("- {}", brief_line(r))).collect(), note)
+    Ok((scored.iter().map(|(_, r)| format!("- {}", brief_line(r))).collect(), note))
+}
+
+/// A store error aborts the call with a named lane; it is never swallowed into
+/// an empty or partial result.
+fn fail_closed<T, E: std::fmt::Display>(r: Result<T, E>, what: &str) -> Result<T, String> {
+    r.map_err(|e| format!("{what} failed: {e}"))
 }
 
 /// The default of the `bus_url` setting: no bridge. It is a URL, not "", because
@@ -2185,9 +2194,7 @@ async fn brief_fetch(
         .map_err(|e| e.to_string())?;
     let mut recs = Vec::with_capacity(keys.len());
     for k in keys {
-        if let Ok(r) = store::fetch_record(conn, &k).await {
-            recs.push(r);
-        }
+        recs.push(fail_closed(store::fetch_record(conn, &k).await, &format!("brief fetch {k}"))?);
     }
     Ok(recs)
 }
@@ -2411,6 +2418,19 @@ fn rpc_error(id: Value, code: i32, msg: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_error_fails_closed_naming_the_lane_and_a_hit_passes_through() {
+        let bad: Result<Vec<String>, String> = Err("FT.SEARCH(text): down".into());
+        let e = fail_closed(bad, "recall text lane").unwrap_err();
+        assert!(e.contains("recall text lane failed") && e.contains("down"), "{e}");
+        // An error is never turned into an empty list.
+        assert!(fail_closed(Err::<Vec<String>, _>("x"), "l").is_err());
+        let ok: Result<Vec<String>, String> = Ok(vec!["k".into()]);
+        assert_eq!(fail_closed(ok, "l").unwrap(), vec!["k".to_string()]);
+        let empty: Result<Vec<String>, String> = Ok(Vec::new());
+        assert!(fail_closed(empty, "l").unwrap().is_empty(), "a real empty result stays empty");
+    }
 
     #[test]
     fn the_default_bus_url_and_an_empty_one_name_no_bridge() {
