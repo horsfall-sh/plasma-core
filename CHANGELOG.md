@@ -10,6 +10,10 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
+Wire version unchanged: 1.3 speaks the same protocol as 1.0 and is a MINOR.
+
 ### Added
 
 - `sdk/plasma-agent`: a provider-neutral tool-loop agent in Python (Anthropic and any
@@ -24,6 +28,12 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
   the rollback drops the stdin bytes the old process had already read and its MCP session. The old
   binary reads a carry only when it starts as a successor, so keeping them would be a protocol
   change. The client re-initialises its MCP session after the restart. Planned for v1.4.
+- `exec_permitted` (self-update) decides by the file's mode bits alone: it does not read ACLs or
+  supplementary groups, so it errs toward refusing. A binary an ACL would let the process run can
+  still be refused before the swap.
+- Self-update from a build without the pin fails closed. A build that carries no well-formed pin
+  cannot tell its `.bak` from another file, so it never execs a rollback and the update is refused.
+- Backlog for v1.4: a test that a dead accept loop ends the process.
 
 ## [1.1.0]
 
