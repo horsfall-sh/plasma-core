@@ -39,9 +39,15 @@ impl ItemOut {
 
     /// `due_in` is relative, so it is the caller's clock that fills it in.
     pub fn at(mut self, now: i64) -> ItemOut {
-        self.meta.due_in = self.meta.deadline.map(|d| d - now);
+        self.meta.due_in = due_in(self.meta.deadline, now);
         self
     }
+}
+
+/// Seconds until `deadline`, saturating: a peer-chosen deadline far from `now` must not wrap
+/// or panic on overflow.
+fn due_in(deadline: Option<i64>, now: i64) -> Option<i64> {
+    deadline.map(|d| d.saturating_sub(now))
 }
 
 pub fn fenced(items: &[Item], now: i64) -> Vec<ItemOut> {
@@ -328,16 +334,30 @@ mod tests {
     }
 
     #[test]
+    fn a_far_deadline_saturates_instead_of_overflowing() {
+        assert_eq!(due_in(None, 5), None);
+        assert_eq!(due_in(Some(10), 4), Some(6));
+        assert_eq!(due_in(Some(3), 4), Some(-1));
+        assert_eq!(due_in(Some(i64::MIN), 1), Some(i64::MIN));
+        assert_eq!(due_in(Some(i64::MAX), -1), Some(i64::MAX));
+    }
+
+    #[test]
     fn a_tool_name_is_checked_against_this_sidecars_own_table() {
         assert_eq!(tool_attr("bus_inbox"), "bus_inbox");
         assert_eq!(tool_attr("bus_nope"), "unknown_tool");
-        let e = crate::rpc::RpcError::with_data(crate::rpc::INTERNAL_ERROR, "detail", "bad_from_bus");
+        // A distinct sentinel: the old "detail" probe was a substring of the fixed refusal text,
+        // so it could never have caught a leak.
+        const SENTINEL: &str = "LEAK-SENTINEL-7f3a91";
+        let e = crate::rpc::RpcError::with_data(crate::rpc::INTERNAL_ERROR, SENTINEL, "bad_from_bus");
         let text = refusal("bus_nope", &e);
         assert_eq!(text, "unknown_tool failed: unknown (see the sidecar log for detail)");
         assert!(
             !text.contains("bad_from_bus"),
             "an unknown code is replaced, not quoted"
         );
-        assert!(!text.contains("detail\""), "the human-readable detail is log-only");
+        assert!(!text.contains(SENTINEL), "the human-readable detail is log-only");
+        // negative control: the probe does see the sentinel when it is present
+        assert!(format!("x {SENTINEL} y").contains(SENTINEL));
     }
 }
