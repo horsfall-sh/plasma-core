@@ -137,6 +137,16 @@ pub fn handle_line<D: Dispatch>(d: &mut D, line: &str) -> Option<String> {
             return Some(fail(id, &RpcError::new(INVALID_REQUEST, e.to_string())));
         }
     };
+    // JSON-RPC 2.0: an id is a string, a number or null. Any other type is an invalid request,
+    // answered with a null id so the bad value is never echoed back.
+    if let Some(i) = &req.id
+        && !(i.is_string() || i.is_number() || i.is_null())
+    {
+        return Some(fail(
+            Value::Null,
+            &RpcError::new(INVALID_REQUEST, "id must be a string, a number or null"),
+        ));
+    }
     let id = req.id.clone();
     let answer = |e: RpcError| id.clone().map(|i| fail(i, &e));
     // F-031: the parser keeps the last of two values for one key and says nothing. What is
@@ -385,6 +395,14 @@ mod tests {
         let v = one(r#"{"jsonrpc":"2.0","id":{"a":1},"method":5}"#);
         assert_eq!(v["error"]["code"], INVALID_REQUEST);
         assert!(v["id"].is_null());
+        // a wrong-typed id on an otherwise valid request is refused, never dispatched or echoed
+        for bad in [r#"{"a":1}"#, "true", "[1]"] {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":{bad},"method":"echo","params":5}}"#);
+            let v = one(&line);
+            assert_eq!(v["error"]["code"], INVALID_REQUEST, "{line}");
+            assert!(v["id"].is_null(), "{line}");
+            assert!(v.get("result").is_none(), "{line}");
+        }
         // genuinely malformed JSON is still -32700
         assert_eq!(one("{\"id\":").get("error").unwrap()["code"], PARSE_ERROR);
     }
