@@ -830,10 +830,19 @@ fn open_0600(p: &Path, create_new: bool) -> std::io::Result<std::fs::File> {
     o.open(p)
 }
 
+/// The directory `dest` lives in. A bare relative name has parent `Some("")`, and
+/// `File::open("")` fails ENOENT after the rename has already replaced `dest` (S1U3-1), so an
+/// empty parent is the current directory.
+fn parent_dir(dest: &Path) -> &Path {
+    dest.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 /// Write `bytes` to `dest` atomically: a new 0600 temp file beside it, fsync, rename, fsync the
 /// directory. A crash leaves the old file or the new one, never half of either.
 fn write_atomic(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = dest.parent().unwrap_or(Path::new("."));
+    let dir = parent_dir(dest);
     let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("config");
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // A per-call counter: two writers in one process never share a temp name.
@@ -1434,5 +1443,13 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(left.len(), 1, "no temp file is left behind: {left:?}");
+    }
+
+    /// S1U3-1: a bare file name is written in the current directory, not at an empty path.
+    #[test]
+    fn parent_dir_of_a_bare_name_is_the_current_directory() {
+        assert_eq!(parent_dir(Path::new("config.toml")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("/x/config.toml")), Path::new("/x"));
+        assert_eq!(parent_dir(Path::new("d/config.toml")), Path::new("d"));
     }
 }

@@ -260,6 +260,15 @@ impl Settings {
                 label
             }
         };
+        // S1U11-1: in schema 2 a bus table that omits its pins would otherwise disagree with the
+        // `Settings` pins above, which also take the flag and the environment. The send-on bus
+        // is the one those pins describe, so an absent pin there is filled from the same
+        // resolution; a pin the table does state is kept (`conflicts` already refused a flag
+        // that contradicts it).
+        {
+            let (ck, wk) = pin_strings(f, &config);
+            fill_send_on_pins(&mut buses, &send_on, ck, &wk);
+        }
         Ok(Settings {
             home,
             id,
@@ -464,6 +473,19 @@ pub fn finality_note(checkpoint_key: Option<&Known>, witness_keys: &[Known]) -> 
         }
         (None, n) => {
             format!("finality: UNREACHABLE — {n} witness key(s) pinned but no checkpoint_key; entries stay provisional")
+        }
+    }
+}
+
+/// Fill an absent pin on the send-on bus table from the resolved pin strings (S1U11-1). A pin
+/// the table states is kept.
+fn fill_send_on_pins(buses: &mut [BusTable], send_on: &str, ck: Option<String>, wk: &[String]) {
+    for t in buses.iter_mut().filter(|t| t.label == send_on) {
+        if t.checkpoint_key.is_none() {
+            t.checkpoint_key = ck.clone();
+        }
+        if t.witness_keys.is_empty() {
+            t.witness_keys = wk.to_vec();
         }
     }
 }
@@ -675,5 +697,37 @@ mod tests {
         let e = Settings::resolve(home.clone(), &f).err().unwrap();
         assert!(e.contains("schema 2"), "{e}");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// S1U11-1: a send-on bus table without pins takes the resolved ones; a table that states
+    /// its own keeps them; another bus is never touched.
+    #[test]
+    fn send_on_bus_pins_follow_the_resolution() {
+        let table = |label: &str, ck: Option<&str>, wk: &[&str]| BusTable {
+            label: label.into(),
+            url: "http://b".into(),
+            bus_id: label.into(),
+            bootstrap: [0; 32],
+            checkpoint_key: ck.map(str::to_string),
+            witness_keys: wk.iter().map(|w| w.to_string()).collect(),
+            state: BusState::Dual,
+        };
+        let mut buses = vec![
+            table("a", None, &[]),
+            table("b", Some("own"), &["ow"]),
+            table("c", None, &[]),
+        ];
+        fill_send_on_pins(&mut buses, "a", Some("flag".into()), &["w1".into(), "w2".into()]);
+        assert_eq!(buses[0].checkpoint_key.as_deref(), Some("flag"));
+        assert_eq!(buses[0].witness_keys, ["w1", "w2"]);
+        fill_send_on_pins(&mut buses, "b", Some("flag".into()), &["w1".into()]);
+        assert_eq!(
+            (buses[1].checkpoint_key.as_deref(), buses[1].witness_keys.len()),
+            (Some("own"), 1)
+        );
+        assert_eq!(
+            (buses[2].checkpoint_key.clone(), buses[2].witness_keys.len()),
+            (None, 0)
+        );
     }
 }
