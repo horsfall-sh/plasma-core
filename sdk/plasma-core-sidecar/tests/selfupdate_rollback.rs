@@ -621,6 +621,31 @@ fn rollback_refuses_a_bak_that_is_not_executable() {
     assert_eq!(fs::read(&exe).unwrap(), b"new", "the name is untouched");
 }
 
+/// Syrio nit: a mode with an execute bit that the current user cannot use (here group and other
+/// only, on a file this user owns) is refused before the name changes. Skipped as root, where any
+/// execute bit counts.
+#[test]
+fn rollback_refuses_a_bak_the_owner_cannot_exec() {
+    use std::os::unix::fs::MetadataExt as _;
+    let d = Dir::new("rollback-ownerx");
+    let exe = d.path("plasma-core-sidecar");
+    write(&exe, b"new");
+    let bak = d.path("plasma-core-sidecar.1.2.0.bak");
+    sh_at(&bak);
+    fs::set_permissions(&bak, fs::Permissions::from_mode(0o611)).unwrap();
+    if fs::metadata(&bak).unwrap().uid() == 0 {
+        return;
+    }
+    let plan = ExecPlan {
+        argv: vec!["plasma-core-sidecar".into()],
+        env: vec![],
+        inherit: vec![],
+    };
+    let e = rollback(&bak, &dig(&bak), &exe, &plan);
+    assert!(matches!(e, UpdateError::BadRollback(_)), "{e}");
+    assert_eq!(fs::read(&exe).unwrap(), b"new", "the name is untouched");
+}
+
 /// H1: the pin in the environment is required and must be 64 lower-case hex digits.
 #[test]
 fn the_upgrade_pin_is_required_and_strict() {

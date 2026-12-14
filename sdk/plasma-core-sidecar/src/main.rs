@@ -843,8 +843,7 @@ fn main() {
     let succ = if cmd == "run" {
         successor()
     } else {
-        use selfupdate::{ENV_LISTEN_FD, ENV_LOCK_FD, ENV_STDIN_CARRY, ENV_UPGRADE_FROM};
-        let set: Vec<&str> = [ENV_UPGRADE_FROM, ENV_LISTEN_FD, ENV_LOCK_FD, ENV_STDIN_CARRY]
+        let set: Vec<&str> = selfupdate::HANDOVER_ENV
             .into_iter()
             .filter(|v| std::env::var_os(v).is_some())
             .collect();

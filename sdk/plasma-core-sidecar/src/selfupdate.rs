@@ -733,9 +733,12 @@ pub fn keep_bak_sparing(
             Err(e) => return Err(io_err(format!("remove {}", tmp.display()))(e)),
         }
         fs::hard_link(exe, &tmp).map_err(io_err(format!("link {}", tmp.display())))?;
-        if FileId::of_path(&tmp)? != running {
-            // `exe` was renamed between the check and the link.
+        let linked = FileId::of_path(&tmp);
+        if linked.as_ref().ok() != Some(&running) {
+            // `exe` was renamed between the check and the link. The temporary link goes first, so
+            // a failed stat cannot leave it behind either.
             let _ = fs::remove_file(&tmp);
+            linked?;
             return Err(UpdateError::NotRunning(exe.to_path_buf()));
         }
         if let Err(e) = fs::rename(&tmp, &bak) {
@@ -792,7 +795,7 @@ pub fn install(held: &HeldBinary, new: &Path, exe: &Path) -> Result<(), UpdateEr
         .sync_all()
         .map_err(io_err(format!("sync {}", new.display())))?;
     // S6: rename a private link of the held inode, not the name `new` itself, so a swap of `new`
-    // after the check above cannot be what lands on `exe`. `new` stays where it was.
+    // after the check above cannot be what lands on `exe`. `new` is removed after the rename.
     let (_, name) = split_exe(exe)?;
     let tmp = tmp_path(dir, name, "install");
     match fs::remove_file(&tmp) {
@@ -801,8 +804,10 @@ pub fn install(held: &HeldBinary, new: &Path, exe: &Path) -> Result<(), UpdateEr
         Err(e) => return Err(io_err(format!("remove {}", tmp.display()))(e)),
     }
     fs::hard_link(new, &tmp).map_err(io_err(format!("link {}", tmp.display())))?;
-    if FileId::of_path(&tmp)? != held.id {
+    let linked = FileId::of_path(&tmp);
+    if linked.as_ref().ok() != Some(&held.id) {
         let _ = fs::remove_file(&tmp);
+        linked?;
         return Err(UpdateError::NotHeld(new.to_path_buf()));
     }
     if let Err(e) = fs::rename(&tmp, exe) {
@@ -1290,8 +1295,10 @@ pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), Upd
         Err(e) => return Err(io_err(format!("remove {}", tmp.display()))(e)),
     }
     fs::hard_link(bak, &tmp).map_err(io_err(format!("link {}", tmp.display())))?;
-    if FileId::of_path(&tmp)? != held.id {
+    let linked = FileId::of_path(&tmp);
+    if linked.as_ref().ok() != Some(&held.id) {
         let _ = fs::remove_file(&tmp);
+        linked?;
         return Err(UpdateError::NotHeld(bak.to_path_buf()));
     }
     if let Err(e) = fs::rename(&tmp, exe) {
@@ -1305,6 +1312,23 @@ pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), Upd
     let d = File::open(dir).map_err(io_err(format!("open {}", dir.display())))?;
     d.sync_all().map_err(io_err(format!("sync {}", dir.display())))?;
     Ok(())
+}
+
+/// Whether a process with this effective uid and gid can exec a file with this metadata, by the
+/// mode bits alone (no ACLs, no supplementary groups, so it errs toward refusing). Root needs any
+/// execute bit; the owner needs the owner bit; a group member the group bit; anyone else the
+/// other bit. A mode the current uid cannot exec would fail the exec after the name had changed.
+fn exec_permitted(meta: &fs::Metadata, euid: u32, egid: u32) -> bool {
+    let mode = meta.mode();
+    if euid == 0 {
+        mode & 0o111 != 0
+    } else if meta.uid() == euid {
+        mode & 0o100 != 0
+    } else if meta.gid() == egid {
+        mode & 0o010 != 0
+    } else {
+        mode & 0o001 != 0
+    }
 }
 
 /// Step 8: roll back to `bak` (from [`ENV_UPGRADE_FROM`]) after step 7 failed. The `.bak` is
@@ -1352,7 +1376,12 @@ fn rollback_inner(
     // H1: the `.bak` is the one the old process hashed, not whatever sits at that path now.
     let held = HeldBinary::open_verified(bak, want)?;
     // L2: an exec of it would fail after the name had already changed, so refuse first.
-    if held.file.metadata().map_err(io_err("fstat the .bak"))?.mode() & 0o111 == 0 {
+    let meta = held.file.metadata().map_err(io_err("fstat the .bak"))?;
+    if !exec_permitted(
+        &meta,
+        rustix::process::geteuid().as_raw(),
+        rustix::process::getegid().as_raw(),
+    ) {
         return Err(UpdateError::BadRollback(format!("{} is not executable", bak.display())));
     }
     let mut env = plan.env.clone();
