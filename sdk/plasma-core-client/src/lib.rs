@@ -487,7 +487,8 @@ pub struct Summary {
     /// Every open item from a valid sender: owed + parked.
     #[serde(default)]
     pub unacked: u32,
-    /// The same count under the name the board reads: items held and not acknowledged. A pickup
+    /// The same count as `owed` (parked items are NOT counted: they are held on purpose), under the name the
+    /// board reads: items held and not acknowledged. A pickup
     /// that comes back empty while this is non-zero is held-back work, not an empty bus.
     #[serde(default)]
     pub held_unacked: u32,

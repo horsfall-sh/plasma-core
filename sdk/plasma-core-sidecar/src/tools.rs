@@ -122,12 +122,21 @@ fn unacked_warning(held: u32, page_empty: bool) -> Option<String> {
     }
     let mut w = format!("WARNING: {held} items held unacked (stale-unacked limit {STALE_UNACKED_MIN}).");
     if page_empty {
-        w.push_str(" This page is empty because held work is not redelivered: acknowledge it with bus_done.");
+        w.push_str(" This page is empty because held work is not redelivered: act or reply first, then bus_done; list it with states all.");
     }
     if stale {
-        w.push_str(" STALE-UNACKED: new deliveries may be starved until you clear the backlog.");
+        w.push_str(&format!(" STALE-UNACKED: {STALE_UNACKED_MIN} or more items are held; new deliveries may be starved until you clear the backlog."));
     }
     Some(w)
+}
+
+/// An empty page is only "held work not redelivered" when the filter could have shown held work: a read of
+/// done or dead alone is empty for its own reasons.
+fn filter_could_show_held(states: Option<&[ItemState]>) -> bool {
+    states.is_none_or(|s| {
+        s.iter()
+            .any(|x| matches!(x, ItemState::New | ItemState::Read | ItemState::InFlight))
+    })
 }
 
 /// Add the warning, when there is one, to both halves of an output.
@@ -830,8 +839,9 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
         }
         "bus_inbox" => {
             let f = filter_of(m)?;
+            let could_show_held = filter_could_show_held(f.states);
             let items = sg.inbox(f).map_err(signer_err)?;
-            let empty = items.is_empty();
+            let empty = items.is_empty() && could_show_held;
             let mut out = Output::items(render::fenced(&items, now), json!({}));
             warn_unacked(sg, &mut out, empty);
             Ok(out)
@@ -1164,6 +1174,20 @@ mod tests {
         let w = unacked_warning(49, true).unwrap();
         assert!(
             w.contains("49 items") && w.contains("STALE-UNACKED") && w.contains("bus_done"),
+            "{w}"
+        );
+    }
+
+    #[test]
+    fn an_empty_page_is_held_back_work_only_when_the_filter_could_show_it() {
+        assert!(filter_could_show_held(None));
+        assert!(filter_could_show_held(Some(&[ItemState::New])));
+        assert!(filter_could_show_held(Some(&[ItemState::Done, ItemState::InFlight])));
+        assert!(!filter_could_show_held(Some(&[ItemState::Done])));
+        assert!(!filter_could_show_held(Some(&[ItemState::Dead, ItemState::Deferred])));
+        let w = unacked_warning(5, true).unwrap();
+        assert!(
+            w.contains("act or reply first, then bus_done") && w.contains("states all"),
             "{w}"
         );
     }

@@ -274,8 +274,9 @@ impl<L: BusLink> Signer<L> {
             }
         }
 
-        s.held_unacked = s.unacked;
-        s.stale_unacked = s.unacked >= STALE_UNACKED_MIN;
+        // owed, not unacked: an item parked on purpose with bus_defer is not held-back work
+        s.held_unacked = s.owed;
+        s.stale_unacked = s.owed >= STALE_UNACKED_MIN;
         Ok(s)
     }
 
