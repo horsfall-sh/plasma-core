@@ -218,38 +218,20 @@ impl SpinQueue {
         lease_s: i64,
     ) -> Result<Vec<Claimed>, StoreError> {
         let tx = Tx::begin(&self.0).await?;
-        // A claim of named ids selects by id in SQL: a LIMIT of `ids.len()` applied before an
-        // in-memory filter would drop requested ids that sit past the first rows of the queue.
-        let mut sql = String::from(
+        // A claim of named ids must see every claimable row: a LIMIT of `ids.len()` applied before
+        // the in-memory filter below would drop requested ids that sit past the first rows of the
+        // queue. The statement stays the one fixed template the store server allows, so the limit
+        // is lifted instead of the SQL changed.
+        let limit = if only.is_some() { i64::MAX } else { max as i64 };
+        let rs = match rows(
+            &self.0,
             "SELECT ord, msg_id, delivery, claimant IS NOT NULL FROM queue
-             WHERE channel = ?1 AND (claimant IS NULL OR lease_until <= ?2) AND not_before <= ?2",
-        );
-        let mut params = vec![Value::Text(channel.into()), Value::Integer(now)];
-        // Past this many ids the bind list would near SQLite's variable cap: scan without a
-        // limit and let the in-memory filter below pick, which is correct and only slower.
-        const IN_LIST_MAX: usize = 500;
-        let mut max = max;
-        if only.is_some_and(|ids| ids.len() > IN_LIST_MAX) {
-            max = usize::MAX >> 1;
-        }
-        if let Some(ids) = only.filter(|ids| ids.len() <= IN_LIST_MAX) {
-            if ids.is_empty() {
-                tx.commit().await?;
-                return Ok(Vec::new());
-            }
-            sql.push_str(" AND msg_id IN (");
-            for (i, id) in ids.iter().enumerate() {
-                if i > 0 {
-                    sql.push(',');
-                }
-                sql.push_str(&format!("?{}", i + 4));
-                params.push(Value::Blob(id.to_vec()));
-            }
-            sql.push(')');
-        }
-        sql.push_str(" ORDER BY ord LIMIT ?3");
-        params.insert(2, Value::Integer(max as i64));
-        let rs = match rows(&self.0, &sql, params).await {
+             WHERE channel = ?1 AND (claimant IS NULL OR lease_until <= ?2) AND not_before <= ?2
+             ORDER BY ord LIMIT ?3",
+            vec![Value::Text(channel.into()), Value::Integer(now), Value::Integer(limit)],
+        )
+        .await
+        {
             Ok(r) => r,
             Err(e) => bail!(tx, e),
         };
