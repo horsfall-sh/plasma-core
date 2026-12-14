@@ -209,7 +209,7 @@ fn tools_list() -> Value {
                     "query": {"type":"string"},
                     "limit": {"type":"integer","description":"default 4, max 50"},
                     "include_episodes": {"type":"boolean","description":"also search session-history episodes (default false)"},
-                    "include_keys": {"type":"boolean","description":"append [key=...] to each line, needed to delete or supersede (default false)"},
+                    "include_keys": {"type":"boolean","description":"append [key=...] to each line, needed to delete or supersede (default true; pass false to omit)"},
                     "include_history": {"type":"boolean","description":"CU2: return superseded versions too, annotated (superseded_by …) (default false)"},
                     "as_of": {"type":"integer","description":"CU2 time-travel: epoch seconds; return the version of each keyed fact that was live at that instant"},
                     "ranking": {"type":"object","description":"eval/tuning only: override ranking params (text_weight, knn_weight, rrf_k, half_life_days, decay_floor, confidence_weight, stopwords). Omit for production defaults.",
@@ -3029,6 +3029,24 @@ mod tests {
             line,
             "[gotcha] cilium mtu 1450 fix [key=mem:site:ce9ca68815a9655c]"
         );
+    }
+
+    // W-13: agents must SEE keys by default; the flag still turns them off.
+    #[test]
+    fn recall_include_keys_defaults_true_and_can_be_turned_off() {
+        let a: RecallArgs =
+            serde_json::from_value(json!({"scope": "site", "query": "q"})).unwrap();
+        assert!(a.include_keys, "include_keys must default to true");
+        let b: RecallArgs = serde_json::from_value(
+            json!({"scope": "site", "query": "q", "include_keys": false}),
+        )
+        .unwrap();
+        assert!(!b.include_keys, "include_keys=false must still omit the key");
+        let desc = tool_schema("memory_recall")["properties"]["include_keys"]["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(desc.contains("default true"), "schema text must say default true: {desc}");
     }
 
     #[test]
