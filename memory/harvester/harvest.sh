@@ -16,6 +16,7 @@
 # project-b is never sent.
 #
 # Env: MEMORY_URL, MEMORY_TOKEN, MEMORY_SCOPE (override), SCOPE_MAP (map path),
+#      HARVEST_MAX_BYTES (per-run read cap, default 16 MiB),
 #      HARVEST_DEBUG=1 (stderr counts), HARVEST_PROJECTS (default ~/.claude/projects).
 set -uo pipefail
 MEMORY_URL="${MEMORY_URL:-http://claude-memory.claude-memory.svc.cluster.local/mcp}"
@@ -23,6 +24,8 @@ TOKEN="${MEMORY_TOKEN:-}"
 STATE_DIR="${HOME}/.claude/harvester-state"
 PROJECTS="${HARVEST_PROJECTS:-$HOME/.claude/projects}"
 mkdir -p "$STATE_DIR"
+# Input cap per run (bytes of whole lines read from the saved offset).
+MAX_BYTES="${HARVEST_MAX_BYTES:-16777216}"
 
 # The ONE shared scope map. FAIL CLOSED if missing: misfiling a session into
 # the wrong scope is worse than not harvesting it.
@@ -88,12 +91,44 @@ harvest_file() {
     if [ -n "$(find "$lockd" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rmdir "$lockd" 2>/dev/null; mkdir "$lockd" 2>/dev/null || { echo 0; return 0; }
     else echo 0; return 0; fi
   fi
-  last=$(cat "$statef" 2>/dev/null || echo 0)
+  # W-8 OOM fix: never slurp the whole transcript. State is a BYTE OFFSET
+  # (statef.off) to the first unread line, plus how many episodes of the chunk
+  # at that offset were already stored (.skip). Each run reads at most
+  # HARVEST_MAX_BYTES of whole lines from the offset, so memory is bounded by
+  # the cap, not by the transcript size.
+  local offf="$STATE_DIR/$key.off" skipf="$STATE_DIR/$key.skip" off size chunk used skip
+  size=$(wc -c < "$file" 2>/dev/null | tr -d ' '); size=${size:-0}
+  if [ -f "$offf" ]; then off=$(cat "$offf" 2>/dev/null); else
+    # Migration: a transcript already harvested under the old turn-count state
+    # resumes at its current end; a never-seen transcript starts at 0.
+    if [ -f "$statef" ]; then off=$size; else off=0; fi
+  fi
+  case "$off" in ''|*[!0-9]*) off=0;; esac
+  [ "$off" -gt "$size" ] && off=0   # transcript replaced/truncated
+  skip=$(cat "$skipf" 2>/dev/null || echo 0); case "$skip" in ''|*[!0-9]*) skip=0;; esac
+  chunk=$(mktemp "$STATE_DIR/chunk.XXXXXX") || { rmdir "$lockd"; echo 0; return 0; }
   # W-10 LOW: release the lock if the shell is signalled mid-run.
-  trap 'rmdir "$lockd" 2>/dev/null; exit 130' INT TERM
-  eps=$(jq -s "$JQ_PROG" "$file" 2>/dev/null) || { rmdir "$lockd"; trap - INT TERM; echo 0; return 0; }
+  trap 'rm -f "$chunk" "$chunk.t"; rmdir "$lockd" 2>/dev/null; exit 130' INT TERM
+  tail -c +$((off+1)) "$file" 2>/dev/null | head -c "$MAX_BYTES" > "$chunk"
+  used=$(wc -c < "$chunk" | tr -d ' ')
+  if [ "$used" -gt 0 ] && [ "$(tail -c1 "$chunk" | od -An -tx1 | tr -d ' ')" != "0a" ]; then
+    # Drop a trailing partial line (still being written, or cut by the cap).
+    local part; part=$(tail -n1 "$chunk" | wc -c | tr -d ' ')
+    if [ "$part" -ge "$used" ] && [ "$used" -ge "$MAX_BYTES" ]; then
+      # One line longer than the cap: skip it whole, never load it.
+      local ll; ll=$(tail -c +$((off+1)) "$file" | head -n1 | wc -c | tr -d ' ')
+      echo $((off+ll)) > "$offf"; echo 0 > "$skipf"
+      rm -f "$chunk"; rmdir "$lockd"; trap - INT TERM; echo 0; return 0
+    fi
+    head -c $((used-part)) "$chunk" > "$chunk.t" && mv "$chunk.t" "$chunk"
+    used=$((used-part))
+  fi
+  if [ "$used" -le 0 ]; then rm -f "$chunk"; rmdir "$lockd"; trap - INT TERM; echo 0; return 0; fi
+  eps=$(jq -s "$JQ_PROG" "$chunk" 2>/dev/null) || { rm -f "$chunk"; rmdir "$lockd"; trap - INT TERM; echo 0; return 0; }
+  rm -f "$chunk"
   total=$(jq 'length' <<<"$eps" 2>/dev/null || echo 0)
-  if [ "$total" -le "$last" ]; then rmdir "$lockd"; trap - INT TERM; echo 0; return 0; fi
+  last=$skip
+  if [ "$total" -le "$last" ]; then echo $((off+used)) > "$offf"; echo 0 > "$skipf"; rmdir "$lockd"; trap - INT TERM; echo 0; return 0; fi
   local i n=0 sent_through=$last
   for ((i=last; i<total; i++)); do
     local seg ts epoch text payload
@@ -111,9 +146,12 @@ harvest_file() {
       break   # store unreachable: stop here so the next run resumes from this turn
     fi
   done
-  # Advance ONLY past turns that were actually stored (v1 advanced to `total`
-  # even when every POST failed, silently losing those turns forever).
-  echo "$sent_through" > "$statef"
+  # Advance ONLY past turns that were actually stored. All stored: move the
+  # offset past the chunk. Store unreachable mid-chunk: keep the offset and
+  # remember how many episodes of it are done (keys are content-addressed, so a
+  # re-send is harmless anyway).
+  if [ "$sent_through" -ge "$total" ]; then echo $((off+used)) > "$offf"; echo 0 > "$skipf"
+  else echo "$sent_through" > "$skipf"; fi
   rmdir "$lockd"
   trap - INT TERM
   echo "$n"
