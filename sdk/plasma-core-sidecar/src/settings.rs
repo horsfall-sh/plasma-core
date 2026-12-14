@@ -529,7 +529,9 @@ mod tests {
     #[test]
     fn a_flag_after_a_value_flag_is_not_its_value_and_double_dash_ends_flags() {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>().into_iter();
-        let e = split(args(&["--home", "--id", "x"]), &["home", "id"], &[]).unwrap_err();
+        let e = split(args(&["--home", "--id", "x"]), &["home", "id"], &[])
+            .err()
+            .expect("must be refused");
         assert!(e.contains("--home needs a value"), "{e}");
         let a = split(args(&["--id", "x", "--", "--home", "y"]), &["home", "id"], &[]).unwrap();
         assert_eq!(a.flag("id"), Some("x"));
