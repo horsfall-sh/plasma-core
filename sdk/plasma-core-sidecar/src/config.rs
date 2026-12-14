@@ -285,10 +285,31 @@ fn parse_list(s: &str, line: usize) -> Result<Vec<String>, ConfigError> {
     if inner.is_empty() {
         return Ok(Vec::new());
     }
-    inner
-        .split(',')
+    split_quoted(inner)
+        .into_iter()
         .map(|part| parse_string(part.trim(), line))
         .collect::<Result<Vec<_>, _>>()
+}
+
+/// Split a list body on the commas that sit outside a double-quoted string (`\"` inside one is
+/// an escaped quote), so an element that holds a comma stays whole.
+fn split_quoted(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut in_str, mut esc) = (0, false, false);
+    for (i, c) in inner.char_indices() {
+        match c {
+            _ if esc => esc = false,
+            '\\' if in_str => esc = true,
+            '"' => in_str = !in_str,
+            ',' if !in_str => {
+                parts.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&inner[start..]);
+    parts
 }
 
 fn parse_value(s: &str, line: usize) -> Result<Val, ConfigError> {
@@ -774,7 +795,10 @@ fn open_0600(p: &Path, create_new: bool) -> std::io::Result<std::fs::File> {
 fn write_atomic(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = dest.parent().unwrap_or(Path::new("."));
     let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("config");
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // A per-call counter: two writers in one process never share a temp name.
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp); // a leftover from a killed run of this same pid
     let mut f = open_0600(&tmp, true)?;
     let done = f.write_all(bytes).and_then(|()| f.sync_all()).and_then(|()| std::fs::rename(&tmp, dest));
@@ -1233,5 +1257,28 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(std::fs::read(&b).unwrap(), b"id = \"a\"\n");
         assert!(backup_config(&p, "../x").is_err());
+    }
+
+    #[test]
+    fn a_list_element_may_hold_a_comma() {
+        let got = parse_list(r#"["a,b", "c", "d\"e,f"]"#, 1).unwrap();
+        assert_eq!(got, vec!["a,b".to_string(), "c".to_string(), "d\"e,f".to_string()]);
+        assert_eq!(parse_list("[]", 1).unwrap(), Vec::<String>::new());
+        assert_eq!(parse_list(r#"["x"]"#, 1).unwrap(), vec!["x".to_string()]);
+    }
+
+    #[test]
+    fn two_atomic_writes_never_share_a_temp_name() {
+        let d = home("tmpseq");
+        let dest = d.join("config.toml");
+        for i in 0..4 {
+            write_atomic(&dest, format!("n = {i}\n").as_bytes()).unwrap();
+        }
+        let left: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left.len(), 1, "no temp file is left behind: {left:?}");
     }
 }
