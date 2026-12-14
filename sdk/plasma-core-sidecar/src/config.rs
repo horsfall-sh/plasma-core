@@ -144,7 +144,10 @@ impl BusState {
     /// Forward only: joining -> dual | retired, dual -> draining | retired, draining -> retired.
     fn may_become(self, to: BusState) -> bool {
         use BusState::*;
-        matches!((self, to), (Joining, Dual | Retired) | (Dual, Draining | Retired) | (Draining, Retired))
+        matches!(
+            (self, to),
+            (Joining, Dual | Retired) | (Dual, Draining | Retired) | (Draining, Retired)
+        )
     }
 }
 
@@ -189,14 +192,21 @@ fn bare_key(s: &str) -> bool {
 pub fn label_of(bus_id: &str) -> String {
     let l: String = bus_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     if l.is_empty() { "bus".into() } else { l }
 }
 
 fn parse_bootstrap(v: &str, line: usize) -> Result<[u8; 32], ConfigError> {
     let b = hex::decode(v).map_err(|_| ConfigError::at(line, "bootstrap must be hex"))?;
-    b.try_into().map_err(|_| ConfigError::at(line, "bootstrap must be 32 bytes of hex"))
+    b.try_into()
+        .map_err(|_| ConfigError::at(line, "bootstrap must be 32 bytes of hex"))
 }
 
 /// One value in the subset.
@@ -285,10 +295,31 @@ fn parse_list(s: &str, line: usize) -> Result<Vec<String>, ConfigError> {
     if inner.is_empty() {
         return Ok(Vec::new());
     }
-    inner
-        .split(',')
+    split_quoted(inner)
+        .into_iter()
         .map(|part| parse_string(part.trim(), line))
         .collect::<Result<Vec<_>, _>>()
+}
+
+/// Split a list body on the commas that sit outside a double-quoted string (`\"` inside one is
+/// an escaped quote), so an element that holds a comma stays whole.
+fn split_quoted(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut in_str, mut esc) = (0, false, false);
+    for (i, c) in inner.char_indices() {
+        match c {
+            _ if esc => esc = false,
+            '\\' if in_str => esc = true,
+            '"' => in_str = !in_str,
+            ',' if !in_str => {
+                parts.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&inner[start..]);
+    parts
 }
 
 fn parse_value(s: &str, line: usize) -> Result<Val, ConfigError> {
@@ -367,12 +398,19 @@ impl Config {
                     .trim();
                 if let Some(label) = name.strip_prefix("bus.") {
                     if !bare_key(label) {
-                        return Err(ConfigError::at(line, format!("[bus.{label}]: {label:?} is not a bare key")));
+                        return Err(ConfigError::at(
+                            line,
+                            format!("[bus.{label}]: {label:?} is not a bare key"),
+                        ));
                     }
                     if drafts.iter().any(|d| d.label == label) {
                         return Err(ConfigError::at(line, format!("[bus.{label}] is given twice")));
                     }
-                    drafts.push(TableDraft { label: label.to_string(), line, ..TableDraft::default() });
+                    drafts.push(TableDraft {
+                        label: label.to_string(),
+                        line,
+                        ..TableDraft::default()
+                    });
                 } else if !matches!(name, "keys" | "attestation" | "hooks") {
                     return Err(ConfigError::at(line, format!("unknown table [{name}]")));
                 }
@@ -438,7 +476,10 @@ impl Config {
             match (full.as_str(), val) {
                 ("schema", Val::Int(v)) if v == 1 || v == 2 => cfg.schema = Some(v),
                 ("schema", Val::Int(v)) => {
-                    return Err(ConfigError::at(line, format!("schema {v} is not one this sidecar reads (1 or 2)")));
+                    return Err(ConfigError::at(
+                        line,
+                        format!("schema {v} is not one this sidecar reads (1 or 2)"),
+                    ));
                 }
                 ("schema", ref other) => return Err(wrong("an integer", other)),
                 ("send_on", Val::Str(v)) => cfg.send_on = set(v),
@@ -497,7 +538,10 @@ impl Config {
             ("witness_keys", !self.witness_keys.is_empty()),
         ];
         if let Some((k, _)) = top.iter().find(|(_, set)| *set) {
-            return Err(ConfigError::at(0, format!("schema 2 keeps {k} in a [bus.<label>] table, not at the top")));
+            return Err(ConfigError::at(
+                0,
+                format!("schema 2 keeps {k} in a [bus.<label>] table, not at the top"),
+            ));
         }
         if drafts.is_empty() {
             return Err(ConfigError::at(0, "schema 2 needs at least one [bus.<label>] table"));
@@ -507,7 +551,10 @@ impl Config {
             let need = |what: &str| ConfigError::at(d.line, format!("[bus.{}] has no {what}", d.label));
             let bus_id = d.bus_id.ok_or_else(|| need("bus_id"))?;
             if buses.iter().any(|b: &BusTable| b.bus_id == bus_id) {
-                return Err(ConfigError::at(d.line, format!("[bus.{}]: bus_id {bus_id:?} is in two tables", d.label)));
+                return Err(ConfigError::at(
+                    d.line,
+                    format!("[bus.{}]: bus_id {bus_id:?} is in two tables", d.label),
+                ));
             }
             buses.push(BusTable {
                 url: d.url.ok_or_else(|| need("url"))?,
@@ -519,13 +566,19 @@ impl Config {
                 label: d.label,
             });
         }
-        let on = self.send_on.as_deref().ok_or_else(|| ConfigError::at(0, "schema 2 needs send_on"))?;
+        let on = self
+            .send_on
+            .as_deref()
+            .ok_or_else(|| ConfigError::at(0, "schema 2 needs send_on"))?;
         let b = buses
             .iter()
             .find(|b| b.label == on)
             .ok_or_else(|| ConfigError::at(0, format!("send_on = {on:?} names no [bus.<label>] table")))?;
         if b.state != BusState::Dual {
-            return Err(ConfigError::at(0, format!("send_on bus {on:?} is {}, not dual", b.state)));
+            return Err(ConfigError::at(
+                0,
+                format!("send_on bus {on:?} is {}, not dual", b.state),
+            ));
         }
         self.bus = Some(b.url.clone());
         self.bus_id = Some(b.bus_id.clone());
@@ -610,7 +663,10 @@ impl Config {
             o += &format!("max_deliveries = {v}\n");
         }
         if let Some(v) = &self.kek {
-            o += &format!("\n[keys]\nkek = {:?}        # env:NAME | file:PATH | none   (M7)\n", Q(v));
+            o += &format!(
+                "\n[keys]\nkek = {:?}        # env:NAME | file:PATH | none   (M7)\n",
+                Q(v)
+            );
         }
         if let Some(v) = &self.attestation {
             o += &format!("\n[attestation]\nplugin = {:?}     # M7\n", Q(v));
@@ -735,7 +791,9 @@ fn lock(path: &Path) -> Result<std::fs::File, ConfigError> {
         let here = std::fs::symlink_metadata(&lp).map_err(|e| bad(e.to_string()))?;
         let open = f.metadata().map_err(|e| bad(e.to_string()))?;
         if !here.file_type().is_file() || (here.dev(), here.ino()) != (open.dev(), open.ino()) {
-            return Err(bad("changed while it was opened; refusing to lock through a link".into()));
+            return Err(bad(
+                "changed while it was opened; refusing to lock through a link".into()
+            ));
         }
     }
     let start = std::time::Instant::now();
@@ -746,7 +804,10 @@ fn lock(path: &Path) -> Result<std::fs::File, ConfigError> {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(bad(format!("held by another edit for over {}s; refusing to wait", LOCK_WAIT.as_secs())));
+                return Err(bad(format!(
+                    "held by another edit for over {}s; refusing to wait",
+                    LOCK_WAIT.as_secs()
+                )));
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(bad(format!("lock: {e}"))),
         }
@@ -769,15 +830,30 @@ fn open_0600(p: &Path, create_new: bool) -> std::io::Result<std::fs::File> {
     o.open(p)
 }
 
+/// The directory `dest` lives in. A bare relative name has parent `Some("")`, and
+/// `File::open("")` fails ENOENT after the rename has already replaced `dest` (S1U3-1), so an
+/// empty parent is the current directory.
+fn parent_dir(dest: &Path) -> &Path {
+    dest.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 /// Write `bytes` to `dest` atomically: a new 0600 temp file beside it, fsync, rename, fsync the
 /// directory. A crash leaves the old file or the new one, never half of either.
 fn write_atomic(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = dest.parent().unwrap_or(Path::new("."));
+    let dir = parent_dir(dest);
     let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("config");
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // A per-call counter: two writers in one process never share a temp name.
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp); // a leftover from a killed run of this same pid
     let mut f = open_0600(&tmp, true)?;
-    let done = f.write_all(bytes).and_then(|()| f.sync_all()).and_then(|()| std::fs::rename(&tmp, dest));
+    let done = f
+        .write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .and_then(|()| std::fs::rename(&tmp, dest));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -792,7 +868,10 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// `reason` is a bare key such as `schema1` or `retire-<label>`.
 pub fn backup_config(path: &Path, reason: &str) -> Result<PathBuf, ConfigError> {
     if !bare_key(reason) {
-        return Err(ConfigError::at(0, format!("backup reason {reason:?} is not a bare key")));
+        return Err(ConfigError::at(
+            0,
+            format!("backup reason {reason:?} is not a bare key"),
+        ));
     }
     let io = |e: std::io::Error| ConfigError::at(0, format!("backup of {}: {e}", path.display()));
     let bytes = std::fs::read(path).map_err(io)?;
@@ -810,7 +889,10 @@ pub fn backup_config(path: &Path, reason: &str) -> Result<PathBuf, ConfigError> 
         write_atomic(&bak, &bytes).map_err(io)?;
         return Ok(bak);
     }
-    Err(ConfigError::at(0, format!("backup of {}: 100 backups in one second", path.display())))
+    Err(ConfigError::at(
+        0,
+        format!("backup of {}: 100 backups in one second", path.display()),
+    ))
 }
 
 /// Render `cfg`, check that it parses back to exactly `cfg`, back up the old file and write the
@@ -819,7 +901,10 @@ fn write_checked(path: &Path, cfg: &Config, reason: &str) -> Result<PathBuf, Con
     let text = cfg.render_schema2();
     let back = Config::parse(&text).map_err(|e| ConfigError::at(0, format!("refusing to write: {e}")))?;
     if &back != cfg {
-        return Err(ConfigError::at(0, "refusing to write: the new file would not read back as written"));
+        return Err(ConfigError::at(
+            0,
+            "refusing to write: the new file would not read back as written",
+        ));
     }
     let bak = backup_config(path, reason)?;
     write_atomic(path, text.as_bytes()).map_err(|e| ConfigError::at(0, format!("{}: {e}", path.display())))?;
@@ -871,7 +956,10 @@ fn edit(
     let mut cfg = match (m, cfg) {
         (Migration::Absent, _) | (_, None) => return Err(ConfigError::at(0, "no config.toml to edit")),
         (Migration::Incomplete, _) => {
-            return Err(ConfigError::at(0, "config.toml does not name its bus (bus, bus_id, bootstrap): run init"));
+            return Err(ConfigError::at(
+                0,
+                "config.toml does not name its bus (bus, bus_id, bootstrap): run init",
+            ));
         }
         (_, Some(c)) => c,
     };
@@ -908,10 +996,16 @@ pub fn add_bus(path: &Path, bus: &BusTable) -> Result<Option<PathBuf>, ConfigErr
             };
         }
         if bus.state != BusState::Joining {
-            return Err(ConfigError::at(0, format!("a new bus starts joining, not {}", bus.state)));
+            return Err(ConfigError::at(
+                0,
+                format!("a new bus starts joining, not {}", bus.state),
+            ));
         }
         if cfg.buses.iter().any(|b| b.bus_id == bus.bus_id) {
-            return Err(ConfigError::at(0, format!("bus_id {:?} is already in a table", bus.bus_id)));
+            return Err(ConfigError::at(
+                0,
+                format!("bus_id {:?} is already in a table", bus.bus_id),
+            ));
         }
         cfg.buses.push(bus.clone());
         Ok(())
@@ -928,10 +1022,16 @@ pub fn set_state(path: &Path, label: &str, to: BusState) -> Result<Option<PathBu
             return Ok(());
         }
         if !b.state.may_become(to) {
-            return Err(ConfigError::at(0, format!("[bus.{label}] cannot go from {} to {to}", b.state)));
+            return Err(ConfigError::at(
+                0,
+                format!("[bus.{label}] cannot go from {} to {to}", b.state),
+            ));
         }
         if on.as_deref() == Some(label) && !matches!(to, BusState::Dual) {
-            return Err(ConfigError::at(0, format!("[bus.{label}] is send_on; move send_on before it goes {to}")));
+            return Err(ConfigError::at(
+                0,
+                format!("[bus.{label}] is send_on; move send_on before it goes {to}"),
+            ));
         }
         b.state = to;
         Ok(())
@@ -943,7 +1043,10 @@ pub fn set_send_on(path: &Path, label: &str) -> Result<Option<PathBuf>, ConfigEr
     edit(path, &format!("send-on-{label}"), |cfg| {
         let b = find(cfg, label)?;
         if b.state != BusState::Dual {
-            return Err(ConfigError::at(0, format!("send_on must be a dual bus; [bus.{label}] is {}", b.state)));
+            return Err(ConfigError::at(
+                0,
+                format!("send_on must be a dual bus; [bus.{label}] is {}", b.state),
+            ));
         }
         cfg.send_on = Some(label.to_string());
         Ok(())
@@ -959,7 +1062,10 @@ pub fn remove_bus(path: &Path, label: &str) -> Result<Option<PathBuf>, ConfigErr
         };
         if cfg.buses[i].state != BusState::Retired {
             let state = cfg.buses[i].state;
-            return Err(ConfigError::at(0, format!("[bus.{label}] is {state}; only a retired bus is removed")));
+            return Err(ConfigError::at(
+                0,
+                format!("[bus.{label}] is {state}; only a retired bus is removed"),
+            ));
         }
         cfg.buses.remove(i);
         Ok(())
@@ -1029,7 +1135,10 @@ mod tests {
         let c = Config::parse(&t).unwrap();
         assert_eq!(c.buses.len(), 2);
         assert_eq!(c.buses[0].witness_keys, vec!["w".to_string()]);
-        assert_eq!((c.bus_id.as_deref(), c.bus.as_deref()), (Some("id-2"), Some("http://v2")));
+        assert_eq!(
+            (c.bus_id.as_deref(), c.bus.as_deref()),
+            (Some("id-2"), Some("http://v2"))
+        );
         assert!(c.witness_keys.is_empty());
         assert!(c.buses[0].state.is_read() && !BusState::Joining.is_read());
     }
@@ -1041,17 +1150,38 @@ mod tests {
             (ok.clone(), "needs schema = 2"),
             ("send_on = \"v1\"\n".to_string(), "send_on needs schema = 2"),
             ("schema = 3\n".to_string(), "schema 3"),
-            (format!("schema = 2\nsend_on = \"v1\"\nbus_id = \"i\"\n{ok}"), "keeps bus_id"),
+            (
+                format!("schema = 2\nsend_on = \"v1\"\nbus_id = \"i\"\n{ok}"),
+                "keeps bus_id",
+            ),
             ("schema = 2\nsend_on = \"v1\"\n".to_string(), "at least one"),
             (format!("schema = 2\n{ok}"), "needs send_on"),
             (format!("schema = 2\nsend_on = \"v9\"\n{ok}"), "names no"),
-            (format!("schema = 2\nsend_on = \"v1\"\n{}", table("v1", "i", "draining")), "not dual"),
-            (format!("schema = 2\nsend_on = \"v1\"\n{ok}{}", table("v2", "i", "joining")), "in two tables"),
+            (
+                format!("schema = 2\nsend_on = \"v1\"\n{}", table("v1", "i", "draining")),
+                "not dual",
+            ),
+            (
+                format!("schema = 2\nsend_on = \"v1\"\n{ok}{}", table("v2", "i", "joining")),
+                "in two tables",
+            ),
             (format!("schema = 2\nsend_on = \"v1\"\n{ok}[bus.v1]\n"), "given twice"),
-            (format!("schema = 2\nsend_on = \"v1\"\n{ok}{}", "[bus.v2]\nbus_id = \"j\"\n"), "has no url"),
-            (format!("schema = 2\nsend_on = \"v1\"\n{}", table("v1", "i", "gone")), "must be joining"),
-            (format!("schema = 2\nsend_on = \"v1\"\n{ok}color = \"x\"\n"), "unknown key bus.v1.color"),
-            ("schema = 2\nsend_on = \"v1\"\n[bus.a.b]\n".to_string(), "not a bare key"),
+            (
+                format!("schema = 2\nsend_on = \"v1\"\n{ok}{}", "[bus.v2]\nbus_id = \"j\"\n"),
+                "has no url",
+            ),
+            (
+                format!("schema = 2\nsend_on = \"v1\"\n{}", table("v1", "i", "gone")),
+                "must be joining",
+            ),
+            (
+                format!("schema = 2\nsend_on = \"v1\"\n{ok}color = \"x\"\n"),
+                "unknown key bus.v1.color",
+            ),
+            (
+                "schema = 2\nsend_on = \"v1\"\n[bus.a.b]\n".to_string(),
+                "not a bare key",
+            ),
         ];
         for (text, want) in cases {
             let e = Config::parse(&text).unwrap_err().to_string();
@@ -1071,7 +1201,10 @@ mod tests {
         let back = Config::parse(&c.render()).unwrap();
         assert_eq!((back.schema, back.send_on.as_deref()), (Some(2), Some("bid")));
         assert_eq!(back.kek.as_deref(), Some("none"));
-        let partial = Config { bus_id: Some("bid".into()), ..Config::default() };
+        let partial = Config {
+            bus_id: Some("bid".into()),
+            ..Config::default()
+        };
         let back = Config::parse(&partial.render()).unwrap();
         assert_eq!((back.schema, back.bus_id.as_deref()), (None, Some("bid")));
     }
@@ -1082,14 +1215,27 @@ mod tests {
         let p = d.join(CONFIG_FILE);
         std::fs::write(&p, schema1()).unwrap();
         let old = Config::parse(&schema1()).unwrap();
-        let Migration::Migrated { bak } = migrate_in_place(&p).unwrap() else { panic!("not migrated") };
+        let Migration::Migrated { bak } = migrate_in_place(&p).unwrap() else {
+            panic!("not migrated")
+        };
         assert_eq!(std::fs::read_to_string(&bak).unwrap(), schema1());
-        assert!(bak.file_name().unwrap().to_str().unwrap().starts_with("config.toml.schema1."));
+        assert!(
+            bak.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("config.toml.schema1.")
+        );
         let new = Config::read(&p).unwrap().unwrap();
         assert_eq!(new.schema, Some(2));
         assert_eq!(new.buses, old.buses());
         // every other setting survives, and the one-bus view is the old top level
-        let view = Config { schema: None, send_on: None, buses: Vec::new(), ..new.clone() };
+        let view = Config {
+            schema: None,
+            send_on: None,
+            buses: Vec::new(),
+            ..new.clone()
+        };
         assert_eq!(view, old);
         #[cfg(unix)]
         {
@@ -1101,7 +1247,11 @@ mod tests {
         assert_eq!(migrate_in_place(&p).unwrap(), Migration::Current);
         assert_eq!(std::fs::read(&p).unwrap(), text);
         assert_eq!(baks(&d).len(), 1);
-        assert!(!d.read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+        assert!(
+            !d.read_dir()
+                .unwrap()
+                .any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+        );
     }
 
     #[test]
@@ -1110,7 +1260,10 @@ mod tests {
         let p = d.join(CONFIG_FILE);
         assert_eq!(migrate_in_place(&p).unwrap(), Migration::Absent);
         assert!(!d.join("config.lock").exists(), "no lock file in a home with no config");
-        assert_eq!(migrate_in_place(&d.join("nohome").join(CONFIG_FILE)).unwrap(), Migration::Absent);
+        assert_eq!(
+            migrate_in_place(&d.join("nohome").join(CONFIG_FILE)).unwrap(),
+            Migration::Absent
+        );
         std::fs::write(&p, "bus_id = \"x\"\n").unwrap();
         assert_eq!(migrate_in_place(&p).unwrap(), Migration::Incomplete);
         std::fs::write(&p, "bus_id = \"x\"\nbogus = 1\n").unwrap();
@@ -1138,26 +1291,50 @@ mod tests {
         assert_eq!(baks(&d).len(), 2);
         assert_eq!(add_bus(&p, &v2).unwrap(), None);
         let c = Config::read(&p).unwrap().unwrap();
-        assert_eq!(c.buses.iter().map(|b| b.state).collect::<Vec<_>>(), [BusState::Dual, BusState::Joining]);
+        assert_eq!(
+            c.buses.iter().map(|b| b.state).collect::<Vec<_>>(),
+            [BusState::Dual, BusState::Joining]
+        );
         assert_eq!(c.bus_id.as_deref(), Some("plasma-core-v1"));
 
         assert!(set_send_on(&p, "v2").unwrap_err().to_string().contains("joining"));
         assert!(set_state(&p, "v2", BusState::Dual).unwrap().is_some());
         assert_eq!(set_state(&p, "v2", BusState::Dual).unwrap(), None);
-        let e = set_state(&p, "plasma-core-v1", BusState::Draining).unwrap_err().to_string();
+        let e = set_state(&p, "plasma-core-v1", BusState::Draining)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("is send_on"), "{e}");
         set_send_on(&p, "v2").unwrap();
         let c = Config::read(&p).unwrap().unwrap();
-        assert_eq!((c.bus_id.as_deref(), c.bus.as_deref()), (Some("plasma-core-v2"), Some("http://bus-b")));
+        assert_eq!(
+            (c.bus_id.as_deref(), c.bus.as_deref()),
+            (Some("plasma-core-v2"), Some("http://bus-b"))
+        );
         // the settings outside the tables survive every edit
         assert_eq!((c.lease_s, c.on_item.as_deref()), (Some(900), Some("/bin/true")));
 
-        assert!(remove_bus(&p, "plasma-core-v1").unwrap_err().to_string().contains("only a retired"));
+        assert!(
+            remove_bus(&p, "plasma-core-v1")
+                .unwrap_err()
+                .to_string()
+                .contains("only a retired")
+        );
         set_state(&p, "plasma-core-v1", BusState::Draining).unwrap();
-        assert!(set_state(&p, "plasma-core-v1", BusState::Dual).unwrap_err().to_string().contains("cannot go"));
+        assert!(
+            set_state(&p, "plasma-core-v1", BusState::Dual)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot go")
+        );
         set_state(&p, "plasma-core-v1", BusState::Retired).unwrap();
         let bak = remove_bus(&p, "plasma-core-v1").unwrap().unwrap();
-        assert!(bak.file_name().unwrap().to_str().unwrap().starts_with("config.toml.retire-plasma-core-v1."));
+        assert!(
+            bak.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("config.toml.retire-plasma-core-v1.")
+        );
         assert_eq!(remove_bus(&p, "plasma-core-v1").unwrap(), None);
         let c = Config::read(&p).unwrap().unwrap();
         assert_eq!(c.buses.len(), 1);
@@ -1181,7 +1358,12 @@ mod tests {
         b.label = "a b".into();
         assert!(add_bus(&p, &b).unwrap_err().to_string().contains("bare key"));
         std::fs::write(d.join("inc.toml"), "bus_id = \"x\"\n").unwrap();
-        assert!(set_state(&d.join("inc.toml"), "x", BusState::Dual).unwrap_err().to_string().contains("run init"));
+        assert!(
+            set_state(&d.join("inc.toml"), "x", BusState::Dual)
+                .unwrap_err()
+                .to_string()
+                .contains("run init")
+        );
     }
 
     #[test]
@@ -1220,7 +1402,12 @@ mod tests {
         std::fs::write(&p, schema1()).unwrap();
         std::fs::write(d.join("target"), "").unwrap();
         std::os::unix::fs::symlink(d.join("target"), d.join("config.lock")).unwrap();
-        assert!(migrate_in_place(&p).unwrap_err().to_string().contains("not a regular file"));
+        assert!(
+            migrate_in_place(&p)
+                .unwrap_err()
+                .to_string()
+                .contains("not a regular file")
+        );
     }
 
     #[test]
@@ -1233,5 +1420,36 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(std::fs::read(&b).unwrap(), b"id = \"a\"\n");
         assert!(backup_config(&p, "../x").is_err());
+    }
+
+    #[test]
+    fn a_list_element_may_hold_a_comma() {
+        let got = parse_list(r#"["a,b", "c", "d\"e,f"]"#, 1).unwrap();
+        assert_eq!(got, vec!["a,b".to_string(), "c".to_string(), "d\"e,f".to_string()]);
+        assert_eq!(parse_list("[]", 1).unwrap(), Vec::<String>::new());
+        assert_eq!(parse_list(r#"["x"]"#, 1).unwrap(), vec!["x".to_string()]);
+    }
+
+    #[test]
+    fn two_atomic_writes_never_share_a_temp_name() {
+        let d = home("tmpseq");
+        let dest = d.join("config.toml");
+        for i in 0..4 {
+            write_atomic(&dest, format!("n = {i}\n").as_bytes()).unwrap();
+        }
+        let left: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left.len(), 1, "no temp file is left behind: {left:?}");
+    }
+
+    /// S1U3-1: a bare file name is written in the current directory, not at an empty path.
+    #[test]
+    fn parent_dir_of_a_bare_name_is_the_current_directory() {
+        assert_eq!(parent_dir(Path::new("config.toml")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("/x/config.toml")), Path::new("/x"));
+        assert_eq!(parent_dir(Path::new("d/config.toml")), Path::new("d"));
     }
 }

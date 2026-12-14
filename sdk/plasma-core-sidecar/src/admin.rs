@@ -358,26 +358,44 @@ fn first_enrolment(code: &str, detail: &str) -> Fail {
     ))
 }
 
+/// Text from an envelope header is the sender's, checked by nothing yet: control characters
+/// (ANSI escapes, CR, LF) are shown escaped, so a crafted header cannot forge lines or colour
+/// in operator or script output.
+fn safe(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
+}
+
 fn print_header(p: &Plain) {
     let h = &p.header;
     println!("msg_id    {}", hex::encode(p.msg_id));
     println!("typ       {:?}", h.typ);
     println!("kind      {}", h.kind.as_str());
-    println!("snd       {}", h.snd);
+    println!("snd       {}", safe(&h.snd));
     println!("rcp       {:?}", h.rcp);
     println!("txn/step  {}/{}", hex::encode(h.txn), h.step);
     println!("seq       {}", h.seq);
     println!("ts        {}", h.ts);
-    println!("class     {}", h.class.clone().unwrap_or_else(|| "standard".into()));
+    println!(
+        "class     {}",
+        safe(&h.class.clone().unwrap_or_else(|| "standard".into()))
+    );
     println!(
         "bct       {}",
-        h.bct.clone().unwrap_or_else(|| "application/cbor".into())
+        safe(&h.bct.clone().unwrap_or_else(|| "application/cbor".into()))
     );
     if let Some(d) = h.deadline {
         println!("deadline  {d}");
     }
     for (k, v) in &h.refs {
-        println!("ref       {k}={v}");
+        println!("ref       {}={}", safe(k), safe(v));
     }
     println!("sealed    {}", if p.sealed { "yes" } else { "no" });
     println!(
@@ -415,7 +433,7 @@ pub fn verify(a: &Argv, path: &str) -> Result<(), Fail> {
     let v = signer
         .verify_envelope(&bytes)
         .map_err(|e| Fail::Refused(format!("envelope: {e}")))?;
-    let who = &v.plain.header.snd;
+    let who = safe(&v.plain.header.snd);
     if v.ok {
         println!(
             "verify: ok — sender {who}, chain {}, body {}",
@@ -431,7 +449,7 @@ pub fn verify(a: &Argv, path: &str) -> Result<(), Fail> {
         if v.detail.is_empty() {
             String::new()
         } else {
-            format!(" ({})", v.detail)
+            format!(" ({})", safe(&v.detail))
         }
     ))
 }
@@ -487,6 +505,12 @@ pub fn clear_halt(a: &Argv) -> Result<(), Fail> {
         Some(b) if !b.trim().is_empty() => b.to_string(),
         _ => return Err(Fail::Usage("clear-halt needs --by NAME (who is clearing it)".into())),
     };
+    // `by` goes into a newline-delimited key=value journal record and the audit line.
+    if by.chars().any(char::is_control) {
+        return Err(Fail::Usage(
+            "clear-halt --by NAME must not contain control characters".into(),
+        ));
+    }
     let home = usage(settings::home_of(a))?;
     let settings = usage(Settings::resolve(home, &usage(Flags::of(a))?))?;
     let mut signer = usage(settings.open_signer())?;
@@ -507,4 +531,17 @@ pub fn clear_halt(a: &Argv) -> Result<(), Fail> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe;
+
+    #[test]
+    fn header_text_shows_control_characters_escaped() {
+        assert_eq!(safe("plain-name"), "plain-name");
+        let shown = safe("a\x1b[31mred\nfake line\r");
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
+        assert!(shown.contains("\\u{1b}") && shown.contains("\\n"), "{shown:?}");
+    }
 }

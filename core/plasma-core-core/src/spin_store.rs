@@ -218,16 +218,17 @@ impl SpinQueue {
         lease_s: i64,
     ) -> Result<Vec<Claimed>, StoreError> {
         let tx = Tx::begin(&self.0).await?;
+        // A claim of named ids must see every claimable row: a LIMIT of `ids.len()` applied before
+        // the in-memory filter below would drop requested ids that sit past the first rows of the
+        // queue. The statement stays the one fixed template the store server allows, so the limit
+        // is lifted instead of the SQL changed.
+        let limit = if only.is_some() { i64::MAX } else { max as i64 };
         let rs = match rows(
             &self.0,
             "SELECT ord, msg_id, delivery, claimant IS NOT NULL FROM queue
              WHERE channel = ?1 AND (claimant IS NULL OR lease_until <= ?2) AND not_before <= ?2
              ORDER BY ord LIMIT ?3",
-            vec![
-                Value::Text(channel.into()),
-                Value::Integer(now),
-                Value::Integer(max as i64),
-            ],
+            vec![Value::Text(channel.into()), Value::Integer(now), Value::Integer(limit)],
         )
         .await
         {

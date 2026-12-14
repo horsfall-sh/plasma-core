@@ -188,6 +188,13 @@ mod component {
                     .await
                     .unwrap_or(None);
             }
+            // a pinned key that does not parse is a refusal here as on POST /v1/<op>: answering 200
+            // with the key dropped would let a blue/green probe cut over to a broken slot
+            for (what, list) in [("checkpoint_key", &checkpoint_key), ("witness_keys", &witness_keys)] {
+                for k in list.iter() {
+                    parse_verifier_key(k).map_err(|e| config_invalid(what, e))?;
+                }
+            }
             // public values only, from what this process loaded and the chain as it is now
             let fp = |k: &String| parse_verifier_key(k).ok().map(|k| crate::info::fingerprint(&k.pubkey));
             let ledger_public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
