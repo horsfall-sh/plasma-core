@@ -28,6 +28,16 @@ pub const SUBJECT_ADMINS: &str = "admins";
 pub const AUDIT_READER: &str = "audit-reader";
 /// The memory index's shared-row owner (a reserved name, spec/protocol.md §9): never an identity.
 pub const RESERVED_SHARED: &str = "shared";
+/// Every subject name no identity may take (A-200): the admin subject, the two switch subjects,
+/// the memory index's shared owner and the audit identity. One list, so a roster row and a
+/// registry entry cannot disagree about what is reserved.
+pub const RESERVED_IDS: [&str; 5] = [
+    SUBJECT_ADMINS,
+    svc::SWITCH_SUBJECT,
+    svc::FREEZE_SUBJECT,
+    RESERVED_SHARED,
+    AUDIT_READER,
+];
 pub const KTY_OKP: i128 = 1;
 pub const CRV_ED25519: i128 = 6;
 /// Private-use `kty` for X-Wing public keys (§9.2).
@@ -2941,7 +2951,9 @@ mod tests {
             }],
             roster,
         };
-        let Value::Map(plain) = body(None).to_value() else { unreachable!() };
+        let Value::Map(plain) = body(None).to_value() else {
+            unreachable!()
+        };
         let keys: Vec<_> = plain.iter().map(|(k, _)| k.clone()).collect();
         assert_eq!(keys, [t("t"), t("members")], "no roster key when absent");
         let entry = |roster| Entry {
@@ -2958,7 +2970,9 @@ mod tests {
             assert_eq!(Entry::from_value(&v).unwrap(), e, "{roster:?}");
         }
         let with = |r: Value| {
-            let Value::Map(mut m) = entry(None).to_value() else { unreachable!() };
+            let Value::Map(mut m) = entry(None).to_value() else {
+                unreachable!()
+            };
             for (k, v) in m.iter_mut() {
                 if *k == int(4)
                     && let Value::Map(b) = v
@@ -2969,8 +2983,16 @@ mod tests {
             Entry::from_value(&Value::Map(m))
         };
         assert!(with(Value::Bytes(vec![9; 32])).is_ok());
-        for bad in [Value::Bytes(vec![9; 31]), Value::Bytes(vec![9; 33]), t("roster"), Value::Null] {
-            assert!(matches!(with(bad.clone()), Err(Error::BadHeader(_))), "{bad:?} was accepted");
+        for bad in [
+            Value::Bytes(vec![9; 31]),
+            Value::Bytes(vec![9; 33]),
+            t("roster"),
+            Value::Null,
+        ] {
+            assert!(
+                matches!(with(bad.clone()), Err(Error::BadHeader(_))),
+                "{bad:?} was accepted"
+            );
         }
     }
 
@@ -3041,7 +3063,9 @@ mod tests {
         let e = carry_entry(pin, None, 1100);
         let v = canonical::decode_strict(&e.encode().unwrap()).unwrap();
         assert_eq!(Entry::from_value(&v).unwrap(), e);
-        let Value::Map(mut m) = e.to_value() else { unreachable!() };
+        let Value::Map(mut m) = e.to_value() else {
+            unreachable!()
+        };
         for (k, v) in m.iter_mut() {
             if *k == int(4)
                 && let Value::Map(b) = v
@@ -3049,7 +3073,10 @@ mod tests {
                 b.push((t("att"), Value::Bytes(vec![0])));
             }
         }
-        assert!(matches!(Entry::from_value(&Value::Map(m)), Err(Error::BadHeader(_))), "extra key");
+        assert!(
+            matches!(Entry::from_value(&Value::Map(m)), Err(Error::BadHeader(_))),
+            "extra key"
+        );
 
         // accepted: the keys are live from ts, with no PoP
         let ok = carry(pin, 1100);
@@ -3060,7 +3087,10 @@ mod tests {
         assert_eq!(st.current_sig().unwrap().valid_from, 1100);
 
         let refused = |chain: &[Vec<u8>], sets: &[AdminSet], why: &str| {
-            assert!(verify_subject_chain("heidi", chain, sets, BUS).is_err(), "{why} was accepted");
+            assert!(
+                verify_subject_chain("heidi", chain, sets, BUS).is_err(),
+                "{why} was accepted"
+            );
         };
         // a roster other than the bootstrap's pin
         refused(&[carry([8; 32], 1100)], &sets, "a roster mismatch");
@@ -3074,13 +3104,20 @@ mod tests {
         one.by = vec!["admin0".into()];
         let one = sign_entry(&one, BUS, &[(&a0.sk, a0.kid)]).unwrap();
         let err = verify_subject_chain("heidi", &[one], &sets, BUS).unwrap_err();
-        assert!(matches!(&err, Error::BadHeader(m) if m == "threshold"), "one admin: {err:?}");
+        assert!(
+            matches!(&err, Error::BadHeader(m) if m == "threshold"),
+            "one admin: {err:?}"
+        );
         // signed by the subject too: a carry is first, so the subject has no key yet and its
         // signature matches nobody. It is refused as an unknown signer before the rule, which
         // is why the rule's `!subject_signed` cannot be reached for a carry (as for enrol).
         let mut by_subject = carry_entry(pin, None, 1100);
         by_subject.by.push("heidi".into());
-        let by_subject = sign_entry(&by_subject, BUS, &[(&a0.sk, a0.kid), (&a1.sk, a1.kid), (&red.sk, red.kid)]);
+        let by_subject = sign_entry(
+            &by_subject,
+            BUS,
+            &[(&a0.sk, a0.kid), (&a1.sk, a1.kid), (&red.sk, red.kid)],
+        );
         let err = verify_subject_chain("heidi", &[by_subject.unwrap()], &sets, BUS).unwrap_err();
         assert!(matches!(err, Error::BadSignature), "a subject-signed carry: {err:?}");
         // not first: after an enrol, and after a carry

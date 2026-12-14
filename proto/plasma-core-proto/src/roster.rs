@@ -15,7 +15,7 @@
 //! that encoding, so the hash commits to both bus ids and the checkpoint, a roster made for one
 //! bus can never match another's pin, and no other structure's hash can be passed off as one.
 
-use crate::registry::{AUDIT_READER, RESERVED_SHARED, SUBJECT_ADMINS};
+use crate::registry::RESERVED_IDS;
 use crate::{Error, id};
 use ciborium::Value;
 use plasma_core_crypto::canonical;
@@ -23,6 +23,11 @@ use plasma_core_crypto::canonical;
 /// The most rows a roster may hold. A bound keeps a hostile roster from costing a verifier
 /// unbounded work; a deployment needing more is a design change, not a config value.
 pub const MAX_ROWS: usize = 4096;
+
+/// The most bytes a roster encoding may hold (A-200): a row is at most 100 bytes (a 63-byte id and
+/// two 16-byte kids), so 128 per row plus 1 KiB for the five fixed fields is generous. Checked
+/// before any parse, so a hostile blob costs a length compare, not a parse, sort and re-encode.
+pub const MAX_BYTES: usize = MAX_ROWS * 128 + 1024;
 
 /// One carried identity: its id and the kids of its current signing and KEM keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +87,7 @@ impl Roster {
         }
         let mut kids = std::collections::HashSet::with_capacity(self.rows.len() * 2);
         for (i, r) in self.rows.iter().enumerate() {
-            if !id::valid_id(&r.id) || [SUBJECT_ADMINS, RESERVED_SHARED, AUDIT_READER].contains(&r.id.as_str()) {
+            if !id::valid_id(&r.id) || RESERVED_IDS.contains(&r.id.as_str()) {
                 return Err(Error::header("roster: row id"));
             }
             if i > 0 && self.rows[i - 1].id >= r.id {
@@ -107,7 +112,10 @@ impl Roster {
             (Value::Text("at_root".into()), Value::Bytes(self.at_root.to_vec())),
             (Value::Text("at_size".into()), Value::Integer(self.at_size.into())),
             (Value::Text("bus".into()), Value::Text(self.bus.clone())),
-            (Value::Text("rows".into()), Value::Array(self.rows.iter().map(row).collect())),
+            (
+                Value::Text("rows".into()),
+                Value::Array(self.rows.iter().map(row).collect()),
+            ),
             (Value::Text("src".into()), Value::Text(self.src.clone())),
         ])
     }
@@ -121,6 +129,9 @@ impl Roster {
     /// Decode a roster: deterministic CBOR only, exactly the five keys, every row exactly three
     /// fields of the right types, then [`Roster::validate`]. Anything else is `bad_header`.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_BYTES {
+            return Err(Error::header("roster: too large"));
+        }
         let v = canonical::decode_strict(bytes)?;
         let Value::Map(m) = &v else {
             return Err(Error::header("roster: not a map"));
@@ -139,7 +150,9 @@ impl Roster {
             _ => return Err(Error::header("roster: at_size")),
         };
         let at_root = match get("at_root") {
-            Some(Value::Bytes(b)) => <[u8; 32]>::try_from(b.as_slice()).map_err(|_| Error::header("roster: at_root"))?,
+            Some(Value::Bytes(b)) => {
+                <[u8; 32]>::try_from(b.as_slice()).map_err(|_| Error::header("roster: at_root"))?
+            }
             _ => return Err(Error::header("roster: at_root")),
         };
         let Some(Value::Array(raw)) = get("rows") else {
@@ -194,6 +207,7 @@ pub fn roster_hash(r: &Roster) -> Result<[u8; 32], Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::{AUDIT_READER, RESERVED_SHARED, SUBJECT_ADMINS};
 
     fn row(id: &str, n: u8) -> RosterRow {
         RosterRow {
@@ -210,7 +224,10 @@ mod tests {
     #[test]
     fn rows_are_sorted_and_the_roster_round_trips() {
         let r = two();
-        assert_eq!(r.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["alice", "bob"]);
+        assert_eq!(
+            r.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["alice", "bob"]
+        );
         let bytes = r.encode().unwrap();
         assert_eq!(Roster::decode(&bytes).unwrap(), r);
         let tagged = [ROSTER_HASH_TAG, bytes.as_slice()].concat();
@@ -271,7 +288,9 @@ mod tests {
     }
 
     fn reencode(mut edit: impl FnMut(&mut Vec<(Value, Value)>)) -> Vec<u8> {
-        let Value::Map(mut m) = two().to_value() else { unreachable!() };
+        let Value::Map(mut m) = two().to_value() else {
+            unreachable!()
+        };
         edit(&mut m);
         canonical::encode(&Value::Map(m)).unwrap()
     }
@@ -336,13 +355,55 @@ mod tests {
             ("a fourth row field", four_fields),
             ("a short kid", short_kid),
         ] {
-            assert!(matches!(Roster::decode(&b), Err(Error::BadHeader(_))), "{name} was accepted");
+            assert!(
+                matches!(Roster::decode(&b), Err(Error::BadHeader(_))),
+                "{name} was accepted"
+            );
         }
         // not the deterministic encoding: a valid roster with its map keys out of order
         let mut loose = Vec::new();
-        let Value::Map(mut m) = two().to_value() else { unreachable!() };
+        let Value::Map(mut m) = two().to_value() else {
+            unreachable!()
+        };
         m.reverse();
         ciborium::ser::into_writer(&Value::Map(m), &mut loose).unwrap();
         assert!(matches!(Roster::decode(&loose), Err(Error::BadCbor(_))));
+    }
+
+    #[test]
+    fn a200_every_reserved_subject_is_refused_as_a_row_id() {
+        for name in RESERVED_IDS {
+            let r = Roster::new("bus-b", "bus-a", 1, [0; 32], vec![row(name, 1)]);
+            assert!(matches!(r, Err(Error::BadHeader(_))), "{name} was accepted");
+        }
+        for name in ["svc-switch", "bus-freeze"] {
+            assert!(RESERVED_IDS.contains(&name), "{name} is not on the shared list");
+        }
+    }
+
+    #[test]
+    fn a200_decode_refuses_an_oversize_blob_before_parsing() {
+        // not CBOR at all: a parse would say BadCbor, the byte bound says BadHeader
+        let blob = vec![0xffu8; MAX_BYTES + 1];
+        assert!(matches!(Roster::decode(&blob), Err(Error::BadHeader(_))));
+        // a full roster at MAX_ROWS still fits the bound
+        let kid = |fill: u8, i: usize| {
+            let mut k = [fill; 16];
+            k[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            k
+        };
+        let rows = (0..MAX_ROWS)
+            .map(|i| RosterRow {
+                id: format!("a{i:05}"),
+                sig_kid: kid(0x00, i),
+                kem_kid: kid(0xff, i),
+            })
+            .collect();
+        let full = Roster::new("bus-b", "bus-a", 1, [0; 32], rows)
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert!(full.len() <= MAX_BYTES);
+        assert!(Roster::decode(&full).is_ok());
     }
 }
