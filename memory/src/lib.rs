@@ -2420,6 +2420,32 @@ fn rpc_error(id: Value, code: i32, msg: &str) -> Value {
 mod tests {
     use super::*;
 
+    /// W-10 sibling guard (64609abae714). The recall fetch loop takes a live Spin Redis
+    /// connection, so a unit test cannot force `fetch_record` to fail there. This pins the
+    /// two things that matter in the source of that loop: a `fetch_record` error is
+    /// returned with `?` (naming the key), and is never swallowed by `if let Ok`, `.ok()`,
+    /// `unwrap_or*` or a `match` arm that skips the hit. It fails if the loop goes back to
+    /// dropping a record silently. The live path is covered by the e2e rig, not here.
+    #[test]
+    fn recall_returns_a_fetch_record_error_and_never_drops_the_hit() {
+        let src = include_str!("lib.rs");
+        let start = src.find("for (key, base) in fused.into_iter().take(pool) {").expect("the recall fetch loop");
+        let body = &src[start..];
+        let end = body.find("let elected = elect(").expect("the loop ends before the election");
+        let body = &body[..end];
+        assert!(body.contains("store::fetch_record(&conn, &key)"), "the loop fetches each fused hit");
+        assert!(body.contains("recall fetch failed for {key}"), "the error names the key");
+        assert!(body.contains(".map_err("), "the error is mapped to a String");
+        assert!(body.contains(")?;"), "the error is returned with `?`");
+        for swallow in ["if let Ok", ".ok()", "unwrap_or", "unwrap_or_default", "Err(_) =>", "Err(_) => continue", "continue;"] {
+            assert!(!body.contains(swallow), "the recall fetch loop must not swallow an error: found {swallow:?}");
+        }
+        // The message shape a caller sees, built the same way the loop builds it.
+        let e: Result<(), String> = Err::<(), &str>("HMGET: down").map_err(|e| format!("recall fetch failed for {}: {e}", "k1"));
+        let m = e.unwrap_err();
+        assert!(m.contains("recall fetch failed for k1") && m.contains("down"), "{m}");
+    }
+
     #[test]
     fn a_store_error_fails_closed_naming_the_lane_and_a_hit_passes_through() {
         let bad: Result<Vec<String>, String> = Err("FT.SEARCH(text): down".into());
