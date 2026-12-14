@@ -1322,6 +1322,13 @@ pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), Upd
 /// up, nobody holds the journal lock and nobody listens: the listening socket closed with the
 /// exec, so accepting stops there, and a client that connects in that window is refused and must
 /// retry. Nothing already accepted is lost: step 7 failed before the new process accepted.
+///
+/// Accepted limit for v1.3 (Hand ruling 841baf08f8e0, M2; the v1.4 follow-up is filed by Hand): the
+/// rollback does not preserve the carried stdin bytes or the MCP session. On a step-7 failure the
+/// bytes the old process had already read from stdin, and its MCP session, are dropped with the
+/// scrubbed handover environment. The old binary reads a carry only when it starts as a successor, so
+/// keeping them would be a protocol change. The client therefore re-initialises its MCP session after
+/// the restart.
 pub fn rollback(bak: &Path, want: &[u8; 32], exe: &Path, plan: &ExecPlan<'_>) -> UpdateError {
     match rollback_inner(bak, want, exe, plan) {
         Ok(never) => match never {},

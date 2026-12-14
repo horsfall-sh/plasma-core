@@ -18,6 +18,13 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
   progress, cancel, measured timeouts and results by reference. Standard library only, apart
   from the pinned `anthropic` SDK.
 
+### Known limits
+
+- Self-update rollback (v1.3): when the successor fails at step 7 and the old binary is restored,
+  the rollback drops the stdin bytes the old process had already read and its MCP session. The old
+  binary reads a carry only when it starts as a successor, so keeping them would be a protocol
+  change. The client re-initialises its MCP session after the restart. Planned for v1.4.
+
 ## [1.1.0]
 
 Wire version unchanged: 1.1 speaks the same protocol as 1.0 and is a MINOR. The release is the
