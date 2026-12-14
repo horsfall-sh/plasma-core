@@ -487,6 +487,15 @@ pub struct Summary {
     /// Every open item from a valid sender: owed + parked.
     #[serde(default)]
     pub unacked: u32,
+    /// The same count as `owed` (parked items are NOT counted: they are held on purpose), under the name the
+    /// board reads: items held and not acknowledged. A pickup
+    /// that comes back empty while this is non-zero is held-back work, not an empty bus.
+    #[serde(default)]
+    pub held_unacked: u32,
+    /// `held_unacked` has reached [`summary::STALE_UNACKED_MIN`]: the agent is sitting on a
+    /// backlog it has not acknowledged, and new deliveries may be starved behind it.
+    #[serde(default)]
+    pub stale_unacked: bool,
     /// Open journal rows whose sender is not an active identity in the registry view. Never
     /// listed, never counted above, body never shown (S0.1, pair review C3).
     #[serde(default)]

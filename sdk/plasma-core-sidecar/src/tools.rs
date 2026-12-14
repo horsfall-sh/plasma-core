@@ -13,7 +13,7 @@ use crate::rpc::{INTERNAL_ERROR, RpcError};
 use serde_json::{Value, json};
 use plasma_core_client::bus::BusLink;
 use plasma_core_client::signer::{Pickup, SendOpts, Signer};
-use plasma_core_client::summary::InboxFilter;
+use plasma_core_client::summary::{InboxFilter, STALE_UNACKED_MIN};
 use plasma_core_client::{ItemState, Kind};
 use plasma_core_proto::header::{MAX_REF_ENTRIES, MAX_REF_KEY, MAX_REF_VALUE};
 use plasma_core_proto::request::{MAX_PICKUP, MAX_WAIT_MS};
@@ -108,6 +108,53 @@ fn pickup_page<L: BusLink>(sg: &mut Signer<L>, max: u8, wait_ms: u32) -> Result<
     }
     second.more = false;
     Ok((second, true))
+}
+
+/// The line `bus_pickup` and `bus_inbox` lead with when the agent holds unacknowledged work.
+///
+/// An empty page while items are held is held-back work, not an empty bus, and an agent that
+/// reads "nothing held" there waits forever. So it is said in words, with the count and the
+/// limit. Built from two numbers only: nothing derived from a message can reach it.
+fn unacked_warning(held: u32, page_empty: bool) -> Option<String> {
+    let stale = held >= STALE_UNACKED_MIN;
+    if held == 0 || !(stale || page_empty) {
+        return None;
+    }
+    let mut w = format!("WARNING: {held} items held unacked (stale-unacked limit {STALE_UNACKED_MIN}).");
+    if page_empty {
+        w.push_str(" This page is empty because held work is not redelivered: act or reply first, then bus_done; list it with states all.");
+    }
+    if stale {
+        w.push_str(&format!(" STALE-UNACKED: {STALE_UNACKED_MIN} or more items are held; new deliveries may be starved until you clear the backlog."));
+    }
+    Some(w)
+}
+
+/// An empty page is only "held work not redelivered" when the filter could have shown held work: a read of
+/// done or dead alone is empty for its own reasons.
+fn filter_could_show_held(states: Option<&[ItemState]>) -> bool {
+    states.is_none_or(|s| {
+        s.iter()
+            .any(|x| matches!(x, ItemState::New | ItemState::Read | ItemState::InFlight))
+    })
+}
+
+/// Add the warning, when there is one, to both halves of an output.
+fn warn_unacked<L: BusLink>(sg: &Signer<L>, out: &mut Output, page_empty: bool) {
+    // A summary failure must not fail the tool: the warning is advice on top of the result.
+    let Ok(held) = sg.summary().map(|s| s.held_unacked) else {
+        return;
+    };
+    if let Some(w) = unacked_warning(held, page_empty) {
+        if page_empty {
+            out.content.clear();
+        }
+        out.content.insert(0, json!({"type": "text", "text": w}));
+        if let Value::Object(o) = &mut out.structured {
+            o.insert("warning".into(), json!(w));
+            o.insert("held_unacked".into(), json!(held));
+        }
+    }
 }
 
 /// `bus_pickup`'s arguments, clamped to the protocol's bounds as `bus_inbox` clamps to its own.
@@ -792,8 +839,12 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
         }
         "bus_inbox" => {
             let f = filter_of(m)?;
+            let could_show_held = filter_could_show_held(f.states);
             let items = sg.inbox(f).map_err(signer_err)?;
-            Ok(Output::items(render::fenced(&items, now), json!({})))
+            let empty = items.is_empty() && could_show_held;
+            let mut out = Output::items(render::fenced(&items, now), json!({}));
+            warn_unacked(sg, &mut out, empty);
+            Ok(out)
         }
         "bus_pickup" => {
             let (max, wait) = pickup_args(m)?;
@@ -824,7 +875,10 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             {
                 eprintln!("plasma-core-sidecar: status_set on pickup refused: {e}");
             }
-            Ok(Output::items(render::fenced(&p.items, now), extra))
+            let empty = p.items.is_empty();
+            let mut out = Output::items(render::fenced(&p.items, now), extra);
+            warn_unacked(sg, &mut out, empty);
+            Ok(out)
         }
         "bus_send" => {
             let to = req_str(m, "to")?.to_string();
@@ -1097,6 +1151,45 @@ mod tests {
         // The schema says what the code does.
         assert_eq!(s_inbox()["properties"]["max"]["default"], json!(INBOX_DEFAULT_MAX));
         assert_eq!(s_inbox()["properties"]["max"]["maximum"], json!(INBOX_HARD_MAX));
+    }
+
+    #[test]
+    fn the_unacked_warning_names_the_count_and_the_limit() {
+        // nothing held: silent, empty page or not
+        assert_eq!(unacked_warning(0, true), None);
+        assert_eq!(unacked_warning(0, false), None);
+        // held but the page has items and is under the limit: silent
+        assert_eq!(unacked_warning(5, false), None);
+        // an empty page while work is held is said in words, with the count
+        let w = unacked_warning(5, true).unwrap();
+        assert!(w.contains("5 items held unacked") && w.contains("limit 30"), "{w}");
+        assert!(!w.contains("STALE-UNACKED"), "{w}");
+        // at the limit it flags STALE-UNACKED even on a full page
+        assert!(unacked_warning(29, false).is_none());
+        let w = unacked_warning(30, false).unwrap();
+        assert!(
+            w.contains("30 items held unacked") && w.contains("STALE-UNACKED"),
+            "{w}"
+        );
+        let w = unacked_warning(49, true).unwrap();
+        assert!(
+            w.contains("49 items") && w.contains("STALE-UNACKED") && w.contains("bus_done"),
+            "{w}"
+        );
+    }
+
+    #[test]
+    fn an_empty_page_is_held_back_work_only_when_the_filter_could_show_it() {
+        assert!(filter_could_show_held(None));
+        assert!(filter_could_show_held(Some(&[ItemState::New])));
+        assert!(filter_could_show_held(Some(&[ItemState::Done, ItemState::InFlight])));
+        assert!(!filter_could_show_held(Some(&[ItemState::Done])));
+        assert!(!filter_could_show_held(Some(&[ItemState::Dead, ItemState::Deferred])));
+        let w = unacked_warning(5, true).unwrap();
+        assert!(
+            w.contains("act or reply first, then bus_done") && w.contains("states all"),
+            "{w}"
+        );
     }
 
     #[test]
