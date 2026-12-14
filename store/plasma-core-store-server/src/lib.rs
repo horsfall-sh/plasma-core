@@ -196,6 +196,11 @@ impl Server {
             "CREATE TABLE IF NOT EXISTS fence (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, epoch INTEGER NOT NULL, prev TEXT, advanced_at INTEGER, flipback_used_at INTEGER)",
         )?;
         ensure_fence_columns(&conn)?;
+        // arming may be the first thing to touch a new database: the epoch read and the marker need `meta`
+        control(
+            &conn,
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value NOT NULL)",
+        )?;
         control(&conn, "BEGIN IMMEDIATE")?;
         let done = (|| {
             let used = first(
@@ -825,10 +830,7 @@ impl Server {
             ReadOnlyClass::Run => return exec::run(&stream.conn, &stmt.sql, &stmt.args, want_rows),
             ReadOnlyClass::Table(name) => table_exists(&stream.conn, &name)?,
             ReadOnlyClass::Index(name) => index_exists(&stream.conn, &name)?,
-            ReadOnlyClass::Stamp(key) => {
-                let args = [Value::Text(key.into())];
-                first(&stream.conn, "SELECT 1 FROM meta WHERE key = ?1", &args)?.is_some()
-            }
+            ReadOnlyClass::Stamp(key) => is_stamped(&stream.conn, key)?,
             ReadOnlyClass::Refuse => false,
         };
         if noop {
@@ -1064,6 +1066,13 @@ pub fn b64url_decode(text: &str) -> Result<Vec<u8>, auth::AuthError> {
 /// Make `Value` reachable for tests that build requests.
 pub use protocol::Value as WireValue;
 
+/// Whether `meta` holds `key`. A fresh store has no `meta` yet: that is "not stamped" (fenced),
+/// not a SQL error.
+fn is_stamped(conn: &turso::Connection, key: &str) -> Result<bool, Error> {
+    let args = [Value::Text(key.into())];
+    Ok(table_exists(conn, "meta")? && first(conn, "SELECT 1 FROM meta WHERE key = ?1", &args)?.is_some())
+}
+
 #[cfg(test)]
 mod flipback_rule_tests {
     use super::*;
@@ -1096,6 +1105,18 @@ mod fence_state_tests {
         control(&conn, "INSERT INTO meta(key, value) VALUES ('fence_armed', 1)").expect("marker");
         assert!(fence_armed(&conn).expect("read"));
         assert_eq!(active_slot(&conn).expect("read"), None);
+    }
+
+    #[test]
+    fn a_stamp_is_absent_on_a_store_with_no_meta_table() {
+        let db = drive(turso::Builder::new_local(":memory:").build()).expect("db");
+        let conn = db.connect().expect("conn");
+        assert!(!is_stamped(&conn, "schema_v").expect("no meta is not an error"));
+        control(&conn, "CREATE TABLE meta (key TEXT PRIMARY KEY, value NOT NULL)").expect("meta");
+        assert!(!is_stamped(&conn, "schema_v").expect("read"));
+        control(&conn, "INSERT INTO meta(key, value) VALUES ('schema_v', 53)").expect("stamp");
+        assert!(is_stamped(&conn, "schema_v").expect("read"));
+        assert!(!is_stamped(&conn, "nonce_epoch").expect("read"));
     }
 
     #[test]

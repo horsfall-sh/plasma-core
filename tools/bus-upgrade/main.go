@@ -8,6 +8,7 @@
 //	bus-upgrade rollback <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade teardown <run file> <records>   --yes-i-confirm=<run id> --go=<message id>
 //	bus-upgrade status   <run file> <records>   read only
+//	bus-upgrade revision                        prints the commit this binary records; takes no arguments
 //
 // rehearse is not implemented. apply and rollback stop until a quiesce client
 // exists. teardown deletes only the idle backend a finished swap recorded.
@@ -32,7 +33,10 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	// revision lets an image recipe check what the binary will record.
-	if len(args) == 1 && args[0] == "revision" {
+	if len(args) > 0 && args[0] == "revision" {
+		if len(args) != 1 {
+			return fmt.Errorf("revision takes no arguments")
+		}
 		rev := toolRevision()
 		if rev == "" {
 			return fmt.Errorf("no clean commit is known for this build")

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -33,6 +34,33 @@ type Agent struct {
 	// Self-reported: journal items at delivery >= 4, and the message it came in.
 	AtRisk    *int   `json:"items_at_delivery_4"`
 	ReportMsg string `json:"report_msg"`
+	// SelfReportWaiver is the id of the ruling that waives the self-report for
+	// an agent that emits none. It counts only while AtRisk is nil and ReportMsg
+	// is empty: a waiver beside a report is refused, never read as met.
+	SelfReportWaiver string `json:"self_report_waiver"`
+}
+
+var rulingID = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// selfReport is gate 4's self-reported read for one agent.
+func selfReport(a Agent) Result {
+	self := Result{Name: "gate4:self-reported:" + a.Name, Read: "no report"}
+	switch {
+	case a.SelfReportWaiver != "":
+		switch {
+		case !rulingID.MatchString(a.SelfReportWaiver):
+			self.Read = "refused: self_report_waiver is not a ruling id"
+		case a.AtRisk != nil || a.ReportMsg != "":
+			self.Read = "refused: self_report_waiver set but a report is present"
+		default:
+			self.Verdict = Pass
+			self.Read = fmt.Sprintf("gate4:self-reported WAIVED (ruling %s)", a.SelfReportWaiver)
+		}
+	case a.AtRisk != nil && a.ReportMsg != "":
+		self.Verdict = verdict(*a.AtRisk == 0)
+		self.Read = fmt.Sprintf("%d items, message %s", *a.AtRisk, a.ReportMsg)
+	}
+	return self
 }
 
 func refuseDeferred(d *Declares) error {
@@ -105,6 +133,9 @@ func volume(a Agent, rd Read) Result {
 // inside agent containers, which no selector finds, so every pod of an agent
 // namespace must be listed, as an agent or as having no sidecar. A namespace
 // with no listed agent and a sidecar outside the cluster stay invisible.
+// A pod is accounted for by its exact name, or by its owning controller (see
+// ownerName), so a new pod hash or a new Job pod does not break it. An unknown
+// pod still fails.
 func (d *Driver) coverage(ctx context.Context) []Result {
 	known := map[string]bool{}
 	for _, p := range d.Run.NoSidecar {
@@ -120,25 +151,73 @@ func (d *Driver) coverage(ctx context.Context) []Result {
 	var out []Result
 	for _, ns := range namespaces {
 		res := Result{Name: "gate4:coverage:" + ns, Verdict: Fail}
-		rd := d.Exec(ctx, "kubectl", "-n", ns, "--request-timeout=10s", "get", "pods", "-o", "name")
-		pods := strings.Fields(rd.Out)
+		rd := d.Exec(ctx, "kubectl", "-n", ns, "--request-timeout=10s", "get", "pods", "-o", "json")
+		var list struct {
+			Items []struct {
+				Metadata struct {
+					Name   string `json:"name"`
+					Owners []struct {
+						Kind       string `json:"kind"`
+						Name       string `json:"name"`
+						Controller bool   `json:"controller"`
+					} `json:"ownerReferences"`
+				} `json:"metadata"`
+			} `json:"items"`
+		}
+		var perr error
+		if rd.Err == nil {
+			perr = json.Unmarshal([]byte(rd.Out), &list)
+		}
 		var missing []string
-		for _, p := range pods {
-			if name := ns + "/" + strings.TrimPrefix(p, "pod/"); !known[name] {
+		for _, p := range list.Items {
+			name := ns + "/" + p.Metadata.Name
+			if known[name] {
+				continue
+			}
+			ok := false
+			for _, o := range p.Metadata.Owners {
+				if o.Controller && d.noSidecarController(ns+"/"+ownerName(o.Kind, o.Name)) {
+					ok = true
+				}
+			}
+			if !ok {
 				missing = append(missing, name)
 			}
 		}
 		switch {
-		case ns == "" || rd.Err != nil || len(pods) == 0:
-			res.Read = fmt.Sprintf("pods not read: %v", rd.Err)
+		case ns == "" || rd.Err != nil || perr != nil || len(list.Items) == 0:
+			res.Read = fmt.Sprintf("pods not read: %v %v", rd.Err, perr)
 		case len(missing) > 0:
 			res.Read = "not in the run file: " + strings.Join(missing, ", ")
 		default:
-			res.Verdict, res.Read = Pass, fmt.Sprintf("%d pods accounted for", len(pods))
+			res.Verdict, res.Read = Pass, fmt.Sprintf("%d pods accounted for", len(list.Items))
 		}
 		out = append(out, res)
 	}
 	return out
+}
+
+// ownerName is the controller a pod belongs to. A ReplicaSet is named
+// <deployment>-<template hash>; the hash changes with every rollout, so it is
+// dropped. Every other owner keeps its name.
+func ownerName(kind, name string) string {
+	if kind == "ReplicaSet" {
+		if i := strings.LastIndex(name, "-"); i > 0 {
+			return name[:i]
+		}
+	}
+	return name
+}
+
+// noSidecarController reports whether "namespace/controller" is listed, exactly
+// or by a trailing-"*" prefix.
+func (d *Driver) noSidecarController(nsName string) bool {
+	for _, c := range d.Run.NoSidecarControllers {
+		if c == nsName || (strings.HasSuffix(c, "*") && len(c) > 1 && strings.HasPrefix(nsName, strings.TrimSuffix(c, "*"))) {
+			return true
+		}
+	}
+	return false
 }
 
 // PreFlip returns every gate result, and an error unless all of them passed.
@@ -163,12 +242,7 @@ func (d *Driver) PreFlip(ctx context.Context, goID string) ([]Result, error) {
 		} else {
 			rd = d.Exec(ctx, "kubectl", "-n", a.Namespace, "--request-timeout=10s", "get", "pod", a.Pod, "-o", "json")
 		}
-		self := Result{Name: "gate4:self-reported:" + a.Name, Read: "no report"}
-		if a.AtRisk != nil && a.ReportMsg != "" {
-			self.Verdict = verdict(*a.AtRisk == 0)
-			self.Read = fmt.Sprintf("%d items, message %s", *a.AtRisk, a.ReportMsg)
-		}
-		out = append(out, volume(a, rd), self)
+		out = append(out, volume(a, rd), selfReport(a))
 	}
 	out = append(out, d.coverage(ctx)...)
 	// Gate 6: read from the live backend pod. The target is compared with it in

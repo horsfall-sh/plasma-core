@@ -40,3 +40,16 @@ func TestRunFailureIsAnError(t *testing.T) {
 		t.Fatal("non-zero rc read as success")
 	}
 }
+
+func TestFirstErrorSkipsBlankLines(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"Warning: slow\n\nError from server (AlreadyExists): x", "Error from server (AlreadyExists): x"},
+		{"Warning: slow\n \t\nError: y", "Error: y"},
+		{"Error: first\nError: second", "Error: first"},
+		{"Warning: only", "Warning: only"},
+	} {
+		if got := firstError(c.in); got != c.want {
+			t.Errorf("firstError(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

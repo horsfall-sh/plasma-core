@@ -93,12 +93,12 @@ func verdict(ok bool) Verdict {
 	return Fail
 }
 
-// firstError is the first stderr line that is not a server warning: a warning
-// printed ahead of the error would hide its reason.
+// firstError is the first stderr line that is neither blank nor a server warning: a
+// warning printed ahead of the error (or a blank line after it) would hide its reason.
 func firstError(stderr string) string {
 	lines := strings.Split(strings.TrimSpace(stderr), "\n")
 	for _, l := range lines {
-		if !strings.HasPrefix(l, "Warning:") {
+		if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, "Warning:") {
 			return l
 		}
 	}

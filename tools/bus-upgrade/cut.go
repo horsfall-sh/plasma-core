@@ -57,8 +57,13 @@ type spinApp struct {
 }
 
 // spec returns a SpinApp, its image and its spec with the permitted differences
-// removed: slot, image and replicas.
-func spec(what string, rd Read) (spinApp, string, error) {
+// removed: slot, image and replicas. A secretKeyRef whose Secret name ends in
+// "-<slot>-token" is also compared with the slot name replaced by "SLOT": the
+// store accepts a write only from a token whose slot claim equals the fence
+// slot, so each slot needs its own token Secret (shadow-slot-blue-token,
+// shadow-slot-green-token). A Secret name that carries the OTHER slot's name
+// is not normalised, so it differs and the swap is refused.
+func spec(what, slot string, rd Read) (spinApp, string, error) {
 	var app spinApp
 	if rd.Err != nil {
 		return app, "", fmt.Errorf("UNREADABLE %s: %w", what, rd.Err)
@@ -69,6 +74,7 @@ func spec(what string, rd Read) (spinApp, string, error) {
 	image, _ := app.Spec["image"].(string)
 	delete(app.Spec, "image")
 	delete(app.Spec, "replicas")
+	normaliseTokenRefs(app.Spec, slot)
 	if labels, ok := app.Spec["podLabels"].(map[string]any); ok {
 		delete(labels, slotLabel)
 	}
@@ -82,6 +88,29 @@ func spec(what string, rd Read) (spinApp, string, error) {
 		app.Spec["variables"] = kept
 	}
 	return app, image, nil
+}
+
+// tokenSuffix is how a per-slot token Secret name ends: "<prefix>-<slot>-token".
+const tokenSuffix = "-token"
+
+// normaliseTokenRefs rewrites, in place and at any depth, the name of each
+// secretKeyRef that ends in "-<slot>-token" to end in "-SLOT-token".
+func normaliseTokenRefs(v any, slot string) {
+	switch t := v.(type) {
+	case map[string]any:
+		if ref, ok := t["secretKeyRef"].(map[string]any); ok && slot != "" {
+			if name, ok := ref["name"].(string); ok && strings.HasSuffix(name, "-"+slot+tokenSuffix) {
+				ref["name"] = strings.TrimSuffix(name, slot+tokenSuffix) + "SLOT" + tokenSuffix
+			}
+		}
+		for _, c := range t {
+			normaliseTokenRefs(c, slot)
+		}
+	case []any:
+		for _, c := range t {
+			normaliseTokenRefs(c, slot)
+		}
+	}
 }
 
 // slotOf reads the slot label and slot variable of a SpinApp spec.
@@ -101,7 +130,7 @@ func slotOf(s map[string]any) (label, variable string) {
 // would store it, against the live SpinApp. It returns the manifest's image.
 func (d *Driver) SameSpecs(ctx context.Context, from, manifest string) (string, error) {
 	to := other(from)
-	live, _, err := spec("spinapp "+from, d.kubectl(ctx, "get", "spinapp", d.Run.App(from), "-o", "json"))
+	live, _, err := spec("spinapp "+from, from, d.kubectl(ctx, "get", "spinapp", d.Run.App(from), "-o", "json"))
 	if err != nil {
 		return "", err
 	}
@@ -111,7 +140,7 @@ func (d *Driver) SameSpecs(ctx context.Context, from, manifest string) (string, 
 	_ = json.Unmarshal([]byte(rd.Out), &raw)
 	label, variable := slotOf(raw.Spec)
 	replicas := raw.Spec["replicas"]
-	next, image, err := spec("manifest of "+to, rd)
+	next, image, err := spec("manifest of "+to, to, rd)
 	if err != nil {
 		return "", err
 	}
