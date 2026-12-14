@@ -54,13 +54,18 @@ impl RpcError {
 struct Req {
     #[serde(default)]
     jsonrpc: String,
-    /// Absent means a notification: it gets no response, whatever happens.
-    #[serde(default)]
+    /// Absent means a notification: it gets no response, whatever happens. An explicit
+    /// `null` is a request with a null id, so it is answered (with `id: null`).
+    #[serde(default, deserialize_with = "keep_null")]
     id: Option<Value>,
     #[serde(default)]
     method: String,
     #[serde(default)]
     params: Value,
+}
+
+fn keep_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Serialize)]
@@ -116,9 +121,21 @@ pub fn handle_line<D: Dispatch>(d: &mut D, line: &str) -> Option<String> {
     if line.len() > MAX_LINE {
         return Some(fail(Value::Null, &RpcError::new(INVALID_REQUEST, "request too large")));
     }
-    let req: Req = match serde_json::from_str(line) {
-        Ok(r) => r,
+    // Not JSON at all is a parse error (-32700). Valid JSON of the wrong shape (a field of the
+    // wrong type, or not an object) is an invalid request (-32600).
+    let raw: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
         Err(e) => return Some(fail(Value::Null, &RpcError::new(PARSE_ERROR, e.to_string()))),
+    };
+    let req: Req = match serde_json::from_value(raw.clone()) {
+        Ok(r) => r,
+        Err(e) => {
+            let id = match raw.get("id") {
+                Some(i) if i.is_string() || i.is_number() => i.clone(),
+                _ => Value::Null,
+            };
+            return Some(fail(id, &RpcError::new(INVALID_REQUEST, e.to_string())));
+        }
     };
     let id = req.id.clone();
     let answer = |e: RpcError| id.clone().map(|i| fail(i, &e));
@@ -341,6 +358,35 @@ mod tests {
         assert_eq!(v["error"]["code"], INVALID_REQUEST);
         let v = one(r#"{"jsonrpc":"2.0","id":1}"#);
         assert_eq!(v["error"]["code"], INVALID_REQUEST);
+    }
+
+    #[test]
+    fn a_null_id_is_a_request_and_is_answered() {
+        let v = one(r#"{"jsonrpc":"2.0","id":null,"method":"echo","params":5}"#);
+        assert_eq!(v["result"], 5);
+        assert!(v["id"].is_null());
+        let v = one(r#"{"jsonrpc":"2.0","id":null,"method":"nope"}"#);
+        assert_eq!(v["error"]["code"], METHOD_NOT_FOUND);
+        // an absent id is still a notification
+        assert!(handle_line(&mut Echo, r#"{"jsonrpc":"2.0","method":"echo","params":5}"#).is_none());
+    }
+
+    #[test]
+    fn wrong_field_types_are_an_invalid_request_not_a_parse_error() {
+        let v = one(r#"{"jsonrpc":"2.0","id":3,"method":5}"#);
+        assert_eq!(v["error"]["code"], INVALID_REQUEST);
+        assert_eq!(v["id"], 3, "a usable id is echoed");
+        let v = one(r#"{"jsonrpc":2,"id":1,"method":"echo"}"#);
+        assert_eq!(v["error"]["code"], INVALID_REQUEST);
+        let v = one(r#"[1,2]"#);
+        assert_eq!(v["error"]["code"], INVALID_REQUEST);
+        assert!(v["id"].is_null());
+        // unusable id types are not echoed
+        let v = one(r#"{"jsonrpc":"2.0","id":{"a":1},"method":5}"#);
+        assert_eq!(v["error"]["code"], INVALID_REQUEST);
+        assert!(v["id"].is_null());
+        // genuinely malformed JSON is still -32700
+        assert_eq!(one("{\"id\":").get("error").unwrap()["code"], PARSE_ERROR);
     }
 
     #[test]
