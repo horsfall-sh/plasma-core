@@ -26,7 +26,7 @@
 //! Quiesce must not run on the signer thread. The drain waits for socket calls, and those
 //! calls wait on the signer thread.
 
-use crate::rpc::{Dispatch, INVALID_REQUEST, MAX_LINE, RpcError, handle_line};
+use crate::rpc::{Dispatch, INVALID_REQUEST, MAX_LINE, PARSE_ERROR, RpcError, handle_line};
 use crate::selfupdate::{ACCEPT_STOP_CAP, MCP_QUIET_CAP};
 use rustix::event::{PollFd, PollFlags, poll};
 use serde_json::Value;
@@ -395,7 +395,14 @@ fn answer<D: Dispatch, W: Write>(d: &mut D, t: Take, w: &mut W) -> io::Result<()
             Value::Null,
             &RpcError::new(INVALID_REQUEST, "request too large"),
         )),
-        Take::Line(l) => handle_line(d, &String::from_utf8_lossy(&l)),
+        // Not text, so not JSON: a parse error, never a lossy guess at what the caller meant.
+        Take::Line(l) => match std::str::from_utf8(&l) {
+            Ok(line) => handle_line(d, line),
+            Err(_) => Some(crate::rpc::fail(
+                Value::Null,
+                &RpcError::new(PARSE_ERROR, "request is not valid UTF-8"),
+            )),
+        },
     };
     if let Some(out) = out {
         w.write_all(out.as_bytes())?;
@@ -632,5 +639,26 @@ mod tests {
         let emfile = io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error());
         assert!(accept_backoff(&emfile).is_some_and(|d| !d.is_zero()));
         assert_eq!(accept_backoff(&io::Error::from(io::ErrorKind::PermissionDenied)), None);
+    }
+
+    struct Nop;
+    impl Dispatch for Nop {
+        fn call(&mut self, _m: &str, _p: Value) -> Result<Value, RpcError> {
+            Ok(Value::Null)
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_line_is_refused_not_repaired() {
+        let mut out = Vec::new();
+        answer(
+            &mut Nop,
+            Take::Line(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"x\":\"\xff\"}".to_vec()),
+            &mut out,
+        )
+        .unwrap();
+        let v: Value = serde_json::from_slice(out.trim_ascii()).unwrap();
+        assert_eq!(v["error"]["code"], PARSE_ERROR);
+        assert!(v["id"].is_null());
     }
 }
