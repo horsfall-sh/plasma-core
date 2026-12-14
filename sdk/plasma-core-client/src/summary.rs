@@ -102,6 +102,9 @@ fn header_bits(row: &InboxRow) -> (Option<i64>, Option<String>) {
     }
 }
 
+/// Held-unacked count at which `summary` flags `stale_unacked` and a pickup or inbox says so.
+pub const STALE_UNACKED_MIN: u32 = 30;
+
 impl<L: BusLink> Signer<L> {
     /// Everything open, as metadata only (A4.3, D21).
     ///
@@ -271,6 +274,8 @@ impl<L: BusLink> Signer<L> {
             }
         }
 
+        s.held_unacked = s.unacked;
+        s.stale_unacked = s.unacked >= STALE_UNACKED_MIN;
         Ok(s)
     }
 
