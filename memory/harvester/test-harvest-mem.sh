@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # W-8: harvest.sh memory must stay flat as the transcript grows.
-# Builds a synthetic 256 MiB transcript (64x the 4 MiB cap used for the big runs), runs the real harvest.sh against it with
+# Builds a synthetic 256 MiB transcript (1000x the 256 KiB cap used for the big runs), runs the real harvest.sh against it with
 # a stub curl, and fails if the peak RSS of any descendant (jq) exceeds a bound.
 # Also checks chunked, resumable, exactly-once delivery on a small transcript.
 # Needs bash, jq, awk, python3. Writes only under a mktemp dir. Meant for the
@@ -46,7 +46,7 @@ peak=$(python3 -I - "$HERE/harvest.sh" "$B" <<'PY'
 import subprocess, resource, sys, json, os
 sh, f = sys.argv[1], sys.argv[2]
 env = dict(os.environ)
-env["HARVEST_MAX_BYTES"] = "4194304"   # file is 64x the per-run cap, so chunking is what bounds memory
+env["HARVEST_MAX_BYTES"] = "262144"   # 1000x smaller than the file: chunking, not file size, bounds memory; keeps the per-chunk send loop short
 import time
 for _ in range(3):   # three consecutive hook runs, each capped
     r = subprocess.run(["bash", sh], input=json.dumps({"transcript_path": f, "session_id": "b", "cwd": "/x"}).encode(),
