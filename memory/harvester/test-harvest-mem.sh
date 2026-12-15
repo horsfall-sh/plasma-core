@@ -12,7 +12,7 @@ MB="${HARVEST_TEST_MB:-256}"; LIMIT_MB="${HARVEST_TEST_LIMIT_MB:-200}"
 mkdir -p "$T/bin" "$T/home/.claude/projects/p"
 cat > "$T/bin/curl" <<'C'
 #!/bin/sh
-echo x >> "$HARVEST_TEST_CALLS"
+printf '%s\n' "$*" >> "$HARVEST_TEST_CALLS"
 echo "episode stored — scope=test"
 C
 chmod +x "$T/bin/curl"
@@ -31,11 +31,24 @@ F="$T/home/.claude/projects/p/small.jsonl"; for i in $(seq 1 40); do turn "$i"; 
 for _ in $(seq 1 60); do run "$F" 4096; done
 n=$(wc -l < "$T/calls")
 if [ "$n" -eq 40 ]; then echo "PASS chunked delivery: 40 episodes, once each"; else echo "FAIL chunked delivery: $n calls, want 40"; fail=1; fi
+# no turn is split by the cap: every episode carries its OUTCOME
+o=$(grep -c 'OUTCOME: answer' "$T/calls")
+[ "$o" -eq 40 ] && echo "PASS no turn split by the cap (40 outcomes)" || { echo "FAIL split turns: $o outcomes, want 40"; fail=1; }
 for _ in 1 2 3; do run "$F" 4096; done
 [ "$(wc -l < "$T/calls")" -eq 40 ] && echo "PASS re-run is a no-op" || { echo "FAIL re-run sent more"; fail=1; }
 # 2. appended turns are picked up from the saved offset
 for i in 41 42; do turn "$i"; done >> "$F"; run "$F" 4096
 [ "$(wc -l < "$T/calls")" -eq 42 ] && echo "PASS appended turns picked up" || { echo "FAIL append: $(wc -l < "$T/calls")"; fail=1; }
+# 2b. migration from the old turn-count state: 5 turns, 3 already stored
+ST="$T/home/.claude/harvester-state"; M="$T/home/.claude/projects/p/mig.jsonl"
+for i in 1 2 3 4 5; do turn "$i"; done > "$M"; echo 3 > "$ST/mig.jsonl_.count"
+c0=$(wc -l < "$T/calls"); run "$M" 4096; run "$M" 4096; c1=$(wc -l < "$T/calls")
+[ $((c1-c0)) -eq 2 ] && echo "PASS migration sends only the 2 unsent turns" || { echo "FAIL migration sent $((c1-c0)), want 2"; fail=1; }
+turn 6 >> "$M"; run "$M" 4096; c2=$(wc -l < "$T/calls")
+[ $((c2-c1)) -eq 1 ] && echo "PASS migrated file picks up a new turn" || { echo "FAIL migrated append sent $((c2-c1)), want 1"; fail=1; }
+turn 7 >> "$M"; run "$M" 4096; c3=$(wc -l < "$T/calls")
+[ $((c3-c2)) -eq 1 ] && echo "PASS migrated file picks up a second turn" || { echo "FAIL second append sent $((c3-c2)), want 1"; fail=1; }
+[ -s "$ST/mig.jsonl_.off" ] && echo "PASS migration persisted the offset" || { echo "FAIL no offset after migration"; fail=1; }
 # 3. big transcript: peak memory flat
 B="$T/home/.claude/projects/p/big.jsonl"
 turn 1 > "$T/unit"; per=$(wc -c < "$T/unit")
@@ -58,7 +71,7 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
 PY
 )
 # The runs must have done work: stub calls rose and the offset advanced.
-before=42; after=$(wc -l < "$T/calls"); off=$(cat "$T"/home/.claude/harvester-state/big.jsonl*.off 2>/dev/null | head -n1); off=${off:-0}
+before=$c3; after=$(wc -l < "$T/calls"); off=$(cat "$T"/home/.claude/harvester-state/big.jsonl*.off 2>/dev/null | head -n1); off=${off:-0}
 if [ "$after" -gt "$before" ] && [ "${off:-0}" -gt 0 ]; then echo "PASS big file processed: calls=$after offset=$off"; else echo "FAIL big file not processed: calls=$after offset=$off"; fail=1; fi
 echo "peak_rss_mb=$peak limit_mb=$LIMIT_MB transcript_mb=$MB"
 if [ "${peak:-99999}" -le "$LIMIT_MB" ]; then echo "PASS memory flat on ${MB} MiB transcript"; else echo "FAIL peak ${peak} MB over ${LIMIT_MB}"; fail=1; fi
