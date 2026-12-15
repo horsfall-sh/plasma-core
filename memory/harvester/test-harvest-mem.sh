@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # W-8: harvest.sh memory must stay flat as the transcript grows.
-# Builds a synthetic ~1 GB transcript, runs the real harvest.sh against it with
+# Builds a synthetic 256 MiB transcript (64x the 4 MiB cap used for the big runs), runs the real harvest.sh against it with
 # a stub curl, and fails if the peak RSS of any descendant (jq) exceeds a bound.
 # Also checks chunked, resumable, exactly-once delivery on a small transcript.
 # Needs bash, jq, awk, python3. Writes only under a mktemp dir. Meant for the
@@ -8,7 +8,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-MB="${HARVEST_TEST_MB:-1024}"; LIMIT_MB="${HARVEST_TEST_LIMIT_MB:-200}"
+MB="${HARVEST_TEST_MB:-256}"; LIMIT_MB="${HARVEST_TEST_LIMIT_MB:-200}"
 mkdir -p "$T/bin" "$T/home/.claude/projects/p"
 cat > "$T/bin/curl" <<'C'
 #!/bin/sh
@@ -46,9 +46,12 @@ peak=$(python3 -I - "$HERE/harvest.sh" "$B" <<'PY'
 import subprocess, resource, sys, json, os
 sh, f = sys.argv[1], sys.argv[2]
 env = dict(os.environ)
+env["HARVEST_MAX_BYTES"] = "4194304"   # file is 64x the per-run cap, so chunking is what bounds memory
+import time
 for _ in range(3):   # three consecutive hook runs, each capped
     r = subprocess.run(["bash", sh], input=json.dumps({"transcript_path": f, "session_id": "b", "cwd": "/x"}).encode(),
                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("run done t=%.0fs" % time.monotonic(), file=sys.stderr)
     if r.returncode != 0:
         print("harvest.sh rc=%d" % r.returncode, file=sys.stderr); sys.exit(3)
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
