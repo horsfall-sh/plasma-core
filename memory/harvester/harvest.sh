@@ -16,6 +16,7 @@
 # project-b is never sent.
 #
 # Env: MEMORY_URL, MEMORY_TOKEN, MEMORY_SCOPE (override), SCOPE_MAP (map path),
+#      HARVEST_MAX_BYTES (per-run read cap, default 16 MiB),
 #      HARVEST_DEBUG=1 (stderr counts), HARVEST_PROJECTS (default ~/.claude/projects).
 set -uo pipefail
 MEMORY_URL="${MEMORY_URL:-http://claude-memory.claude-memory.svc.cluster.local/mcp}"
@@ -23,6 +24,8 @@ TOKEN="${MEMORY_TOKEN:-}"
 STATE_DIR="${HOME}/.claude/harvester-state"
 PROJECTS="${HARVEST_PROJECTS:-$HOME/.claude/projects}"
 mkdir -p "$STATE_DIR"
+# Input cap per run (bytes of whole lines read from the saved offset).
+MAX_BYTES="${HARVEST_MAX_BYTES:-16777216}"
 
 # The ONE shared scope map. FAIL CLOSED if missing: misfiling a session into
 # the wrong scope is worse than not harvesting it.
@@ -40,6 +43,11 @@ lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 # Turn segmentation + OUTCOME + redaction, all in one jq pass. Redaction runs
 # on every field that is sent. Patterns: bearer/basic auth headers, common
 # provider token shapes, AWS key ids, PEM blocks, and key=value secrets.
+# One definition of "this line starts a turn", shared by the episode program,
+# the migration scan and the chunk-end trim.
+read -r -d '' PDEF <<'JQ' || true
+def is_prompt: .type=="user" and (.message.content | if type=="string" then (length>0) elif type=="array" then ((any(.[];.type=="text")) and (all(.[];.type!="tool_result"))) else false end);
+JQ
 read -r -d '' JQ_PROG <<'JQ' || true
 def redact:
   gsub("(?i)(?<h>authorization:\\s*)(bearer|basic)\\s+[A-Za-z0-9._~+/=-]+"; "\(.h)[REDACTED]")
@@ -49,7 +57,6 @@ def redact:
   | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"; "[REDACTED PRIVATE KEY]")
   | gsub("(?i)\\b(?<k>password|passwd|secret|token|api[_-]?key)(?<sep>\\s*[=:]\\s*)[^\\s\"',;]+"; "\(.k)\(.sep)[REDACTED]");
 def txt($c): $c | if type=="string" then . else ([.[]?|select(.type=="text")|.text]|join("\n")) end;
-def is_prompt: .type=="user" and (.message.content | if type=="string" then (length>0) elif type=="array" then ((any(.[];.type=="text")) and (all(.[];.type!="tool_result"))) else false end);
 [ reduce .[] as $e ([];
    if ($e|is_prompt) then . + [{ts:($e.timestamp//""), prompt:((txt($e.message.content))[0:600]), cmds:[], out:""}]
    elif (length>0 and ($e.type=="assistant")) then
@@ -62,6 +69,11 @@ def is_prompt: .type=="user" and (.message.content | if type=="string" then (len
    else . end)
 | .[] | {ts, prompt:(.prompt|redact), out:((.out[0:1200])|redact), cmds:((.cmds[0:8])|map(redact))} ]
 JQ
+JQ_PROG="$PDEF"$'\n'"$JQ_PROG"
+
+# Stream a transcript one line at a time (bounded memory) and print the 1-based
+# line numbers of its prompts. Non-zero if any line is not valid JSON.
+prompt_lines() { jq -c "$PDEF"' if is_prompt then 1 else 0 end' "$1" 2>/dev/null | awk '$1==1{print NR}'; return "${PIPESTATUS[0]}"; }
 
 # ISO-8601 → epoch in jq (portable: no GNU `date -d`, which macOS lacks).
 epoch_of() { jq -rn --arg t "$1" '$t | sub("\\.[0-9]+";"") | sub("Z$";"Z") | (try fromdateiso8601 catch (now|floor))'; }
@@ -88,12 +100,69 @@ harvest_file() {
     if [ -n "$(find "$lockd" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rmdir "$lockd" 2>/dev/null; mkdir "$lockd" 2>/dev/null || { echo 0; return 0; }
     else echo 0; return 0; fi
   fi
-  last=$(cat "$statef" 2>/dev/null || echo 0)
+  # W-8 OOM fix: never slurp the whole transcript. State is a BYTE OFFSET
+  # (statef.off) to the first unread line, plus how many episodes of the chunk
+  # at that offset were already stored (.skip). Each run reads at most
+  # HARVEST_MAX_BYTES of whole lines from the offset, so memory is bounded by
+  # the cap, not by the transcript size.
+  local offf="$STATE_DIR/$key.off" skipf="$STATE_DIR/$key.skip" off size chunk used skip
+  size=$(wc -c < "$file" 2>/dev/null | tr -d ' '); size=${size:-0}
+  if [ -f "$offf" ]; then off=$(cat "$offf" 2>/dev/null); else
+    # Migration from the old turn-count state: N episodes were already stored.
+    # Resume at the start of prompt N+1, found by streaming (bounded memory), and
+    # persist it NOW so no early return below can lose it. If the scan fails
+    # (a bad JSON line), start at 0: keys are content-addressed, so a re-send is
+    # harmless. A turn that had no episode yet is therefore still sent.
+    off=0
+    if [ -f "$statef" ]; then
+      local oldn pl pn; oldn=$(cat "$statef" 2>/dev/null); case "$oldn" in ''|*[!0-9]*) oldn=0;; esac
+      if pl=$(prompt_lines "$file"); then
+        pn=$(printf '%s\n' "$pl" | sed -n "$((oldn+1))p")
+        if [ -n "$pn" ]; then off=$(head -n $((pn-1)) "$file" | wc -c | tr -d ' '); else off=$size; fi
+      fi
+    fi
+    echo "$off" > "$offf"; echo 0 > "$skipf"
+  fi
+  case "$off" in ''|*[!0-9]*) off=0;; esac
+  if [ "$off" -gt "$size" ]; then off=0; echo 0 > "$skipf"; fi   # transcript replaced/truncated: drop the stale skip too
+  skip=$(cat "$skipf" 2>/dev/null || echo 0); case "$skip" in ''|*[!0-9]*) skip=0;; esac
+  chunk=$(mktemp "$STATE_DIR/chunk.XXXXXX") || { rmdir "$lockd"; echo 0; return 0; }
   # W-10 LOW: release the lock if the shell is signalled mid-run.
-  trap 'rmdir "$lockd" 2>/dev/null; exit 130' INT TERM
-  eps=$(jq -s "$JQ_PROG" "$file" 2>/dev/null) || { rmdir "$lockd"; trap - INT TERM; echo 0; return 0; }
+  trap 'rm -f "$chunk" "$chunk.t"; rmdir "$lockd" 2>/dev/null; exit 130' INT TERM
+  tail -c +$((off+1)) "$file" 2>/dev/null | head -c "$MAX_BYTES" > "$chunk"
+  used=$(wc -c < "$chunk" | tr -d ' ')
+  local capped=0; [ "$used" -ge "$MAX_BYTES" ] && capped=1
+  if [ "$used" -gt 0 ] && [ "$(tail -c1 "$chunk" | od -An -tx1 | tr -d ' ')" != "0a" ]; then
+    # Drop a trailing partial line (still being written, or cut by the cap).
+    local part; part=$(tail -n1 "$chunk" | wc -c | tr -d ' ')
+    if [ "$part" -ge "$used" ] && [ "$used" -ge "$MAX_BYTES" ]; then
+      # One line longer than the cap: skip it whole, never load it, and only
+      # once its newline exists (else it is still being written: wait).
+      local ll; ll=$(tail -c +$((off+1)) "$file" | head -n1 | wc -c | tr -d ' ')
+      if [ "$(tail -c +$((off+ll)) "$file" | head -c1 | od -An -tx1 | tr -d ' ')" = "0a" ]; then
+        echo $((off+ll)) > "$offf"; echo 0 > "$skipf"
+      fi
+      rm -f "$chunk"; rmdir "$lockd"; trap - INT TERM; echo 0; return 0
+    fi
+    head -c $((used-part)) "$chunk" > "$chunk.t" && mv "$chunk.t" "$chunk"
+    used=$((used-part))
+  fi
+  if [ "$used" -le 0 ]; then rm -f "$chunk"; rmdir "$lockd"; trap - INT TERM; echo 0; return 0; fi
+  if [ "$capped" = 1 ]; then
+    # The cap cut the chunk: end it before its last prompt so the next chunk
+    # starts at a prompt and no turn is split. If the chunk holds a single turn
+    # (longer than the cap) keep it whole, so progress is guaranteed.
+    local lp; lp=$(prompt_lines "$chunk" | tail -n1)
+    if [ -n "$lp" ] && [ "$lp" -gt 1 ]; then
+      head -n $((lp-1)) "$chunk" > "$chunk.t" && mv "$chunk.t" "$chunk"
+      used=$(wc -c < "$chunk" | tr -d ' ')
+    fi
+  fi
+  eps=$(jq -s "$JQ_PROG" "$chunk" 2>/dev/null) || { rm -f "$chunk"; rmdir "$lockd"; trap - INT TERM; echo 0; return 0; }
+  rm -f "$chunk"
   total=$(jq 'length' <<<"$eps" 2>/dev/null || echo 0)
-  if [ "$total" -le "$last" ]; then rmdir "$lockd"; trap - INT TERM; echo 0; return 0; fi
+  last=$skip
+  if [ "$total" -le "$last" ]; then echo $((off+used)) > "$offf"; echo 0 > "$skipf"; rmdir "$lockd"; trap - INT TERM; echo 0; return 0; fi
   local i n=0 sent_through=$last
   for ((i=last; i<total; i++)); do
     local seg ts epoch text payload
@@ -111,9 +180,12 @@ harvest_file() {
       break   # store unreachable: stop here so the next run resumes from this turn
     fi
   done
-  # Advance ONLY past turns that were actually stored (v1 advanced to `total`
-  # even when every POST failed, silently losing those turns forever).
-  echo "$sent_through" > "$statef"
+  # Advance ONLY past turns that were actually stored. All stored: move the
+  # offset past the chunk. Store unreachable mid-chunk: keep the offset and
+  # remember how many episodes of it are done (keys are content-addressed, so a
+  # re-send is harmless anyway).
+  if [ "$sent_through" -ge "$total" ]; then echo $((off+used)) > "$offf"; echo 0 > "$skipf"
+  else echo "$sent_through" > "$skipf"; fi
   rmdir "$lockd"
   trap - INT TERM
   echo "$n"
