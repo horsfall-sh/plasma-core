@@ -1276,10 +1276,10 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             .members
             .iter()
             .filter(|(member, _, pk)| {
-                sigs.iter().any(|(id, sig)| {
-                    id == member
-                        && <[u8; 64]>::try_from(sig.as_slice())
-                            .is_ok_and(|sig| plasma_core_crypto::sign::verify_raw(pk, &signed, &sig).is_ok())
+                // one verification per admin, however long the caller's list is
+                sigs.iter().find(|(id, _)| id == member).is_some_and(|(_, sig)| {
+                    <[u8; 64]>::try_from(sig.as_slice())
+                        .is_ok_and(|sig| plasma_core_crypto::sign::verify_raw(pk, &signed, &sig).is_ok())
                 })
             })
             .count() as u64;

@@ -1290,14 +1290,11 @@ impl KeyStore for TursoRegistry {
             vec![Value::Text(hex16(akid))],
         )
         .await?;
-        Ok(match row {
-            None => None,
-            // an empty value is the tombstone, however the driver hands a zero-length blob back
-            Some(r) => Some(match opt_blob(&r, 0).filter(|b| !b.is_empty()) {
-                Some(b) => StoredKey::Present(b),
-                None => StoredKey::Shredded,
-            }),
-        })
+        // an empty value is the tombstone, however the driver hands a zero-length blob back
+        Ok(row.map(|r| match opt_blob(&r, 0).filter(|b| !b.is_empty()) {
+            Some(b) => StoredKey::Present(b),
+            None => StoredKey::Shredded,
+        }))
     }
     async fn key_shred(&mut self, akid: &[u8; 16]) -> Result<(), StoreError> {
         exec(

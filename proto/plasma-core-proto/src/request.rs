@@ -816,6 +816,11 @@ impl Request {
             | Args::Unsubscribe { .. }
             | Args::InboxSummary
             | Args::AuditKeyInfo
+            // the audit ops' checks are the bus's (§6.4): a refusal there is a ledgered deny
+            | Args::AuditKeyPut { .. }
+            | Args::AuditKeyGet { .. }
+            | Args::AuditKeyShred { .. }
+            | Args::AuditGet { .. }
             | Args::StatusSummary => {}
         }
         Ok(())
