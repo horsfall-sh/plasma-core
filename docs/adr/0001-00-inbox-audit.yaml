@@ -1,0 +1,63 @@
+id: ADR-plasma-core-0001-00
+title: Inbox audit is built as protocol 6.4, with a logged read-only body read and default off
+status: proposed
+superseded_by: null
+supersedes: []
+implementation:
+  status: not-implemented
+  evidence: []
+date: 2026-12-16
+context:
+  scope:
+    system: Plasma Core
+    component: Inbox audit (protocol 6.4), bus and sidecar
+    in_scope: [auditor key store ops, auditor body read, accept and required modes]
+    out_of_scope: [turning the mode on, console body view, verifier and E4 rules of protocol 6.5]
+    interfaces: ["auditor -> bus: audit_get, audit_key ops", "signer -> bus: enc[4] frames"]
+  purpose: |
+    Let one auditor key read every direct message while the bus stays unable to read any.
+    Make each auditor read leave a ledger record that is written before the bytes leave.
+  backstory: |
+    D83 superseded the rule that inbox messages are not auditable. Signers and bus frame checks
+    were built; the key store ops and the accept and required modes were left out.
+deciders: [operator, Hand]
+sources: [A-283, "order b1682d84fc69", D83, "spec/protocol.md 6.4 and 6.5", "docs/design/a283-inbox-audit.md"]
+decision: |
+  Build the protocol 6.4 design as written. Add a mutable key store, the three audit_key ops and
+  an auditor-only audit_get that returns sealed bytes and records each read. Allow audit_mode
+  accept and required. The default stays off and enabling it fleet-wide is a separate apply.
+spec:
+  - With audit_mode required, the bus MUST accept a direct message only if it is sealed to the recipient and to a current auditor key.
+  - The bus MUST NOT hold the auditor seed or master key, and MUST NOT open any wrap.
+  - With audit_mode accept or required, the bus MUST refuse or fully validate every sealed pub.
+  - The default audit_mode MUST be off.
+  - The bus MUST refuse to start under accept or required without a verified audit_key entry whose blob is stored.
+  - The bus MUST refuse a send sealed to an akid whose blob is not stored.
+  - audit_key_put MUST store a blob once per akid, only from an auditor, and only if its SHA-256 equals the blob_hash of the audit_key entry.
+  - audit_key_get MUST serve auditors only, and MUST answer shredded after a shred.
+  - audit_key_shred MUST require signatures from t distinct current admins and MUST be ledgered.
+  - audit_key_shred MUST NOT shred the current or a still retiring akid.
+  - After a shred, the bus MUST refuse to store a blob for that akid again.
+  - The shred tombstone MUST be kept in backed-up storage.
+  - Every backup that holds an auditor blob MUST expire within 7 days.
+  - The shred runbook MUST destroy every other copy of the seed, including minter output files and blob_v.
+  - audit_get MUST be refused, and the refusal ledgered, for any caller outside the auditors set.
+  - audit_get MUST require a non-empty reason and MUST keep the signed request as evidence.
+  - audit_get MUST NOT return any envelope or body byte unless a new ledger entry for that read was appended durably first.
+  - audit_get MUST NOT ack, nack, delete, lease or change any queue state.
+  - audit_get MUST serve one message per call.
+  - audit_get MUST return only the envelope for a message sealed with no auditor wrap.
+  - The audit read record MUST NOT add a new ledger event kind or entry field.
+consequences:
+  - Messages sent before enablement stay unreadable to the auditor, permanently.
+  - Each audited message is about 2.4 KB larger, and the largest inbox plaintext is about 3.5 KB smaller.
+  - Audited bodies stay readable until their payload is deleted or the key is shredded, since the bus expires none.
+  - A holder of the verifier copy of the seed (protocol 6.5) reads without an audit_read entry.
+  - Protocol 6.5 forbids required until Y-a and E1, E2, E3 and E5 are live, unless the operator overrides it in an ADR. This build does not lift that gate.
+alternatives:
+  - option: The bus decrypts and serves plaintext to auditors
+    why: The bus would hold a key that opens all traffic.
+  - option: A new ledger event kind for audit reads
+    why: Readers already built fail on an unknown kind.
+  - option: Read access through ledger_get or by taking the message from the queue
+    why: ledger_get carries no bodies, and a queue read changes delivery state and leaves no read record.

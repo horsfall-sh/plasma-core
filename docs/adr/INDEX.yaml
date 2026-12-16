@@ -1,0 +1,7 @@
+# Generated list of every ADR here: each parent (id, title, status, superseded_by) with its subs. Keep in sync with adr-validate.py --index.
+adrs:
+  - id: ADR-plasma-core-0001-00
+    title: "Inbox audit is built as protocol 6.4, with a logged read-only body read and default off"
+    status: proposed
+    superseded_by: null
+    subs: []
