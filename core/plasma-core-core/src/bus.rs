@@ -1319,7 +1319,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
 
     /// The envelope `msg_id` names, only if a verified `ok` `send` entry names it and the blob
     /// parses as that inbox envelope: other hash-keyed rows share the blob store.
-    async fn audited_message(&mut self, msg_id: &[u8; 32]) -> Result<Option<(Vec<u8>, Header, String)>, Response> {
+    async fn audited_message(&mut self, msg_id: &[u8; 32]) -> Result<Option<(Vec<u8>, Header)>, Response> {
         let Some(index) = self.ledger_index(msg_id).await? else {
             return Ok(None);
         };
@@ -1346,11 +1346,10 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             return Ok(None);
         };
         let header = parsed.header;
-        let Rcp::Inbox(inbox) = &header.rcp else {
+        if !matches!(header.rcp, Rcp::Inbox(_)) {
             return Ok(None);
-        };
-        let inbox = inbox.clone();
-        Ok(Some((envelope, header, inbox)))
+        }
+        Ok(Some((envelope, header)))
     }
 
     /// `audit_get`: `audit_readers` only. The signed request (it carries the reason) is kept and
@@ -1367,7 +1366,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         if reason.trim().is_empty() {
             return self.deny(auth, "bad_header", "audit_get: empty reason", now).await;
         }
-        let (envelope, header, inbox) = match self.audited_message(msg_id).await {
+        let (envelope, header) = match self.audited_message(msg_id).await {
             Err(r) => return r,
             Ok(None) => {
                 return self
@@ -1389,11 +1388,11 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         if let Err(e) = self.blobs.put(auth.request_hash, request.to_vec(), None).await {
             return store_err(e);
         }
-        let (msg_id, request_hash) = (*msg_id, auth.request_hash);
+        let (msg_id, request_hash, peer) = (*msg_id, auth.request_hash, header.rcp.to_string());
         if let Err(r) = self
             .append(now, Ev::Registry, &auth.caller, "ok", |e| {
                 e.ref_ = Some(request_hash);
-                e.peer = Some(inbox);
+                e.peer = Some(peer);
                 e.msg = Some(msg_id);
                 e.labels = vec!["audit-read".into()];
             })
@@ -5067,7 +5066,7 @@ mod tests {
             let last = e.last().unwrap();
             assert_eq!(last.ev, Ev::Registry);
             assert_eq!(last.msg, Some(id));
-            assert_eq!(last.peer.as_deref(), Some("bob"));
+            assert_eq!(last.peer.as_deref(), Some("inbox:bob"));
             assert_eq!(last.labels, ["audit-read"]);
             let kept = last.ref_.expect("the signed request is named");
             assert!(t.bus.blobs.get(&kept).await.unwrap().is_some(), "and kept");

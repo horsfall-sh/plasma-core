@@ -15,7 +15,7 @@ use plasma_core_crypto::seal;
 use plasma_core_proto::Kind;
 use plasma_core_proto::header::EncForm;
 use plasma_core_proto::message::parse_envelope;
-use plasma_core_store::{LedgerStore, PayloadStore, block_on};
+use plasma_core_store::{KeyStore, LedgerStore, PayloadStore, block_on};
 
 /// The deployment auditor key pair for these tests, and its pin.
 fn auditor(seed: u8, akid: u8) -> ([u8; 32], AuditPins) {
@@ -43,7 +43,14 @@ fn audited_world(tag: &str) -> World {
         bus.cfg.audit_canary = ["alice".to_string(), "bob".to_string()].into();
         bus.set_audit_akids_for_test(vec![[0xa1; 16], [0xb2; 16]]);
     }
+    store_auditor_key(&w, [0xa1; 16]);
+    store_auditor_key(&w, [0xb2; 16]);
     w
+}
+
+/// The bus seals only to a key whose wrapped seed is stored (§6.4); any non-empty blob will do.
+fn store_auditor_key(w: &World, akid: [u8; 16]) {
+    block_on(w.link.bus.borrow_mut().registry.key_put_once(&akid, vec![1])).unwrap();
 }
 
 fn policy(mode: AuditMode, canary: &[&str]) -> AuditPolicy {
@@ -314,6 +321,7 @@ fn the_signer_pins_the_auditor_key_from_a_final_entry_and_checks_the_bus_set() {
     alice.pin_audit_keys().unwrap();
     let pins = alice.audit_pins().cloned().expect("pinned from the final entry");
     assert_eq!(pins.current.akid, registry::kid_of(&pk));
+    store_auditor_key(&w, pins.current.akid);
     assert_eq!(pins.current.pk, raw.to_vec());
     assert!(pins.retiring.is_none());
     let sent = alice.send("bob", Kind::Fyi, b"audited", SendOpts::default()).unwrap();
