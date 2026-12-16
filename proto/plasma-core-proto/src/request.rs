@@ -51,6 +51,14 @@ pub enum Op {
     /// A-119: what the caller, or a named identity, may call (contract §3).
     Options,
     AuditKeyInfo,
+    /// A-283 (§6.4): store a wrapped audit key; a current admin only.
+    AuditKeyPut,
+    /// A-283: read a wrapped audit key; `audit_readers` only.
+    AuditKeyGet,
+    /// A-283: destroy a wrapped audit key under an admin threshold.
+    AuditKeyShred,
+    /// A-283: read one audited message; `audit_readers` only, ledgered.
+    AuditGet,
     /// A-167: hold one slot for a swap window (docs/a167-quiesce-wire.md); switchers only.
     Quiesce,
     /// A-167: release this caller's session.
@@ -95,7 +103,15 @@ impl Op {
     pub fn is_status(self) -> bool {
         matches!(self, Op::StatusSet | Op::StatusSummary)
     }
-    pub const ALL: [Op; 24] = [
+    /// A-283's four key-store and audit-read ops: outside the cross-implementation request
+    /// vectors; the codec tests below cover their round trip.
+    pub fn is_audit_store(self) -> bool {
+        matches!(
+            self,
+            Op::AuditKeyPut | Op::AuditKeyGet | Op::AuditKeyShred | Op::AuditGet
+        )
+    }
+    pub const ALL: [Op; 28] = [
         Op::Send,
         Op::Pickup,
         Op::Ack,
@@ -115,6 +131,10 @@ impl Op {
         Op::Call,
         Op::Options,
         Op::AuditKeyInfo,
+        Op::AuditKeyPut,
+        Op::AuditKeyGet,
+        Op::AuditKeyShred,
+        Op::AuditGet,
         Op::Quiesce,
         Op::Unquiesce,
         Op::StatusSet,
@@ -142,6 +162,10 @@ impl Op {
             Op::Call => "call",
             Op::Options => "options",
             Op::AuditKeyInfo => "audit_key_info",
+            Op::AuditKeyPut => "audit_key_put",
+            Op::AuditKeyGet => "audit_key_get",
+            Op::AuditKeyShred => "audit_key_shred",
+            Op::AuditGet => "audit_get",
             Op::Quiesce => "quiesce",
             Op::Unquiesce => "unquiesce",
             Op::StatusSet => "status_set",
@@ -279,6 +303,25 @@ pub enum Args {
     InboxSummary,
     /// The bus's current deployment auditor key set (§6.4); a consistency check, never a pin.
     AuditKeyInfo,
+    /// §6.4 key store: keep the wrapped auditor seed `blob_d` for `akid`.
+    AuditKeyPut {
+        akid: [u8; 16],
+        wrapped: Vec<u8>,
+    },
+    AuditKeyGet {
+        akid: [u8; 16],
+    },
+    /// Destroy it; `sigs` are `(admin, signature)` pairs (§6.4).
+    AuditKeyShred {
+        akid: [u8; 16],
+        reason: String,
+        sigs: Vec<(String, Vec<u8>)>,
+    },
+    /// §6.4 reading: one direct message, by an audit reader, logged before it is returned.
+    AuditGet {
+        msg_id: [u8; 32],
+        reason: String,
+    },
     RegistryGet {
         subject: String,
     },
@@ -365,6 +408,10 @@ impl Args {
             Args::Checkin { .. } => Op::Checkin,
             Args::InboxSummary => Op::InboxSummary,
             Args::AuditKeyInfo => Op::AuditKeyInfo,
+            Args::AuditKeyPut { .. } => Op::AuditKeyPut,
+            Args::AuditKeyGet { .. } => Op::AuditKeyGet,
+            Args::AuditKeyShred { .. } => Op::AuditKeyShred,
+            Args::AuditGet { .. } => Op::AuditGet,
             Args::RegistryGet { .. } => Op::RegistryGet,
             Args::Verify { .. } => Op::Verify,
             Args::Enrol { .. } => Op::Enrol,
@@ -479,6 +526,27 @@ impl Request {
                 (ikey(2), Value::Text(task_class.clone())),
             ]),
             Args::InboxSummary | Args::AuditKeyInfo => Value::Map(vec![]),
+            Args::AuditKeyPut { akid, wrapped } => Value::Map(vec![
+                (ikey(1), Value::Bytes(akid.to_vec())),
+                (ikey(2), Value::Bytes(wrapped.clone())),
+            ]),
+            Args::AuditKeyGet { akid } => Value::Map(vec![(ikey(1), Value::Bytes(akid.to_vec()))]),
+            Args::AuditKeyShred { akid, reason, sigs } => Value::Map(vec![
+                (ikey(1), Value::Bytes(akid.to_vec())),
+                (ikey(2), Value::Text(reason.clone())),
+                (
+                    ikey(3),
+                    Value::Array(
+                        sigs.iter()
+                            .map(|(a, s)| Value::Array(vec![Value::Text(a.clone()), Value::Bytes(s.clone())]))
+                            .collect(),
+                    ),
+                ),
+            ]),
+            Args::AuditGet { msg_id, reason } => Value::Map(vec![
+                (ikey(1), Value::Bytes(msg_id.to_vec())),
+                (ikey(2), Value::Text(reason.clone())),
+            ]),
             Args::RegistryGet { subject } => Value::Map(vec![(ikey(1), Value::Text(subject.clone()))]),
             Args::Verify { envelope } => Value::Map(vec![(ikey(1), Value::Bytes(envelope.clone()))]),
             Args::Enrol { entry } | Args::Admin { entry } => Value::Map(vec![(ikey(1), Value::Bytes(entry.clone()))]),
@@ -865,6 +933,51 @@ fn parse_args(op: Op, am: &[(Value, Value)]) -> Result<Args, Error> {
             expect_keys(0, "audit_key_info.args")?;
             Args::AuditKeyInfo
         }
+        Op::AuditKeyPut => {
+            expect_keys(2, "audit_key_put.args")?;
+            Args::AuditKeyPut {
+                akid: bytes(get(1), "audit_key_put.akid")?,
+                wrapped: match get(2) {
+                    Some(Value::Bytes(b)) => b.clone(),
+                    _ => return Err(Error::header("audit_key_put.wrapped")),
+                },
+            }
+        }
+        Op::AuditKeyGet => {
+            expect_keys(1, "audit_key_get.args")?;
+            Args::AuditKeyGet {
+                akid: bytes(get(1), "audit_key_get.akid")?,
+            }
+        }
+        Op::AuditKeyShred => {
+            expect_keys(3, "audit_key_shred.args")?;
+            let bad = || Error::header("audit_key_shred.sigs");
+            let Some(Value::Array(list)) = get(3) else {
+                return Err(bad());
+            };
+            let sigs = list
+                .iter()
+                .map(|p| match p {
+                    Value::Array(p) => match p.as_slice() {
+                        [Value::Text(a), Value::Bytes(s)] => Ok((a.clone(), s.clone())),
+                        _ => Err(bad()),
+                    },
+                    _ => Err(bad()),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Args::AuditKeyShred {
+                akid: bytes(get(1), "audit_key_shred.akid")?,
+                reason: text(2, "audit_key_shred.reason")?,
+                sigs,
+            }
+        }
+        Op::AuditGet => {
+            expect_keys(2, "audit_get.args")?;
+            Args::AuditGet {
+                msg_id: bytes(get(1), "audit_get.msg_id")?,
+                reason: text(2, "audit_get.reason")?,
+            }
+        }
         Op::RegistryGet => {
             expect_keys(1, "registry_get.args")?;
             Args::RegistryGet {
@@ -1072,6 +1185,20 @@ mod tests {
             },
             Args::InboxSummary,
             Args::AuditKeyInfo,
+            Args::AuditKeyPut {
+                akid: [4; 16],
+                wrapped: vec![1, 2, 3],
+            },
+            Args::AuditKeyGet { akid: [4; 16] },
+            Args::AuditKeyShred {
+                akid: [4; 16],
+                reason: "lost".into(),
+                sigs: vec![("ada".into(), vec![9; 64])],
+            },
+            Args::AuditGet {
+                msg_id: [5; 32],
+                reason: "incident".into(),
+            },
             Args::RegistryGet { subject: "ivan".into() },
             Args::Verify { envelope: vec![0xd2] },
             Args::Enrol {

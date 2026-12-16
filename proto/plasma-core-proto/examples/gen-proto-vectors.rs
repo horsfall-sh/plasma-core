@@ -356,7 +356,7 @@ fn request_vectors(dir: &Path, heidi: &Signer, message: &Message) {
         positives.len(),
         Op::ALL
             .iter()
-            .filter(|o| !o.is_svc() && !o.is_switch() && !o.is_status())
+            .filter(|o| !o.is_svc() && !o.is_switch() && !o.is_status() && !o.is_audit_store())
             .count()
     );
     let mut vectors = Vec::new();

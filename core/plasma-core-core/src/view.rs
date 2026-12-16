@@ -588,7 +588,11 @@ mod tests {
                 BUS,
                 &adm,
                 registry::SUBJECT_ADMINS,
-                Body::Admins { t: 2, members, roster: None },
+                Body::Admins {
+                    t: 2,
+                    members,
+                    roster: None,
+                },
                 pin(&adm),
                 rotated,
             );

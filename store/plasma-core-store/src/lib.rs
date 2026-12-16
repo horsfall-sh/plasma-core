@@ -305,8 +305,29 @@ pub fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
+/// One `akid`'s row in the mutable key store (§6.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredKey {
+    Present(Vec<u8>),
+    /// The blob was destroyed and only the tombstone is left; no later put brings it back.
+    Shredded,
+}
+
+/// The mutable key store (§6.4): wrapped keys that can be destroyed, never in the ledger. It
+/// lives in the backed-up store, so that the tombstone survives a restore.
+pub trait KeyStore {
+    /// Keep `blob` under `akid` when the row is empty. A row that already holds a blob or a
+    /// tombstone is left as it is; the caller reads it back to learn which. An empty blob is
+    /// the tombstone, so a caller must never put one.
+    async fn key_put_once(&mut self, akid: &[u8; 16], blob: Vec<u8>) -> Result<(), StoreError>;
+    /// `None`: nothing was ever put or shredded under `akid`.
+    async fn key_get(&self, akid: &[u8; 16]) -> Result<Option<StoredKey>, StoreError>;
+    /// Destroy the blob and leave the tombstone, whether or not a blob was there.
+    async fn key_shred(&mut self, akid: &[u8; 16]) -> Result<(), StoreError>;
+}
+
 /// The registry: the entry log is authoritative (§9.1); materialised state is a cache.
-pub trait RegistryStore {
+pub trait RegistryStore: KeyStore {
     async fn append_entry(
         &mut self,
         subject: &str,

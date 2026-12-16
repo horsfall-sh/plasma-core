@@ -604,6 +604,25 @@ pub struct MemRegistry {
     log: HashMap<String, Vec<LogEntry>>,
     state: HashMap<String, (Vec<u8>, Hash)>,
     frozen: HashSet<String>,
+    /// §6.4 key store: an empty value is the tombstone.
+    keys: HashMap<[u8; 16], Vec<u8>>,
+}
+
+impl KeyStore for MemRegistry {
+    async fn key_put_once(&mut self, akid: &[u8; 16], blob: Vec<u8>) -> Result<(), StoreError> {
+        self.keys.entry(*akid).or_insert(blob);
+        Ok(())
+    }
+    async fn key_get(&self, akid: &[u8; 16]) -> Result<Option<StoredKey>, StoreError> {
+        Ok(self.keys.get(akid).map(|b| match b.is_empty() {
+            true => StoredKey::Shredded,
+            false => StoredKey::Present(b.clone()),
+        }))
+    }
+    async fn key_shred(&mut self, akid: &[u8; 16]) -> Result<(), StoreError> {
+        self.keys.insert(*akid, Vec::new());
+        Ok(())
+    }
 }
 
 impl RegistryStore for MemRegistry {

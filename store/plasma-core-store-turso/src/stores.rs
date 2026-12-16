@@ -1273,6 +1273,47 @@ impl CounterStore for TursoCounter {
     }
 }
 
+impl KeyStore for TursoRegistry {
+    async fn key_put_once(&mut self, akid: &[u8; 16], blob: Vec<u8>) -> Result<(), StoreError> {
+        exec(
+            &self.0,
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('audit_key_row_' || ?1, ?2)",
+            vec![Value::Text(hex16(akid)), Value::Blob(blob)],
+        )
+        .await
+        .map(|_| ())
+    }
+    async fn key_get(&self, akid: &[u8; 16]) -> Result<Option<StoredKey>, StoreError> {
+        let row = one(
+            &self.0,
+            "SELECT value FROM meta WHERE key = 'audit_key_row_' || ?1",
+            vec![Value::Text(hex16(akid))],
+        )
+        .await?;
+        Ok(match row {
+            None => None,
+            // an empty value is the tombstone, however the driver hands a zero-length blob back
+            Some(r) => Some(match opt_blob(&r, 0).filter(|b| !b.is_empty()) {
+                Some(b) => StoredKey::Present(b),
+                None => StoredKey::Shredded,
+            }),
+        })
+    }
+    async fn key_shred(&mut self, akid: &[u8; 16]) -> Result<(), StoreError> {
+        exec(
+            &self.0,
+            "INSERT INTO meta(key, value) VALUES ('audit_key_row_' || ?1, x'') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            vec![Value::Text(hex16(akid))],
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+fn hex16(b: &[u8; 16]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 impl RegistryStore for TursoRegistry {
     async fn append_entry(
         &mut self,

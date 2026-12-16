@@ -32,6 +32,10 @@ pub const WIRE: &[&str] = &[
     "SELECT value FROM meta WHERE key = 'status_row_' || ?1",
     "INSERT INTO meta(key, value) VALUES ('status_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     "SELECT key, value FROM meta WHERE key LIKE 'status_row_%' ORDER BY key",
+    // §6.4 key store (A-283); an empty value is the shred tombstone
+    "SELECT value FROM meta WHERE key = 'audit_key_row_' || ?1",
+    "INSERT OR IGNORE INTO meta(key, value) VALUES ('audit_key_row_' || ?1, ?2)",
+    "INSERT INTO meta(key, value) VALUES ('audit_key_row_' || ?1, x'') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     "BEGIN IMMEDIATE",
     "COMMIT",
     "DELETE FROM blobs WHERE expires IS NOT NULL AND expires <= ?1",

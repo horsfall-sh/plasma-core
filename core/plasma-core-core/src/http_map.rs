@@ -28,6 +28,7 @@ pub const VARS: &[&str] = &[
     "ledger_key",
     "bootstrap_entries",
     "auditors",
+    "audit_readers",
     "switchers",
     "hook_pinned",
     "checkpoint_key",
@@ -130,6 +131,11 @@ where
     cfg.bootstrap_exempt = crate::view::entry_hashes(&bootstrap);
     // §10.3: who may read the ledger and submit checkpoints
     cfg.auditors = list(&optional("auditors", read("auditors").await)?);
+    // §6.4: who may read audited messages; unset admits nobody
+    cfg.audit_readers = list(&optional("audit_readers", read("audit_readers").await)?);
+    if let Some(name) = cfg.audit_readers.iter().find(|r| !cfg.auditors.contains(r)) {
+        return Err(config_invalid("audit_readers", format!("`{name}` is not an auditor")));
+    }
     // A-167: who may quiesce a slot; unset admits nobody
     cfg.switchers = list(&optional("switchers", read("switchers").await)?);
     // A-135 M5: senders the sender check and the freeze never stop, besides the admins
@@ -180,8 +186,7 @@ where
                 .map_err(|e| config_invalid(name, e))?;
         }
     }
-    // §6.4: the only audit knob in deployment config; unset is `off`; `accept` and `required`
-    // are not built in this release and, like anything unknown, refuse rather than guess
+    // §6.4: unset is `off`; anything unknown refuses rather than guess
     cfg.audit_mode = AuditMode::from_config(&optional("audit_mode", read("audit_mode").await)?)?;
     // §8.5 F4 cutover gate: `hold` answers `not_implemented` until this is `true`. It is flipped
     // in deployment config last, after every ledger verifier reads v5.3 (contract v5.3 note);
@@ -258,6 +263,7 @@ mod tests {
         ("ledger_key", HEX),
         ("bootstrap_entries", "a1b2, c3d4"),
         ("auditors", "carol, dave"),
+        ("audit_readers", "carol"),
         ("switchers", "switch"),
         ("hook_pinned", "hook-owner"),
         ("checkpoint_key", "ck+0000+key"),
@@ -424,7 +430,7 @@ mod tests {
             ("call_in_flight", "-1"),
             ("ack_timer_s", "59"),
             ("tick_period_s", "x"),
-            ("audit_mode", "accept"),
+            ("audit_readers", "erin"),
             ("audit_mode", "of"),
         ] {
             let set: Vec<_> = ALL.iter().map(|&(k, v)| (k, if k == name { bad } else { v })).collect();

@@ -525,7 +525,7 @@ The SDK maps protocol error codes (§15) one-to-one and adds these client-side c
 | `decrypt_fail` | a validly signed body under a known key failed to open (§6.2) | **yes** |
 | `audit_wrap_invalid` | an audited inbox body opened, but the re-created auditor wrap differs from the frame's (protocol §6.4); the plaintext is dropped | **yes** |
 | `auditor_mismatch` | an audited inbox body names an `enc[4]` that is not this signer's current or retiring pin (protocol §6.4) | **yes** (it should have been refused at the bus) |
-| `auditor_missing` | `audit_mode` requires a frame (or both parties are in the `accept` canary) and this signer has no verified `audit_key` pin, so it refuses to seal or to open a frame (protocol §6.4) | no (configuration) |
+| `auditor_missing` | `audit_mode` requires a frame (or both parties are in the `accept` canary) and this signer has no verified `audit_key` pin, so it refuses to seal or to open a frame; or the bus holds no stored blob for the frame's `akid` (protocol §6.4) | no (configuration) |
 | `audit_required` | under `audit_mode = required`, a sealed inbox body arrived in the old §6.2 form; refused unopened (protocol §6.4) | **yes** (it should have been refused at the bus) |
 | `clock_skew` | the bus answered `stale_ts`; the offset is reported, the clock is not adjusted | no |
 | `journal_rebuilt` | the journal was missing; existing transactions are abandoned (§8.7 rule 3) | no (incident) |

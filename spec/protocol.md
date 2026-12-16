@@ -12,10 +12,8 @@ stricter than this document, the code is right and this document is corrected (D
 known differences are recorded as decisions D33-D41 in `docs/decisions.md`. Every number, label and
 byte order here is normative once the test vectors in §14 exist for it.
 
-**Not built in this release: the §6.4 deployment audit.** `audit_mode` `accept` and `required`
-and the `audit_key_put`, `audit_key_get` and `audit_key_shred` ops are specified here but not
-built. A bus or signer configured with either mode refuses to start (`config_invalid`), and the
-bus answers the three ops `not_implemented`. Only `audit_mode = off` runs.
+**The §6.4 deployment audit is built and off by default.** `audit_mode` defaults to `off`;
+turning on `accept` or `required` is a deployment act. The §6.5 rules are not built.
 
 Words in **bold capitals** (MUST, SHOULD, MAY) are RFC 2119 keywords.
 
@@ -516,11 +514,10 @@ label is a bus-written hint for search, not evidence. It is a label, not a new e
 not a new `ev`, because an unknown entry key hard-fails every reader already built (D28), as a
 new kind would (O20, D80).
 
-**Not built in this release.** Only `off` runs. `accept` and `required` rest on the wrapped
-deployment auditor key and its crypto-shredding (`audit_key_put`, `audit_key_get`,
-`audit_key_shred`, below), and those ops are not built. So the bus and the signer refuse to start
-under either mode (`config_invalid`), and the bus answers the three ops `not_implemented`. The
-rest of this section is the design they will implement.
+**Start and refusals.** A bus or signer defaults to `off`. Under `accept` or `required` the bus
+refuses to start (`config_invalid`) only when its registry has no verified `audit_key` entry. A
+current `akid` with no stored blob does not stop it: sends sealed to that `akid` are refused
+(`auditor_missing`), so nothing is sealed to a key that could be lost.
 
 **Modes and what the bus checks.** `audit_mode` in deployment config governs inbox sends and
 unaudited sealed topics alike. Audited topics are always checked as in §12.3.
@@ -822,9 +819,10 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 | `topic_key_put` | `{1: topic tstr, 2: wrapped bstr}` | store the wrapped auditor key (§12.4); the **owner** only, **once** per topic, and only if `SHA-256(wrapped)` equals the entry's `wrap` (`bad_wrap`); not ledgered — the `topic` entry already records the binding | `{ok}` |
 | `topic_key_get` | `{1: topic tstr}` | the wrapped auditor key; **auditors only** (§10.3, `acl_denied`); `shredded` after a shred, `unknown_topic` if the topic has none; not ledgered | `{wrapped}` |
 | `topic_key_shred` | `{1: topic tstr, 2: reason tstr}` | destroy the wrapped auditor key, `t` admins (§12.4). Irreversible: the topic's bodies become unreadable by the auditor. Ledgered as `registry` with `ref` = the request hash — a stretch of that kind's name, taken over inventing a 14th (O20) for one rare op | `{ok, index}` |
-| `audit_key_put` | `{1: akid bstr 16, 2: wrapped bstr}` | **Not built in this release: `not_implemented`.** store the deployment auditor key's wrapped seed (§6.4); a current admin only; once per `akid`, only if `SHA-256(wrapped)` equals the `audit_key` entry's `blob_hash` | `{}` |
-| `audit_key_get` | `{1: akid bstr 16}` | **Not built in this release: `not_implemented`.** the wrapped deployment auditor key; **`audit_readers` only** (`acl_denied`); `shredded` after a shred; not ledgered | `{wrapped}` |
-| `audit_key_shred` | `{1: akid bstr 16, 2: reason tstr, 3: [[admin tstr, sig bstr]]}` | **Not built in this release: `not_implemented`.** destroy it, `t` distinct current admins (§6.4). Irreversible. Ledgered as `registry` | `{}` |
+| `audit_key_put` | `{1: akid bstr 16, 2: wrapped bstr}` | store the deployment auditor key's wrapped seed (§6.4); a current admin only; once per `akid`, only if `SHA-256(wrapped)` equals the `audit_key` entry's `blob_hash` | `{}` |
+| `audit_key_get` | `{1: akid bstr 16}` | the wrapped deployment auditor key; **`audit_readers` only** (`acl_denied`); `shredded` after a shred; not ledgered | `{wrapped}` |
+| `audit_key_shred` | `{1: akid bstr 16, 2: reason tstr, 3: [[admin tstr, sig bstr]]}` | destroy it, `t` distinct current admins (§6.4). Irreversible. Ledgered as `registry` | `{}` |
+| `audit_get` | `{1: msg_id bstr 32, 2: reason tstr}` | one sent inbox message, read for audit (§6.4); **`audit_readers` only** (`acl_denied`); an empty reason is `bad_header`; `not_found` unless a verified `send` entry names it; ledgered as `registry` labelled `audit-read` before any byte is returned; changes no queue state | `{1: envelope bstr, 2: body bstr / null}` |
 | `audit_key_info` | `{}` | the current and retiring `{akid, pk_hash}` from the `audit_key` entry; any authenticated caller; a consistency check, never a pin source (§6.4); also reports the bus's effective `audit_mode`, so a downgrade is visible to every signer; not ledgered | `{1: keys [{1: akid, 2: pk_hash}], 2: mode tstr}` |
 | `quiesce` | `{1: slot "blue"/"green", 2: session bstr16, 3: until uint}`; switch identities only (`switchers`). Holds the slot: every op but `info`, `quiesce`, `unquiesce`, `advance` answers `store_unavailable` "quiesced" before authentication, writing nothing. Each success is one `failover` ledger entry. `docs/a167-quiesce-wire.md` | `{1: until, 2: start, 3: started bool, 4: drain_ms}` |
 | `unquiesce` | `{1: slot, 2: session}`; switch identities only. Ends the session. Each success is one `failover` ledger entry | `{1: released bool}` |
@@ -2192,7 +2190,7 @@ says; the table gives the entry kind once the caller is authenticated.
 | `audit_required` | a sealed body without its auditor wrap or mark while `audit_mode = required` (§6.4) | deny |
 | `audit_wrap_invalid` | a recipient's or member's re-created auditor wrap differs from the frame's, or the console cannot open a marked body (§6.4); a `decrypt_fail`-class security event; the message is nacked, never delivered | security |
 | `auditor_mismatch` | an auditor wrap, `enc[4]` or `tpc.aud` naming a key outside the current `audit_key` set, or a signer whose pin is not in the bus's set (§6.4) | deny |
-| `auditor_missing` | signer-local: no verified `audit_key` entry, so it refuses to seal (§6.4) | local |
+| `auditor_missing` | signer: no verified `audit_key` entry, so it refuses to seal; bus: a send sealed to an `akid` with no stored blob (§6.4) | deny |
 | `bad_tpc` | a sealed-topic frame malformed, misordered or disagreeing with `tpc.nw`, or a `tpc.aud` that is not the topic's auditor kid (§5.1, §12.3) | deny |
 | `membership_mismatch` | the wrap rkid set is not the topic's current members plus its auditor (§12.3). Specified, not yet implemented | deny |
 | `stale_membership` | `tpc.tent` is not the topic's current entry (§12.5). Specified, not yet implemented | deny |
@@ -2217,7 +2215,7 @@ says; the table gives the entry kind once the caller is authenticated.
 | `not_holder`, `stale_delivery`, `unknown_msg` | §8.5; `not_holder` also for a channel the caller does not own | deny |
 | `unbuildable` | §8.5: never a response code. The outcome of a ledger `deliver` entry for a queue entry that was counted and leased but could not be built into a reply | deliver |
 | `bad_pattern`, `bad_key`, `not_member` | §12; `bad_key` also §1, §9.1 | deny |
-| `bad_wrap` | `topic_key_put`: `SHA-256(wrapped)` is not the `topic` entry's `wrap` (§7.1, §12.4) | (none): the op is not ledgered |
+| `bad_wrap` | `topic_key_put`: `SHA-256(wrapped)` is not the `topic` entry's `wrap` (§7.1, §12.4); `audit_key_put`: not the `audit_key` entry's `blob_hash` (§6.4) | (none): the ops are not ledgered |
 | `shredded`, `unknown_topic` | `topic_key_get` / `audit_key_get` after a shred, or for a topic with no stored key (§7.1, §12.4, §6.4) | (none): the ops are not ledgered |
 | `threshold`, `registry_tamper`, `bad_pop` | §9 | security |
 | `bad_path` | `call`/`options`: the path is not canonical (contract §2); status 400 | call |
@@ -2234,11 +2232,13 @@ says; the table gives the entry kind once the caller is authenticated.
 | `stale_key` | the verifier cannot resolve a recipient wrap's rkid to a current key in its own registry view (§6.5 E1); never a quarantine | deny |
 | `audit_mode_downgrade` | signer-local: the bus reports a weaker `audit_mode` than the signer's own; sealed sends refuse (§6.5 E4) | local |
 | `config_invalid` | the bus's deployment config does not parse or names what this release does not build (an unknown `audit_mode`, or `accept` or `required`, §6.4); every request is refused until the operator fixes it. Also client-local: a verifier whose pins cannot support a check it must make (the reference SDK without exactly one pinned witness, for a §9.3 two-note comparison); the item is reported rejected, not nacked, and the rest of the pickup batch goes on | (none) |
-| `not_implemented` | an op that §7.1 specifies but this release does not build: `subscribe`, `unsubscribe` and `checkin`, and the §6.4 `audit_key_put`, `audit_key_get` and `audit_key_shred`; the detail names the op. Never retryable | (none) |
+| `not_implemented` | an op that §7.1 specifies but this release does not build: `subscribe`, `unsubscribe` and `checkin`; the detail names the op. Never retryable | (none) |
 | `bad_request` | `quiesce`: `until` is not after now | (none) |
 | `conflict` | `quiesce`: another session holds the slot, or this key has a live session; `status_set`: `seq` is not above the stored row's | (none) |
 | `conflict` | `advance`: the target is the serving process's own slot | (none) |
 | `not_found` | `unquiesce`: no such session for this key | (none) |
+| `not_found` | `audit_key_put`: not a current auditor key; `audit_key_get` / `audit_key_shred`: no stored blob (§6.4) | (none) |
+| `conflict` | `audit_key_put`: already stored; `audit_key_shred`: the key is still in use (§6.4) | (none) |
 | `internal` | an unexpected fault inside the bus; the detail is logged server-side and never returned (§13) | (none) |
 
 Counters that are not error codes: `resign` (§8.4), `acl_filtered` (§12.2), `deny_summary`

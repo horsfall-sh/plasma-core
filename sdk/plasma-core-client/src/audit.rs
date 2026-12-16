@@ -24,11 +24,6 @@ pub enum AuditMode {
 
 /// Deployment config: the mode and, for `accept`, the agents that already run an audit-aware
 /// signer.
-///
-/// Not built in v0.1.0: the sidecar's `resolve_audit` yields only `Off`, and the bus refuses
-/// `accept` and `required` (`config_invalid`). The fields are public for tests; a library user
-/// who builds a policy with another mode gets unbuilt, unsupported behaviour, which the bus
-/// refuses anyway.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuditPolicy {
     pub mode: AuditMode,

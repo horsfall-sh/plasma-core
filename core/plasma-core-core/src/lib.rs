@@ -335,6 +335,7 @@ mod component {
         // F-215 cond 6: the first start pins the exempt set at ledger entry 0; a later start
         // whose set differs, or whose entry 0 is not the anchor, serves nothing
         bus.anchor_bootstrap(t).await?;
+        bus.audit_start_check(t).await?;
         let r = bus.handle_with(op, &bytes, t, transport, &mut SpinForward).await;
         let status = StatusCode::from_u16(status_for(&r)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         Ok(cbor_response(status, &r))

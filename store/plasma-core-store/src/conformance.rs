@@ -386,6 +386,26 @@ pub async fn registry<S: RegistryStore>(mut s: S) -> Result<(), String> {
     if s.is_frozen("heidi").await.map_err(|x| x.to_string())? {
         return Err("frozen: cleared".into());
     }
+    let k = [7u8; 16];
+    let other = [8u8; 16];
+    let m = |x: StoreError| x.to_string();
+    if s.key_get(&k).await.map_err(m)?.is_some() {
+        return Err("key_get: absent before any put".into());
+    }
+    s.key_put_once(&k, b"blob".to_vec()).await.map_err(m)?;
+    s.key_put_once(&k, b"second".to_vec()).await.map_err(m)?;
+    if s.key_get(&k).await.map_err(m)? != Some(StoredKey::Present(b"blob".to_vec())) {
+        return Err("key_put_once: the first blob stays".into());
+    }
+    s.key_shred(&k).await.map_err(m)?;
+    s.key_put_once(&k, b"blob".to_vec()).await.map_err(m)?;
+    if s.key_get(&k).await.map_err(m)? != Some(StoredKey::Shredded) {
+        return Err("key_shred: the tombstone survives a later put".into());
+    }
+    s.key_shred(&other).await.map_err(m)?;
+    if s.key_get(&other).await.map_err(m)? != Some(StoredKey::Shredded) {
+        return Err("key_shred: an empty row gets a tombstone".into());
+    }
     Ok(())
 }
 

@@ -395,13 +395,8 @@ pub fn task_class(classes: &[String]) -> Result<String, String> {
 pub fn resolve_audit(config: &Config) -> Result<AuditPolicy, String> {
     let mode = match pick(None, config.audit_mode.clone(), "PLASMA_CORE_AUDIT_MODE").as_deref() {
         None | Some("off") => AuditMode::Off,
-        // Not built in this release (protocol §6.4): both rest on crypto-shredding through the
-        // `audit_key_*` ops, which the bus answers `not_implemented`. Refuse, as for a typo.
-        Some(w @ ("accept" | "required")) => {
-            return Err(format!(
-                "audit_mode {w:?} is not built in this release (protocol §6.4); only off is accepted"
-            ));
-        }
+        Some("accept") => AuditMode::Accept,
+        Some("required") => AuditMode::Required,
         Some(other) => return Err(format!("audit_mode {other:?} is not off, accept or required")),
     };
     let canary = if config.audit_canary.is_empty() {
@@ -632,8 +627,8 @@ mod tests {
         }
     }
 
-    /// The file's audit settings reach the policy; `accept` and `required` are not built in this
-    /// release and refuse (Q2-09), and an unknown mode refuses rather than guesses.
+    /// The file's audit settings reach the policy, and an unknown mode refuses rather than
+    /// guesses.
     #[test]
     fn audit_settings_come_from_the_file_and_a_bad_mode_refuses() {
         let c = Config {
@@ -645,14 +640,13 @@ mod tests {
         assert_eq!(p.mode, AuditMode::Off);
         assert_eq!(p.canary.len(), 2);
         assert!(!p.frames("heidi", "judy"), "off frames nothing");
-        for w in ["accept", "required"] {
+        for (w, mode) in [("accept", AuditMode::Accept), ("required", AuditMode::Required)] {
             let c = Config {
                 audit_mode: Some(w.into()),
                 audit_canary: vec!["heidi".into(), "judy".into()],
                 ..Config::default()
             };
-            let e = resolve_audit(&c).unwrap_err();
-            assert!(e.contains("not built in this release"), "{w}: {e}");
+            assert_eq!(resolve_audit(&c).unwrap().mode, mode, "{w}");
         }
         let bad = Config {
             audit_mode: Some("acept".into()),

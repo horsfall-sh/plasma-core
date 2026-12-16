@@ -26,6 +26,10 @@ pub const OPS: &[&str] = &[
     "call",
     "options",
     "audit_key_info",
+    "audit_key_put",
+    "audit_key_get",
+    "audit_key_shred",
+    "audit_get",
     "quiesce",
     "unquiesce",
     "status_set",
@@ -33,18 +37,9 @@ pub const OPS: &[&str] = &[
     "advance",
 ];
 
-/// Ops §7.1 specifies that the request codec does not parse yet (§12 topics, §6.4 auditor key
-/// custody). Listed so the spec table and the code can be compared both ways; an op moves to
+/// Ops §7.1 specifies that the request codec does not parse yet (§12 topics). Listed so the spec table and the code can be compared both ways; an op moves to
 /// [`OPS`] when plasma-core-proto learns it.
-pub const SPEC_ONLY_OPS: &[&str] = &[
-    "topic_put",
-    "topic_key_put",
-    "topic_key_get",
-    "topic_key_shred",
-    "audit_key_put",
-    "audit_key_get",
-    "audit_key_shred",
-];
+pub const SPEC_ONLY_OPS: &[&str] = &["topic_put", "topic_key_put", "topic_key_get", "topic_key_shred"];
 
 /// Every bus error code is also a counter name (§15): the §15 table minus its signer-local
 /// (`local`) rows, exactly. Reserved codes are listed too, so the name cannot be reused.
@@ -56,6 +51,7 @@ pub const ERROR_CODES: &[&str] = &[
     "audit_required",
     "audit_wrap_invalid",
     "auditor_mismatch",
+    "auditor_missing",
     "bad_tpc",
     "membership_mismatch",
     "stale_membership",

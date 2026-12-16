@@ -32,7 +32,7 @@ use plasma_core_proto::{Message, Rcp};
 use plasma_core_store::SpaceStore;
 use plasma_core_store::{
     BlobStore, ChannelStats, ClosedCounter, CounterStore, LedgerStore, PayloadStore, QueueStore, QuiesceWrite,
-    RegistryStore, RowWrite, StepRecord, StoreError,
+    RegistryStore, RowWrite, StepRecord, StoreError, StoredKey,
 };
 
 /// Deployment settings with the protocol defaults (§8.5, §7.2).
@@ -89,6 +89,9 @@ pub struct Config {
     pub read_timer_s: i64,
     /// §6.4: how the bus treats audited inbox sends. The only audit knob in deployment config.
     pub audit_mode: AuditMode,
+    /// §6.4: who may call `audit_key_get` and `audit_get`; a subset of `auditors`, empty by
+    /// default.
+    pub audit_readers: Vec<String>,
     /// §6.4 `audit_canary`: in `accept`, the agents whose signers frame. A framed inbox send whose
     /// sender or recipient is outside it is `bad_header`. Empty in `accept` frames nothing.
     /// Ignored in `off` and `required`.
@@ -109,24 +112,14 @@ pub enum AuditMode {
     Required,
 }
 
-/// The §7.1 ops that are specified but not built in this release (§6.4: the deployment auditor
-/// key's wrapped seed and its crypto-shredding). The bus answers them `not_implemented` by name,
-/// before it reads the request, so a caller learns why and not just that its request was refused.
-pub const NOT_BUILT_OPS: &[&str] = &["audit_key_put", "audit_key_get", "audit_key_shred"];
-
 impl AuditMode {
-    /// Deployment config's `audit_mode` (§6.4). Unset is `off`. `accept` and `required` are
-    /// specified but not built in this release: they rest on crypto-shredding through the
-    /// `audit_key_*` ops, which do not exist yet, so the bus refuses to start under them rather
-    /// than claim an audit it cannot honour. Anything else is a typo and also refuses.
+    /// Deployment config's `audit_mode` (§6.4). Unset is `off`; anything but the three words
+    /// is a typo and refuses.
     pub fn from_config(word: &str) -> Result<AuditMode, Response> {
         match word.trim() {
             "" | "off" => Ok(AuditMode::Off),
-            w @ ("accept" | "required") => Err(Response::error(
-                "config_invalid",
-                &format!("audit_mode {w:?} is not built in this release (protocol §6.4); only off is accepted"),
-                None,
-            )),
+            "accept" => Ok(AuditMode::Accept),
+            "required" => Ok(AuditMode::Required),
             other => Err(Response::error(
                 "config_invalid",
                 &format!("audit_mode: {other:?} is not off, accept or required"),
@@ -213,6 +206,7 @@ impl Config {
             ack_timer_s: 1800,
             read_timer_s: 3600,
             audit_mode: AuditMode::Off,
+            audit_readers: vec![],
             audit_canary: Default::default(),
             status_silent_s: 1800,
         }
@@ -909,13 +903,6 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         fwd: &mut impl Forward,
         spaces: &mut impl SpaceStore,
     ) -> Response {
-        if NOT_BUILT_OPS.contains(&op) {
-            return Response::error(
-                "not_implemented",
-                &format!("{op} is not built in this release (§6.4)"),
-                None,
-            );
-        }
         // A-167: a quiesced slot answers nothing but info and the switch ops, before
         // authentication, so no nonce, counter or ledger entry is written
         let switch_op = matches!(op, "quiesce" | "unquiesce" | "advance");
@@ -979,6 +966,10 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::TxnState { .. } => self.txn_state(&auth, now).await,
             Args::InboxSummary => self.inbox_summary(&auth, now, spaces).await,
             Args::AuditKeyInfo => self.audit_key_info(now),
+            Args::AuditKeyPut { .. } => self.audit_key_put(&auth, now).await,
+            Args::AuditKeyGet { .. } => self.audit_key_get(&auth, now).await,
+            Args::AuditKeyShred { .. } => self.audit_key_shred(&auth, request, now).await,
+            Args::AuditGet { .. } => self.audit_get(&auth, request, now).await,
             Args::Enrol { entry } => self.registry_write(&auth, request, entry.clone(), true, now).await,
             Args::Admin { entry } => self.registry_write(&auth, request, entry.clone(), false, now).await,
             Args::RegistryGet { subject } => {
@@ -1174,6 +1165,245 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 int(5),
                 tree.map(|(_, note, _)| Value::Text(note)).unwrap_or(Value::Null),
             ),
+        ]))
+    }
+
+    // ---- inbox audit (§6.4) ----------------------------------------------------------------
+
+    /// §6.4: `accept` and `required` do not start without a verified `audit_key` entry. A
+    /// current key with no stored blob does not stop the bus, only sends sealed to it.
+    pub async fn audit_start_check(&mut self, now: i64) -> Result<(), Response> {
+        if self.cfg.audit_mode == AuditMode::Off {
+            return Ok(());
+        }
+        self.refresh_view(now).await?;
+        if self.view().audit.is_none() {
+            return Err(Response::error(
+                "config_invalid",
+                "audit_mode: no verified audit_key entry",
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    fn is_audit_reader(&self, caller: &str) -> bool {
+        self.is_auditor(caller) && self.cfg.audit_readers.iter().any(|a| a == caller)
+    }
+
+    /// `audit_key_put`: a current admin stores the wrapped seed, once, and only the bytes the
+    /// `audit_key` entry names. Not ledgered.
+    async fn audit_key_put(&mut self, auth: &Authenticated<'_>, now: i64) -> Response {
+        let Args::AuditKeyPut { akid, wrapped } = &auth.request.args else {
+            unreachable!()
+        };
+        if !self
+            .view()
+            .current_admins()
+            .members
+            .iter()
+            .any(|(id, _, _)| *id == auth.caller)
+        {
+            return self
+                .deny(auth, "acl_denied", "audit_key_put: not a current admin", now)
+                .await;
+        }
+        let named = self
+            .view()
+            .audit
+            .as_ref()
+            .and_then(|a| a.at(now).find(|k| k.akid == *akid).map(|k| k.blob_hash));
+        let Some(blob_hash) = named else {
+            return Response::error("not_found", "audit_key_put: not a current auditor key", None);
+        };
+        if wrapped.is_empty() || plasma_core_crypto::sha256(wrapped) != blob_hash {
+            return Response::error("bad_wrap", "audit_key_put: not the entry's blob_hash", None);
+        }
+        match self.registry.key_get(akid).await {
+            Ok(None) => {}
+            Ok(Some(StoredKey::Shredded)) => return Response::error("shredded", "audit_key_put", None),
+            Ok(Some(StoredKey::Present(_))) => {
+                return Response::error("conflict", "audit_key_put: already stored", None);
+            }
+            Err(e) => return store_err(e),
+        }
+        if let Err(e) = self.registry.key_put_once(akid, wrapped.clone()).await {
+            return store_err(e);
+        }
+        Response::result(Value::Map(vec![]))
+    }
+
+    /// `audit_key_get`: `audit_readers` only. A read, so only a refusal is ledgered.
+    async fn audit_key_get(&mut self, auth: &Authenticated<'_>, now: i64) -> Response {
+        let Args::AuditKeyGet { akid } = &auth.request.args else {
+            unreachable!()
+        };
+        if !self.is_audit_reader(&auth.caller) {
+            return self
+                .deny(auth, "acl_denied", "audit_key_get: not an audit reader", now)
+                .await;
+        }
+        match self.registry.key_get(akid).await {
+            Ok(Some(StoredKey::Present(blob))) => Response::result(Value::Map(vec![(int(1), Value::Bytes(blob))])),
+            Ok(Some(StoredKey::Shredded)) => Response::error("shredded", "audit_key_get", None),
+            Ok(None) => Response::error("not_found", "audit_key_get", None),
+            Err(e) => store_err(e),
+        }
+    }
+
+    /// `audit_key_shred`: `t` distinct current admins each sign
+    /// `["audit_key_shred", bus_id, akid, reason]`. Ledgered before the blob is destroyed.
+    async fn audit_key_shred(&mut self, auth: &Authenticated<'_>, request: &[u8], now: i64) -> Response {
+        let Args::AuditKeyShred { akid, reason, sigs } = &auth.request.args else {
+            unreachable!()
+        };
+        if reason.trim().is_empty() {
+            return self
+                .deny(auth, "bad_header", "audit_key_shred: empty reason", now)
+                .await;
+        }
+        let signed = match plasma_core_crypto::canonical::encode(&Value::Array(vec![
+            Value::Text("audit_key_shred".into()),
+            Value::Text(self.cfg.bus_id.clone()),
+            Value::Bytes(akid.to_vec()),
+            Value::Text(reason.clone()),
+        ])) {
+            Ok(b) => b,
+            Err(e) => return Response::error("bad_header", &e.to_string(), None),
+        };
+        let admins = self.view().current_admins();
+        let approved = admins
+            .members
+            .iter()
+            .filter(|(member, _, pk)| {
+                sigs.iter().any(|(id, sig)| {
+                    id == member
+                        && <[u8; 64]>::try_from(sig.as_slice())
+                            .is_ok_and(|sig| plasma_core_crypto::sign::verify_raw(pk, &signed, &sig).is_ok())
+                })
+            })
+            .count() as u64;
+        if approved < admins.t {
+            return self
+                .deny(auth, "threshold", "audit_key_shred: too few admin signatures", now)
+                .await;
+        }
+        if self
+            .view()
+            .audit
+            .as_ref()
+            .is_some_and(|a| a.at(now).any(|k| k.akid == *akid))
+        {
+            return Response::error("conflict", "audit_key_shred: the key is still in use", None);
+        }
+        match self.registry.key_get(akid).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Response::error("not_found", "audit_key_shred", None),
+            Err(e) => return store_err(e),
+        }
+        if let Err(e) = self.blobs.put(auth.request_hash, request.to_vec(), None).await {
+            return store_err(e);
+        }
+        let request_hash = auth.request_hash;
+        if let Err(r) = self
+            .append(now, Ev::Registry, &auth.caller, "ok", |e| e.ref_ = Some(request_hash))
+            .await
+        {
+            return r;
+        }
+        if let Err(e) = self.registry.key_shred(akid).await {
+            return store_err(e);
+        }
+        Response::result(Value::Map(vec![]))
+    }
+
+    /// The envelope `msg_id` names, only if a verified `ok` `send` entry names it and the blob
+    /// parses as that inbox envelope: other hash-keyed rows share the blob store.
+    async fn audited_message(&mut self, msg_id: &[u8; 32]) -> Result<Option<(Vec<u8>, Header, String)>, Response> {
+        let Some(index) = self.ledger_index(msg_id).await? else {
+            return Ok(None);
+        };
+        let rows = self.ledger.range(index, index + 1).await.map_err(store_err)?;
+        let pk = self.ledger_key.verifying_key();
+        let sent = rows.iter().any(|(i, _, b)| {
+            *i == index
+                && matches!(
+                    ledger::read(b, &pk, &self.cfg.bus_id),
+                    Ok(ledger::Read::Known(e))
+                        if e.ev == Ev::Send && e.outcome == "ok" && e.msg == Some(*msg_id)
+                )
+        });
+        if !sent {
+            return Ok(None);
+        }
+        let Some(envelope) = self.blobs.get(msg_id).await.map_err(store_err)? else {
+            return Ok(None);
+        };
+        if plasma_core_proto::msg_id(&envelope) != *msg_id {
+            return Ok(None);
+        }
+        let Ok(parsed) = parse_envelope(&envelope) else {
+            return Ok(None);
+        };
+        let header = parsed.header;
+        let Rcp::Inbox(inbox) = &header.rcp else {
+            return Ok(None);
+        };
+        let inbox = inbox.clone();
+        Ok(Some((envelope, header, inbox)))
+    }
+
+    /// `audit_get`: `audit_readers` only. The signed request (it carries the reason) is kept and
+    /// the read is ledgered before any byte is returned. No queue state changes.
+    async fn audit_get(&mut self, auth: &Authenticated<'_>, request: &[u8], now: i64) -> Response {
+        let Args::AuditGet { msg_id, reason } = &auth.request.args else {
+            unreachable!()
+        };
+        if !self.is_audit_reader(&auth.caller) {
+            return self
+                .deny(auth, "acl_denied", "audit_get: not an audit reader", now)
+                .await;
+        }
+        if reason.trim().is_empty() {
+            return self.deny(auth, "bad_header", "audit_get: empty reason", now).await;
+        }
+        let (envelope, header, inbox) = match self.audited_message(msg_id).await {
+            Err(r) => return r,
+            Ok(None) => {
+                return self
+                    .deny(auth, "not_found", "audit_get: no sent inbox message", now)
+                    .await;
+            }
+            Ok(Some(m)) => m,
+        };
+        // a sealed body with no auditor wrap is the recipient's alone and is not returned
+        let readable = !matches!(header.enc.as_ref().map(|e| &e.form), Some(EncForm::Direct { .. }));
+        let body = if readable && header.blen > 0 {
+            match self.payloads.get(&header.bh).await {
+                Ok(b) => b,
+                Err(e) => return store_err(e),
+            }
+        } else {
+            None
+        };
+        if let Err(e) = self.blobs.put(auth.request_hash, request.to_vec(), None).await {
+            return store_err(e);
+        }
+        let (msg_id, request_hash) = (*msg_id, auth.request_hash);
+        if let Err(r) = self
+            .append(now, Ev::Registry, &auth.caller, "ok", |e| {
+                e.ref_ = Some(request_hash);
+                e.peer = Some(inbox);
+                e.msg = Some(msg_id);
+                e.labels = vec!["audit-read".into()];
+            })
+            .await
+        {
+            return r;
+        }
+        Response::result(Value::Map(vec![
+            (int(1), Value::Bytes(envelope)),
+            (int(2), body.map(Value::Bytes).unwrap_or(Value::Null)),
         ]))
     }
 
@@ -2812,6 +3042,18 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         if let Err((code, detail)) = self.audit_check(h, plan.body.as_deref()) {
             return self.deny(auth, code, detail, now).await;
         }
+        // §6.4: never seal to a key that could be lost: its wrapped seed must be stored
+        if let Some(EncForm::Framed { akid }) = h.enc.as_ref().map(|e| &e.form) {
+            match self.registry.key_get(akid).await {
+                Ok(Some(StoredKey::Present(_))) => {}
+                Ok(_) => {
+                    return self
+                        .deny(auth, "auditor_missing", "no stored auditor key for enc.akid", now)
+                        .await;
+                }
+                Err(e) => return store_err(e),
+            }
+        }
         // F-254 (§7.4 step 7): after ACL and the hook verdict, so it cannot probe a recipient
         // the sender may not reach, and before anything is stored or held. Not a hook verdict:
         // no mode turns it into a warning. The wire detail is empty; the status is only on the
@@ -2939,8 +3181,6 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         let Some(enc) = &h.enc else {
             return Ok(());
         };
-        // In v0.1.0 config only yields `Off` (from_config refuses accept and required as not
-        // built), so the Accept and Required arms are reachable only from tests.
         let akid = match (&enc.form, self.cfg.audit_mode) {
             (EncForm::Direct { .. }, AuditMode::Required) => {
                 return Err(("audit_required", "a sealed inbox send without its auditor wrap"));
@@ -4021,7 +4261,7 @@ mod tests {
     use plasma_core_proto::registry::{Body, Entry as RegEntry, kid_of, make_pop, sign_entry};
     use plasma_core_proto::request::{Args, Channel, Request};
     use plasma_core_store::mem::{MemCounter, MemLedger, MemPayload, MemQueue, MemRegistry};
-    use plasma_core_store::{ClosedCounter, Digest, LedgerStore, RegistryStore, block_on};
+    use plasma_core_store::{ClosedCounter, Digest, KeyStore, LedgerStore, RegistryStore, StoreError, StoredKey, block_on};
 
     const BUS: &str = "testbus";
     const T0: i64 = 1_800_000_000;
@@ -4133,6 +4373,9 @@ mod tests {
             bus.cfg.audit_mode = mode;
             bus.cfg.audit_canary = ["alice".to_string(), "bob".to_string()].into();
             bus.audit_akids = akids.to_vec();
+            for akid in akids {
+                bus.registry.key_put_once(akid, vec![1]).await.unwrap();
+            }
             let m = testkit::msg(BUS, &a, "bob", [5; 16], sealed.0, &sealed.1, 1, T0);
             let r = bus
                 .handle("send", &request(&a, Args::Send { message: m }, 10, T0), T0, "192.0.2.1")
@@ -4552,37 +4795,298 @@ mod tests {
         });
     }
 
-    /// Q2-09: `accept` and `required` refuse to start in this release; `off` and unset still run.
+    /// The three modes parse; anything else is refused.
     #[test]
-    fn audit_modes_other_than_off_are_config_invalid_in_this_release() {
+    fn audit_mode_takes_off_accept_and_required_only() {
         assert_eq!(AuditMode::from_config(""), Ok(AuditMode::Off));
         assert_eq!(AuditMode::from_config(" off "), Ok(AuditMode::Off));
-        for w in ["accept", "required", "Required", "of"] {
+        assert_eq!(AuditMode::from_config("accept"), Ok(AuditMode::Accept));
+        assert_eq!(AuditMode::from_config("required"), Ok(AuditMode::Required));
+        for w in ["Required", "of"] {
             let r = AuditMode::from_config(w).expect_err(w);
             refused_with(&r, "config_invalid");
         }
-        let r = AuditMode::from_config("required").unwrap_err();
-        assert!(format!("{r:?}").contains("not built in this release"), "{r:?}");
     }
 
-    /// Q2-09: the audit_key ops answer `not_implemented` and name themselves, through the real
-    /// `handle`, even when the bytes are a well-formed request for another op.
+    /// The wrapped auditor seed as the bus sees it: opaque bytes the `audit_key` entry hashes.
+    const WRAPPED: [u8; 100] = [9; 100];
+
+    fn audit_pk(seed: u8) -> Vec<u8> {
+        use plasma_core_crypto::kem::{Default as Kem, HybridKem};
+        plasma_core_proto::registry::cose_key_xwing(&Kem::keygen_derand(&[seed; 32]).1)
+    }
+
+    /// An `audit_key` entry for `seed`'s public key, rotating from `retiring` until `T0 + 100`.
+    fn audit_entry(adm: &Admins, seed: u8, retiring: Option<u8>, prev: [u8; 32], ts: i64) -> Vec<u8> {
+        use plasma_core_proto::registry::{AuditKeyBody, Retiring, SUBJECT_ADMINS};
+        let body = Body::AuditKey(AuditKeyBody {
+            pk: audit_pk(seed),
+            blob_hash: plasma_core_crypto::sha256(&WRAPPED),
+            auditor_master: [0x77; 16],
+            retiring: retiring.map(|old| Retiring {
+                pk: audit_pk(old),
+                until: T0 + 100,
+            }),
+        });
+        testkit::admin_entry(BUS, adm, SUBJECT_ADMINS, body, prev, ts)
+    }
+
+    /// The bus, its admins and the identities of the audit-op tests. carol is an auditor and an
+    /// audit reader, dave an auditor only, `root` is enrolled under a current admin id.
+    struct AuditBus {
+        bus: TestBus,
+        adm: Admins,
+        a: Id,
+        b: Id,
+        carol: Id,
+        dave: Id,
+        root: Id,
+    }
+
+    async fn audit_bus(mode: AuditMode) -> AuditBus {
+        let adm = admins();
+        let (a, b) = (ident("alice", 1), ident("bob", 2));
+        let (carol, dave) = (ident("carol", 3), ident("dave", 4));
+        let root = ident("admin0", 5);
+        let mut bus = bus_with(&adm, &[&a, &b, &carol, &dave, &root]).await;
+        bus.cfg.audit_mode = mode;
+        bus.cfg.audit_canary = ["alice".to_string(), "bob".to_string()].into();
+        bus.cfg.auditors = vec!["carol".into(), "dave".into()];
+        bus.cfg.audit_readers = vec!["carol".into()];
+        AuditBus {
+            bus,
+            adm,
+            a,
+            b,
+            carol,
+            dave,
+            root,
+        }
+    }
+
+    impl AuditBus {
+        async fn op(&mut self, op: &str, req: Vec<u8>, now: i64) -> Response {
+            self.bus.handle(op, &req, now, "t").await
+        }
+
+        /// Appends the first `audit_key` entry (seed 0x61) through the `admin` op.
+        async fn install_key(&mut self) -> Vec<u8> {
+            let prev = plasma_core_proto::registry::entry_hash(&self.adm.bootstrap);
+            let k1 = audit_entry(&self.adm, 0x61, None, prev, T0);
+            let req = request(&self.a, Args::Admin { entry: k1.clone() }, 100, T0);
+            let r = self.op("admin", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            k1
+        }
+
+        async fn put_key(&mut self, nonce: u8) -> Response {
+            let akid = plasma_core_proto::registry::kid_of(&audit_pk(0x61));
+            let args = Args::AuditKeyPut {
+                akid,
+                wrapped: WRAPPED.to_vec(),
+            };
+            let req = request(&self.root, args, nonce, T0);
+            self.op("audit_key_put", req, T0).await
+        }
+
+        /// alice sends bob one message; returns the answer and the `msg_id`.
+        async fn send(&mut self, sealed: (plasma_core_proto::header::Enc, Vec<u8>), nonce: u8) -> (Response, [u8; 32]) {
+            let m = testkit::msg(BUS, &self.a, "bob", [nonce; 16], sealed.0, &sealed.1, nonce, T0);
+            let id = plasma_core_proto::msg_id(&m);
+            let req = request(&self.a, Args::Send { message: m }, nonce, T0);
+            (self.op("send", req, T0).await, id)
+        }
+    }
+
+    fn blob_of(b: &[u8]) -> Response {
+        Response::result(Value::Map(vec![(int(1), Value::Bytes(b.to_vec()))]))
+    }
+
+    /// §6.4 Start: `off` needs nothing; the other modes need a verified `audit_key` entry.
     #[test]
-    fn the_audit_key_ops_answer_not_implemented_by_name() {
+    fn the_audit_start_check_needs_an_audit_key_entry() {
         block_on(async {
-            let a = ident("alice", 1);
-            let mut b = bus(&[&a]).await;
-            for (i, op) in NOT_BUILT_OPS.iter().enumerate() {
-                let req = request(&a, Args::AuditKeyInfo, 40 + i as u8, T0);
-                let r = b.handle(op, &req, T0, "t").await;
-                refused_with(&r, "not_implemented");
-                assert!(format!("{r:?}").contains(op), "{op}: {r:?}");
+            let mut t = audit_bus(AuditMode::Off).await;
+            assert!(t.bus.audit_start_check(T0).await.is_ok());
+            for mode in [AuditMode::Accept, AuditMode::Required] {
+                t.bus.cfg.audit_mode = mode;
+                let r = t.bus.audit_start_check(T0).await.expect_err("no entry");
+                refused_with(&r, "config_invalid");
             }
+            t.install_key().await;
+            assert!(t.bus.audit_start_check(T0).await.is_ok());
+        });
+    }
+
+    /// `audit_key_put` and `audit_key_get`: who may, what is stored, and `auditor_missing`
+    /// until it is.
+    #[test]
+    fn an_audit_key_is_stored_once_and_read_by_audit_readers_only() {
+        block_on(async {
+            let mut t = audit_bus(AuditMode::Required).await;
+            let akid = plasma_core_proto::registry::kid_of(&audit_pk(0x61));
+            refused_with(&t.put_key(1).await, "not_found");
+            t.install_key().await;
+
+            let (r, _) = t.send(framed(akid, &sorted(RKID, akid)), 2).await;
+            refused_with(&r, "auditor_missing");
             assert!(
-                b.handle("audit_key_info", &request(&a, Args::AuditKeyInfo, 50, T0), T0, "t")
-                    .await
-                    .ok
+                entries(&t.bus).await.iter().all(|x| x.ev != Ev::Send),
+                "nothing accepted"
             );
+
+            let put = |wrapped: &[u8]| Args::AuditKeyPut {
+                akid,
+                wrapped: wrapped.to_vec(),
+            };
+            let req = request(&t.a, put(&WRAPPED), 3, T0);
+            refused_with(&t.op("audit_key_put", req, T0).await, "acl_denied");
+            let req = request(&t.root, put(b"other bytes"), 4, T0);
+            refused_with(&t.op("audit_key_put", req, T0).await, "bad_wrap");
+            assert!(t.put_key(5).await.ok);
+            refused_with(&t.put_key(6).await, "conflict");
+
+            let get = Args::AuditKeyGet { akid };
+            let req = request(&t.carol, get.clone(), 7, T0);
+            assert_eq!(t.op("audit_key_get", req, T0).await, blob_of(&WRAPPED));
+            let req = request(&t.dave, get.clone(), 8, T0);
+            refused_with(&t.op("audit_key_get", req, T0).await, "acl_denied");
+            let req = request(&t.a, get, 9, T0);
+            refused_with(&t.op("audit_key_get", req, T0).await, "acl_denied");
+            let req = request(&t.carol, Args::AuditKeyGet { akid: [0xee; 16] }, 10, T0);
+            refused_with(&t.op("audit_key_get", req, T0).await, "not_found");
+
+            let (r, _) = t.send(framed(akid, &sorted(RKID, akid)), 11).await;
+            assert!(r.ok, "{r:?}");
+        });
+    }
+
+    /// `audit_key_shred`: `t` admin signatures, never a key in use, ledgered, and final.
+    #[test]
+    fn an_audit_key_is_shredded_only_by_the_admin_threshold_after_it_retired() {
+        use ed25519_dalek::Signer;
+        block_on(async {
+            let mut t = audit_bus(AuditMode::Required).await;
+            let akid = plasma_core_proto::registry::kid_of(&audit_pk(0x61));
+            let k1 = t.install_key().await;
+            assert!(t.put_key(1).await.ok);
+            let signed = plasma_core_crypto::canonical::encode(&Value::Array(vec![
+                Value::Text("audit_key_shred".into()),
+                Value::Text(BUS.into()),
+                Value::Bytes(akid.to_vec()),
+                Value::Text("retired".into()),
+            ]))
+            .unwrap();
+            let s0 = ("admin0".to_string(), t.adm.a0.sk.sign(&signed).to_bytes().to_vec());
+            let s1 = ("admin1".to_string(), t.adm.a1.sk.sign(&signed).to_bytes().to_vec());
+            let shred = |reason: &str, sigs: Vec<(String, Vec<u8>)>| Args::AuditKeyShred {
+                akid,
+                reason: reason.into(),
+                sigs,
+            };
+
+            // one admin twice is one admin
+            let req = request(&t.a, shred("retired", vec![s0.clone(), s0.clone()]), 2, T0);
+            refused_with(&t.op("audit_key_shred", req, T0).await, "threshold");
+            // the signatures cover the reason
+            let req = request(&t.a, shred("other", vec![s0.clone(), s1.clone()]), 3, T0);
+            refused_with(&t.op("audit_key_shred", req, T0).await, "threshold");
+            let req = request(&t.a, shred(" ", vec![s0.clone(), s1.clone()]), 4, T0);
+            refused_with(&t.op("audit_key_shred", req, T0).await, "bad_header");
+            let both = shred("retired", vec![s0, s1]);
+            let req = request(&t.a, both.clone(), 5, T0);
+            refused_with(&t.op("audit_key_shred", req, T0).await, "conflict");
+
+            let k2 = audit_entry(
+                &t.adm,
+                0x62,
+                Some(0x61),
+                plasma_core_proto::registry::entry_hash(&k1),
+                T0 + 1,
+            );
+            let req = request(&t.a, Args::Admin { entry: k2 }, 6, T0 + 1);
+            let r = t.op("admin", req, T0 + 1).await;
+            assert!(r.ok, "{r:?}");
+            // still in use while retiring
+            let req = request(&t.a, both.clone(), 7, T0 + 99);
+            refused_with(&t.op("audit_key_shred", req, T0 + 99).await, "conflict");
+
+            let req = request(&t.a, both, 8, T0 + 100);
+            let r = t.op("audit_key_shred", req.clone(), T0 + 100).await;
+            assert!(r.ok, "{r:?}");
+            let e = entries(&t.bus).await;
+            let last = e.last().unwrap();
+            assert_eq!((last.ev, last.outcome.as_str()), (Ev::Registry, "ok"));
+            let kept = last.ref_.expect("the signed request is named");
+            assert!(t.bus.blobs.get(&kept).await.unwrap().is_some(), "and kept");
+            let req = request(&t.carol, Args::AuditKeyGet { akid }, 9, T0 + 100);
+            refused_with(&t.op("audit_key_get", req, T0 + 100).await, "shredded");
+        });
+    }
+
+    /// `audit_get`: audit readers only, a sent inbox message only, ledgered before it answers.
+    #[test]
+    fn audit_get_returns_a_sent_message_to_an_audit_reader_and_ledgers_the_read() {
+        block_on(async {
+            let mut t = audit_bus(AuditMode::Accept).await;
+            let akid = plasma_core_proto::registry::kid_of(&audit_pk(0x61));
+            t.install_key().await;
+            assert!(t.put_key(1).await.ok);
+            let (enc, frame) = framed(akid, &sorted(RKID, akid));
+            let (r, id) = t.send((enc, frame.clone()), 2).await;
+            assert!(r.ok, "{r:?}");
+            let get = |msg_id: [u8; 32], reason: &str| Args::AuditGet {
+                msg_id,
+                reason: reason.into(),
+            };
+
+            let req = request(&t.dave, get(id, "incident 7"), 3, T0);
+            refused_with(&t.op("audit_get", req, T0).await, "acl_denied");
+            let req = request(&t.carol, get(id, " "), 4, T0);
+            refused_with(&t.op("audit_get", req, T0).await, "bad_header");
+            let req = request(&t.carol, get([0xee; 32], "incident 7"), 5, T0);
+            refused_with(&t.op("audit_get", req, T0).await, "not_found");
+            assert!(
+                entries(&t.bus)
+                    .await
+                    .iter()
+                    .all(|x| !x.labels.iter().any(|l| l == "audit-read")),
+                "no read yet"
+            );
+
+            let req = request(&t.carol, get(id, "incident 7"), 6, T0);
+            let r = t.op("audit_get", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let Value::Map(m) = &r.body else { panic!("{r:?}") };
+            let Value::Bytes(envelope) = &m[0].1 else {
+                panic!("{r:?}")
+            };
+            assert_eq!(plasma_core_proto::msg_id(envelope), id);
+            assert_eq!(m[1].1, Value::Bytes(frame));
+            let e = entries(&t.bus).await;
+            let last = e.last().unwrap();
+            assert_eq!(last.ev, Ev::Registry);
+            assert_eq!(last.msg, Some(id));
+            assert_eq!(last.peer.as_deref(), Some("bob"));
+            assert_eq!(last.labels, ["audit-read"]);
+            let kept = last.ref_.expect("the signed request is named");
+            assert!(t.bus.blobs.get(&kept).await.unwrap().is_some(), "and kept");
+
+            // a hash-keyed row that no send entry names is not a message
+            let req = request(&t.carol, get(kept, "incident 7"), 7, T0);
+            refused_with(&t.op("audit_get", req, T0).await, "not_found");
+
+            // a body with no auditor wrap is the recipient's alone
+            let (r, id) = t.send(direct(), 8).await;
+            assert!(r.ok, "{r:?}");
+            let req = request(&t.carol, get(id, "incident 7"), 9, T0);
+            let r = t.op("audit_get", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let Value::Map(m) = &r.body else { panic!("{r:?}") };
+            assert_eq!(m[1].1, Value::Null);
+            // bob, the recipient, is no audit reader
+            let req = request(&t.b, get(id, "mine"), 10, T0);
+            refused_with(&t.op("audit_get", req, T0).await, "acl_denied");
         });
     }
 
@@ -10404,6 +10908,18 @@ mod tests {
         early: Option<(plasma_core_store::mem::MemLedger, Theirs)>,
     }
 
+    impl KeyStore for RaceRegistry {
+        async fn key_put_once(&mut self, akid: &[u8; 16], blob: Vec<u8>) -> Result<(), StoreError> {
+            self.inner.key_put_once(akid, blob).await
+        }
+        async fn key_get(&self, akid: &[u8; 16]) -> Result<Option<StoredKey>, StoreError> {
+            self.inner.key_get(akid).await
+        }
+        async fn key_shred(&mut self, akid: &[u8; 16]) -> Result<(), StoreError> {
+            self.inner.key_shred(akid).await
+        }
+    }
+
     impl RegistryStore for RaceRegistry {
         async fn append_entry(
             &mut self,
@@ -11072,6 +11588,7 @@ mod tests {
             let mut bus = bus(&[&a, &b]).await;
             bus.cfg.audit_mode = AuditMode::Required;
             bus.audit_akids = vec![AKID];
+            bus.registry.key_put_once(&AKID, vec![1]).await.unwrap();
             let (enc, body) = direct();
             let m = testkit::strip_enc(BUS, &a, testkit::msg(BUS, &a, "bob", [5; 16], enc, &body, 1, T0));
             let r = bus
@@ -11108,6 +11625,7 @@ mod tests {
                 bus.cfg.audit_mode = AuditMode::Accept;
                 bus.cfg.audit_canary = canary.iter().map(|s| s.to_string()).collect();
                 bus.audit_akids = vec![AKID];
+                bus.registry.key_put_once(&AKID, vec![1]).await.unwrap();
                 let (enc, body) = framed(AKID, &sorted(RKID, AKID));
                 let m = testkit::msg(BUS, &a, "bob", [5; 16], enc, &body, 1, T0);
                 bus.handle("send", &request(&a, Args::Send { message: m }, 10, T0), T0, "192.0.2.1")
@@ -11132,6 +11650,7 @@ mod tests {
             bus.cfg.audit_mode = AuditMode::Accept;
             bus.cfg.audit_canary = ["alice".to_string(), "bob".to_string()].into();
             bus.audit_akids = vec![AKID];
+            bus.registry.key_put_once(&AKID, vec![1]).await.unwrap();
             let (enc, body) = framed(AKID, &sorted(RKID, AKID));
             let m = testkit::msg_with(BUS, &a, "bob", [5; 16], enc, &body, 1, T0, |h| {
                 h.kind = plasma_core_proto::Kind::Fyi;
@@ -11232,6 +11751,10 @@ mod tests {
                 let m = testkit::msg(BUS, &a, "bob", [txn; 16], enc, &frame, nonce, ts);
                 request(&a, Args::Send { message: m }, nonce, ts)
             };
+
+            for akid in [old, new] {
+                bus.registry.key_put_once(&akid, vec![1]).await.unwrap();
+            }
 
             // no audit_key entry yet: required mode refuses every frame
             refused_with(

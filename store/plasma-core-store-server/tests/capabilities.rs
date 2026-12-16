@@ -259,6 +259,9 @@ fn every_statement_the_server_serves_has_the_grants_this_table_names() {
         ("SELECT value FROM meta WHERE key = 'status_row_' || ?1", &["meta:read"]),
         ("INSERT INTO meta(key, value) VALUES ('status_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
         ("SELECT key, value FROM meta WHERE key LIKE 'status_row_%' ORDER BY key", &["meta:read"]),
+        ("SELECT value FROM meta WHERE key = 'audit_key_row_' || ?1", &["meta:read"]),
+        ("INSERT OR IGNORE INTO meta(key, value) VALUES ('audit_key_row_' || ?1, ?2)", &["meta:write"]),
+        ("INSERT INTO meta(key, value) VALUES ('audit_key_row_' || ?1, x'') ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
         ("UPDATE fence SET prev = slot, slot = ?1, epoch = epoch + 1 WHERE id = 1 AND epoch = ?2 AND slot <> ?1", &["fence:write"]),
     ];
 
