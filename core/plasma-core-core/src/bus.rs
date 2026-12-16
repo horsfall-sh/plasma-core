@@ -4892,7 +4892,7 @@ mod tests {
         /// alice sends bob one message; returns the answer and the `msg_id`.
         async fn send(&mut self, sealed: (plasma_core_proto::header::Enc, Vec<u8>), nonce: u8) -> (Response, [u8; 32]) {
             let m = testkit::msg(BUS, &self.a, "bob", [nonce; 16], sealed.0, &sealed.1, nonce, T0);
-            let id = plasma_core_proto::msg_id(&m);
+            let id = plasma_core_proto::msg_id(&m.envelope);
             let req = request(&self.a, Args::Send { message: m }, nonce, T0);
             (self.op("send", req, T0).await, id)
         }
