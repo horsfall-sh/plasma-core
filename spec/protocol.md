@@ -455,12 +455,21 @@ log, an environment variable or a file. In plaintext it exists only in that proc
 one open, in the console proxy's memory (below).
 
 **Key store.** `blob_d` lives in the same mutable key store as a topic's wrapped key, never in
-the ledger: `audit_key_put {1: akid, 2: blob}` once per `akid`, accepted only when
-`SHA-256(blob)` equals the `audit_key` entry's `blob_hash`; `audit_key_get {1: akid}` for
-auditors only, `shredded` after a shred; `audit_key_shred {1: akid, 2: reason}` by `t` admins,
-ledgered as `registry` like `topic_key_shred`. The console still holds **one** secret, the
+the ledger: `audit_key_put {1: akid, 2: blob}` by a current admin, once per `akid`, accepted
+only when `SHA-256(blob)` equals the `audit_key` entry's `blob_hash`; `audit_key_get {1: akid}`
+for `audit_readers` only, `shredded` after a shred; `audit_key_shred {1: akid, 2: reason,
+3: [[admin, sig], ...]}`, where `t` distinct current admins each sign
+`["audit_key_shred", bus_id, akid, reason]`, ledgered as `registry` like `topic_key_shred`.
+`audit_readers` is a deployment list, a subset of **auditors** (§10.3), empty by default.
+Auditors are not audit readers unless listed. These ops work in every `audit_mode`. The console still holds **one** secret, the
 master. After unwrapping, the console re-derives the public key from the seed and checks that
 its kid is `akid` and its hash is `pk_hash`, or refuses.
+
+**Reading a message.** `audit_get {1: msg_id, 2: reason}`, for `audit_readers` only, returns
+the envelope, and the body if the message is audited or signed-only. The bus serves only a
+`msg_id` named by a verified `ok` `send` entry to an inbox whose stored blob parses as that
+envelope. It appends a `registry` entry labelled `audit-read` (§10.1) before it returns any
+byte, and it changes no queue state.
 
 **The inbox frame.** An audited inbox send uses §12.3's construction with two readers, the
 recipient and the deployment auditor key. Every encapsulation is **deterministic from the
@@ -813,9 +822,9 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 | `topic_key_put` | `{1: topic tstr, 2: wrapped bstr}` | store the wrapped auditor key (§12.4); the **owner** only, **once** per topic, and only if `SHA-256(wrapped)` equals the entry's `wrap` (`bad_wrap`); not ledgered — the `topic` entry already records the binding | `{ok}` |
 | `topic_key_get` | `{1: topic tstr}` | the wrapped auditor key; **auditors only** (§10.3, `acl_denied`); `shredded` after a shred, `unknown_topic` if the topic has none; not ledgered | `{wrapped}` |
 | `topic_key_shred` | `{1: topic tstr, 2: reason tstr}` | destroy the wrapped auditor key, `t` admins (§12.4). Irreversible: the topic's bodies become unreadable by the auditor. Ledgered as `registry` with `ref` = the request hash — a stretch of that kind's name, taken over inventing a 14th (O20) for one rare op | `{ok, index}` |
-| `audit_key_put` | `{1: akid bstr 16, 2: wrapped bstr}` | **Not built in this release: `not_implemented`.** store the deployment auditor key's wrapped seed (§6.4); once per `akid`, only if `SHA-256(wrapped)` equals the `audit_key` entry's `blob_hash` | `{}` |
-| `audit_key_get` | `{1: akid bstr 16}` | **Not built in this release: `not_implemented`.** the wrapped deployment auditor key; **auditors only** (`acl_denied`); `shredded` after a shred; not ledgered | `{wrapped}` |
-| `audit_key_shred` | `{1: akid bstr 16, 2: reason tstr}` | **Not built in this release: `not_implemented`.** destroy it, `t` admins (§6.4). Irreversible. Ledgered as `registry` | `{}` |
+| `audit_key_put` | `{1: akid bstr 16, 2: wrapped bstr}` | **Not built in this release: `not_implemented`.** store the deployment auditor key's wrapped seed (§6.4); a current admin only; once per `akid`, only if `SHA-256(wrapped)` equals the `audit_key` entry's `blob_hash` | `{}` |
+| `audit_key_get` | `{1: akid bstr 16}` | **Not built in this release: `not_implemented`.** the wrapped deployment auditor key; **`audit_readers` only** (`acl_denied`); `shredded` after a shred; not ledgered | `{wrapped}` |
+| `audit_key_shred` | `{1: akid bstr 16, 2: reason tstr, 3: [[admin tstr, sig bstr]]}` | **Not built in this release: `not_implemented`.** destroy it, `t` distinct current admins (§6.4). Irreversible. Ledgered as `registry` | `{}` |
 | `audit_key_info` | `{}` | the current and retiring `{akid, pk_hash}` from the `audit_key` entry; any authenticated caller; a consistency check, never a pin source (§6.4); also reports the bus's effective `audit_mode`, so a downgrade is visible to every signer; not ledgered | `{1: keys [{1: akid, 2: pk_hash}], 2: mode tstr}` |
 | `quiesce` | `{1: slot "blue"/"green", 2: session bstr16, 3: until uint}`; switch identities only (`switchers`). Holds the slot: every op but `info`, `quiesce`, `unquiesce`, `advance` answers `store_unavailable` "quiesced" before authentication, writing nothing. Each success is one `failover` ledger entry. `docs/a167-quiesce-wire.md` | `{1: until, 2: start, 3: started bool, 4: drain_ms}` |
 | `unquiesce` | `{1: slot, 2: session}`; switch identities only. Ends the session. Each success is one `failover` ledger entry | `{1: released bool}` |
@@ -1621,7 +1630,7 @@ A ledger entry is a COSE_Sign1 by the bus's **ledger key** (purpose `ledger`) ov
 | 13 | `blen` | uint / null |
 | 14 | `outcome` | tstr: `ok` or an error code (§15); `bootstrap` at index 0 only (below) |
 | 15 | `labels` | [tstr]: hook-added tags (≤ 8, each ≤ 32 bytes). On a `deny_summary`, and on a `security` entry for `forged_sender`, the bus writes at most one, `kid-…`, the key id the request named (below) |
-| 16 | `ref` | bstr(32) / null: a related hash: for `ack`, `nack`, `hold`, `checkin`, `registry` and `security` entries caused by a request, **SHA-256 of the signed request bytes** (§7); for `registry`, the entry hash; for `fork`, the other msg_id; for `checkpoint`, SHA-256 of the signed `checkpoint_put` request, which carries the note |
+| 16 | `ref` | bstr(32) / null: a related hash: for `ack`, `nack`, `hold`, `checkin`, `registry` and `security` entries caused by a request, **SHA-256 of the signed request bytes** (§7); for `registry`, the entry hash (for an `audit-read` entry, §6.4, SHA-256 of the signed `audit_get` request instead); for `fork`, the other msg_id; for `checkpoint`, SHA-256 of the signed `checkpoint_put` request, which carries the note |
 | 17 | `claimed` | tstr / null: for `deny_summary` and `security` entries with `actor = unauthenticated`, the `snd` the request claimed, marked unverified by its position in this field. Never a transport address: a dotted IPv4 address fits the id grammar, so the bus keeps claimed names and transport callers apart in its counters |
 | 18 | `count` | uint / null: for `deny_summary`, the number of failures summarised; for `checkpoint`, the tree size the note covers |
 

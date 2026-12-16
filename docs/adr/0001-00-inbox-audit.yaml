@@ -24,28 +24,36 @@ deciders: [operator, Hand]
 sources: [A-283, "order b1682d84fc69", D83, "spec/protocol.md 6.4 and 6.5", "docs/design/a283-inbox-audit.md"]
 decision: |
   Build the protocol 6.4 design as written. Add a mutable key store, the three audit_key ops and
-  an auditor-only audit_get that returns sealed bytes and records each read. Allow audit_mode
+  an audit_get limited to a new audit_readers list that records each read. Allow audit_mode
   accept and required. The default stays off and enabling it fleet-wide is a separate apply.
 spec:
   - With audit_mode required, the bus MUST accept a direct message only if it is sealed to the recipient and to a current auditor key.
   - The bus MUST NOT hold the auditor seed or master key, and MUST NOT open any wrap.
   - With audit_mode accept or required, the bus MUST refuse or fully validate every sealed pub.
   - The default audit_mode MUST be off.
-  - The bus MUST refuse to start under accept or required without a verified audit_key entry whose blob is stored.
-  - The bus MUST refuse a send sealed to an akid whose blob is not stored.
-  - audit_key_put MUST store a blob once per akid, only from an auditor, and only if its SHA-256 equals the blob_hash of the audit_key entry.
-  - audit_key_get MUST serve auditors only, and MUST answer shredded after a shred.
+  - The bus MUST refuse to start under accept or required without a verified audit_key entry.
+  - The bus MUST NOT refuse to start because a verified akid has no stored blob.
+  - The bus MUST refuse a send sealed to an akid whose blob is not stored, with auditor_missing.
+  - audit_key_put, audit_key_get and audit_key_shred MUST work in every audit_mode, off included.
+  - audit_key_put MUST come from a current admin, never from an auditor by that role.
+  - audit_key_put MUST store a blob once per akid, and only if its SHA-256 equals the blob_hash of the audit_key entry.
+  - The deployment MUST list audit_readers separately from auditors, and the list MUST default to empty.
+  - The bus MUST refuse to start when an audit_readers member is not in auditors.
+  - audit_key_get and audit_get MUST be refused, and the refusal ledgered, for any caller outside audit_readers.
+  - audit_key_get MUST answer shredded after a shred.
   - audit_key_shred MUST require signatures from t distinct current admins and MUST be ledgered.
   - audit_key_shred MUST NOT shred the current or a still retiring akid.
   - After a shred, the bus MUST refuse to store a blob for that akid again.
   - The shred tombstone MUST be kept in backed-up storage.
   - Every backup that holds an auditor blob MUST expire within 7 days.
   - The shred runbook MUST destroy every other copy of the seed, including minter output files and blob_v.
-  - audit_get MUST be refused, and the refusal ledgered, for any caller outside the auditors set.
   - audit_get MUST require a non-empty reason and MUST keep the signed request as evidence.
+  - audit_get MUST serve only a msg_id named by a verified ok send ledger entry to an inbox, whose stored blob parses as that envelope.
+  - audit_get MUST refuse any other hash, ledger the refusal, and return no bytes.
   - audit_get MUST NOT return any envelope or body byte unless a new ledger entry for that read was appended durably first.
   - audit_get MUST NOT ack, nack, delete, lease or change any queue state.
   - audit_get MUST serve one message per call.
+  - audit_get MUST return the body with the envelope for an audited message and for a signed-only message.
   - audit_get MUST return only the envelope for a message sealed with no auditor wrap.
   - The audit read record MUST NOT add a new ledger event kind or entry field.
 consequences:
