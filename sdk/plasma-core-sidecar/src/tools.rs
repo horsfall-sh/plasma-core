@@ -314,6 +314,26 @@ fn s_status_summary() -> Value {
     json!({"type": "object", "properties": {}, "additionalProperties": false})
 }
 
+fn s_audit_get() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "msg_id": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "the 64-hex msg_id to read"},
+            "reason": {"type": "string", "description": "why this is read; kept on the ledger. Required, not blank"}
+        },
+        "required": ["msg_id", "reason"],
+        "additionalProperties": false
+    })
+}
+fn s_audit_key_get() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"akid": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "the 32-hex audit key id"}},
+        "required": ["akid"],
+        "additionalProperties": false
+    })
+}
+
 fn s_route() -> Value {
     json!({
         "type": "object",
@@ -417,6 +437,20 @@ pub const TOOLS: &[Tool] = &[
         description: "Counts of active, idle, blocked and silent agents, and one line per agent with its \
                       state, task id and age. Not a message; wakes no one.",
         schema: s_status_summary,
+    },
+    Tool {
+        name: "bus_audit_get",
+        description: "Read one message through the inbox audit (6.4). Only an identity the bus lists in \
+                      audit_readers may; anyone else gets acl_denied and no bytes. The read is ledgered \
+                      with your reason before any byte returns. Changes no queue state. Returns the signed \
+                      envelope and the body as hex (an audited body is still sealed).",
+        schema: s_audit_get,
+    },
+    Tool {
+        name: "bus_audit_key_get",
+        description: "Read the wrapped audit key for an akid (audit_readers only; acl_denied otherwise, \
+                      shredded once destroyed). Returns it as hex.",
+        schema: s_audit_key_get,
     },
 ];
 
@@ -1001,6 +1035,26 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             let v = sg.status_summary().map_err(signer_err)?;
             let v = serde_json::to_value(&v).map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
             Ok(Output::data(v))
+        }
+        "bus_audit_get" => {
+            let id = fixed::<32>(m, "msg_id")?.ok_or_else(|| RpcError::params("msg_id is required"))?;
+            let reason = req_str(m, "reason")?;
+            if reason.trim().is_empty() {
+                return Err(RpcError::params("reason must not be blank"));
+            }
+            let r = sg.audit_get(id, reason).map_err(signer_err)?;
+            Ok(Output::data(json!({
+                "msg_id": hex::encode(id),
+                "envelope_hex": hex::encode(&r.envelope),
+                "body_hex": r.body.as_ref().map(hex::encode),
+            })))
+        }
+        "bus_audit_key_get" => {
+            let akid = fixed::<16>(m, "akid")?.ok_or_else(|| RpcError::params("akid is required"))?;
+            let w = sg.audit_key_get(akid).map_err(signer_err)?;
+            Ok(Output::data(
+                json!({"akid": hex::encode(akid), "wrapped_hex": hex::encode(w)}),
+            ))
         }
         "bus_flush" => {
             let n = sg.flush().map_err(signer_err)?;

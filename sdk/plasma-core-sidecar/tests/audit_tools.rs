@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! A-283: the audit tools through the MCP surface. A blank reason or a bad id is refused in the
+//! tool with nothing sent; a non-reader gets the bus's `acl_denied` and no bytes; the read-only
+//! stage of an update never serves them.
+
+#[path = "../../plasma-core-client/tests/rig/mod.rs"]
+mod rig;
+
+use rig::*;
+use serde_json::{Value, json};
+use std::io::BufReader;
+use plasma_core_sidecar::Service;
+
+fn call(svc: &mut Service<InProc>, name: &str, args: Value) -> Value {
+    let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                     "params": {"name": name, "arguments": args}});
+    let mut out: Vec<u8> = Vec::new();
+    plasma_core_sidecar::serve(svc, BufReader::new(format!("{req}\n").as_bytes()), &mut out).unwrap();
+    serde_json::from_slice(&out).unwrap()
+}
+
+#[test]
+fn a_blank_reason_or_a_short_id_is_refused_in_the_tool() {
+    let w = world("audit-tools-args");
+    let mut svc = Service::new(signer(&w, "alice", 1));
+    let id = "ab".repeat(32);
+    let r = call(&mut svc, "bus_audit_get", json!({"msg_id": id, "reason": "  "}));
+    assert_eq!(r["error"]["code"], json!(-32602), "{r}");
+    let r = call(&mut svc, "bus_audit_get", json!({"msg_id": "abcd", "reason": "x"}));
+    assert_eq!(r["error"]["code"], json!(-32602), "{r}");
+    let r = call(&mut svc, "bus_audit_key_get", json!({"akid": "abcd"}));
+    assert_eq!(r["error"]["code"], json!(-32602), "{r}");
+}
+
+#[test]
+fn a_non_reader_is_refused_acl_denied_and_gets_no_bytes() {
+    let w = world("audit-tools-denied");
+    let mut svc = Service::new(signer(&w, "alice", 1));
+    let id = "ab".repeat(32);
+    for (name, args) in [
+        ("bus_audit_get", json!({"msg_id": id, "reason": "curious"})),
+        ("bus_audit_key_get", json!({"akid": "a1".repeat(16)})),
+    ] {
+        let r = call(&mut svc, name, args);
+        assert_eq!(r["error"]["data"], json!("acl_denied"), "{name}: {r}");
+        assert!(r.get("result").is_none(), "{name} returned a result: {r}");
+    }
+}

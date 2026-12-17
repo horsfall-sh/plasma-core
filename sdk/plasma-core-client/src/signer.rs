@@ -1352,6 +1352,55 @@ impl<L: BusLink> Signer<L> {
             .ok_or_else(|| Error::Bus(bus::Error::Reply("status_summary: unreadable reply".into())))
     }
 
+    /// A-283 (§6.4): the wrapped deployment audit key `akid`, for an `audit_readers` identity.
+    ///
+    /// Read-only and signed under this signer's own identity; the bus refuses anyone else with
+    /// `acl_denied`, and a shredded key with `shredded`. Those codes come back as
+    /// [`Error::Bus`] unchanged. No other path to the key exists here: it is not read from the
+    /// store, a journal or a config file.
+    pub fn audit_key_get(&mut self, akid: [u8; 16]) -> Result<Vec<u8>, Error> {
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let req = self.sign(Args::AuditKeyGet { akid }, now)?;
+        let v = self.ask("audit_key_get", &req, now)?;
+        match audit_field(&v, 1) {
+            Some(Value::Bytes(w)) => Ok(w.clone()),
+            _ => Err(Error::State("an audit_key_get reply is malformed")),
+        }
+    }
+
+    /// A-283 (§6.4): read one message through the inbox audit, as an `audit_readers` identity.
+    ///
+    /// The bus appends its `audit-read` ledger entry before it returns any byte, so a reply
+    /// here means the read is already on the ledger. An empty `reason` is refused here with no
+    /// request sent (the bus would answer `bad_header`). A caller outside `audit_readers`
+    /// gets `acl_denied` from the bus and no bytes.
+    pub fn audit_get(&mut self, msg_id: [u8; 32], reason: &str) -> Result<AuditRead, Error> {
+        if reason.trim().is_empty() {
+            return Err(Error::State("audit_get needs a reason"));
+        }
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let req = self.sign(
+            Args::AuditGet {
+                msg_id,
+                reason: reason.to_string(),
+            },
+            now,
+        )?;
+        let v = self.ask("audit_get", &req, now)?;
+        let envelope = match audit_field(&v, 1) {
+            Some(Value::Bytes(e)) => e.clone(),
+            _ => return Err(Error::State("an audit_get reply is malformed")),
+        };
+        let body = match audit_field(&v, 2) {
+            Some(Value::Bytes(b)) => Some(b.clone()),
+            Some(Value::Null) | None => None,
+            _ => return Err(Error::State("an audit_get reply is malformed")),
+        };
+        Ok(AuditRead { envelope, body })
+    }
+
     /// The §9.6 self-watch: re-confirm this signer's own chain, and stop signing if an admin
     /// has acted on it. Also what keeps `registry_checked_at` moving while nothing is sent.
     ///
@@ -3036,6 +3085,21 @@ impl<L: BusLink> Signer<L> {
         };
         self.emit(header, None, now)?;
         Ok(())
+    }
+}
+
+/// A-283: what `audit_get` returns: the signed envelope and, for an audited or signed-only
+/// message, its body (an audited body is still sealed; the console opens it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditRead {
+    pub envelope: Vec<u8>,
+    pub body: Option<Vec<u8>>,
+}
+
+fn audit_field(v: &Value, k: i64) -> Option<&Value> {
+    match v {
+        Value::Map(m) => m.iter().find(|(kk, _)| *kk == Value::Integer(k.into())).map(|(_, v)| v),
+        _ => None,
     }
 }
 

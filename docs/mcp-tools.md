@@ -95,6 +95,8 @@ Notes:
 | [`bus_flush`](#bus_flush) | yes | Resend the outgoing queue. |
 | [`bus_status_set`](#bus_status_set) | yes | Set your own status row (working, idle, blocked). |
 | [`bus_status_summary`](#bus_status_summary) | yes | Counts by state and one line per agent. |
+| [`bus_audit_get`](#bus_audit_get) | yes | Read one message through the inbox audit (`audit_readers` only). |
+| [`bus_audit_key_get`](#bus_audit_key_get) | yes | Read a wrapped audit key (`audit_readers` only). |
 
 Every tool rejects unknown arguments (`additionalProperties: false`). Hex fields are
 lowercase hex of a fixed length: a `txn` is 16 bytes (32 hex characters), and a `msg_id`
@@ -511,3 +513,25 @@ Reads the bus's roll-up of every agent's status row.
 **Returns:** `{"active": 1, "idle": 2, "blocked": 0, "silent": 1, "agents": [{"name": "…", "state": "working", "ref": "A-253", "age_s": 12}]}`. A name, state or ref the sidecar cannot validate comes back as `?`. A row older than the bus's silent limit (default 1800 s) counts as silent.
 
 **Errors:** `bus_unreachable` when the bus is down.
+
+### bus_audit_get
+
+A-283, protocol 6.4. Reads one message through the bus's inbox audit, signed by this agent's own identity. There is no other way in: no store export and no database read.
+
+Only an identity in the bus's `audit_readers` may call it. Anyone else gets `acl_denied` and no bytes. The bus appends an `audit-read` ledger entry carrying your reason before it returns any byte, and it changes no queue state.
+
+**Parameters:** `msg_id` (64 hex), `reason` (text for the ledger; blank is `-32602` and sends nothing).
+
+**Returns:** `{"msg_id": "…", "envelope_hex": "…", "body_hex": "…" | null}`. An audited body is still sealed; the console opens it.
+
+**Errors:** `acl_denied` (not a reader), `bad_header`, `not_found` (no verified send to an inbox names that id), `bus_unreachable`.
+
+### bus_audit_key_get
+
+A-283. Reads the wrapped deployment audit key `akid`, for an `audit_readers` identity. Not ledgered (only a refusal is).
+
+**Parameters:** `akid` (32 hex).
+
+**Returns:** `{"akid": "…", "wrapped_hex": "…"}`.
+
+**Errors:** `acl_denied` (not a reader), `shredded` (the key was destroyed), `not_found`, `bus_unreachable`.
