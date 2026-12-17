@@ -1,0 +1,37 @@
+id: ADR-plasma-core-0001-01
+title: One-time import of the pre-cutover bus archive into the audit record, marked imported
+status: proposed
+parent: ADR-plasma-core-0001-00
+sub: "01"
+change_kind: extension
+what_changes: |
+  Adds a separate import store, two admin ops (audit_import_put, audit_import_seal) and an
+  origin field on audit_get and audit_window, so the readers in audit_readers can read the
+  records from before 2026-12-16 18:28Z through the same logged read as live ones. Changes one
+  parent MUST: audit_get may also serve an import_id named by a sealed import manifest.
+why: |
+  Varys must read the old records through its own access, with no backdoor and no export Job. The
+  old bus ids are not Core msg_ids and the old rows carry no sender signature, so they cannot
+  enter the signed ledger or the envelope store without passing for something they are not.
+implementation:
+  status: not-implemented
+  evidence: []
+date: 2026-12-17
+deciders: [operator, Hand]
+sources: [A-283, "order e0d8e4380635", A-200, "docs/design/a283-historical-import.md"]
+spec:
+  - An imported record MUST be kept in the import store and MUST NOT be written to the signed ledger or to the envelope blob store.
+  - Every imported record MUST carry origin imported, its source file, source line and source SHA-256, and MUST NOT carry or be given a sender signature.
+  - The importer MUST refuse any archive row with a timestamp at or after the cutoff 2026-12-16T18:28:00Z, and MUST count every refused row.
+  - The importer MUST dedupe by the archive msg_id, MUST keep the first of two rows that differ and MUST list both in the batch report.
+  - Each imported body MUST be sealed to the current auditor public key with a label and aad that bind it to its import_id, and the bus MUST NOT hold the seed or open it.
+  - audit_import_put MUST come from a current admin and MUST leave rows staged, and the bus MUST NOT serve a staged row.
+  - audit_import_seal MUST carry signatures from t distinct current admins over the chain head and the manifest hash, and MUST append exactly one registry entry labelled import-batch with no new event kind and no new entry field.
+  - After a seal the bus MUST refuse a different manifest with import_sealed, and MUST treat the same manifest as a no-op.
+  - audit_get MUST serve an import_id only from a sealed batch, MUST return origin imported with no envelope, and MUST ledger the read as audit-read before any byte is returned.
+  - audit_get and audit_window MUST NOT return an imported row mixed into a live result without its origin.
+  - The coverage line MUST report live and imported counts separately, MUST NOT add them, and MUST show the gap between the last imported row and the first live send.
+consequences:
+  - The imported timestamps are claimed by the archive and not witnessed; the import proves only that these bytes were in the archive when it ran.
+  - The importer reads plaintext once and is trusted like the minter.
+  - A body sealed to an akid that is later shredded is lost, as a live one is.
