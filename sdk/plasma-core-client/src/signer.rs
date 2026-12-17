@@ -1401,6 +1401,101 @@ impl<L: BusLink> Signer<L> {
         Ok(AuditRead { envelope, body })
     }
 
+    /// A-283 (§6.4): read one sealed row of the historical import, as an `audit_readers`
+    /// identity. The bus answers an imported id with no envelope; a live id is read with
+    /// [`Signer::audit_get`]. Ledgered before any byte is returned, like `audit_get`.
+    pub fn audit_get_imported(&mut self, id: [u8; 32], reason: &str) -> Result<ImportedRead, Error> {
+        if reason.trim().is_empty() {
+            return Err(Error::State("audit_get needs a reason"));
+        }
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let req = self.sign(
+            Args::AuditGet {
+                msg_id: id,
+                reason: reason.to_string(),
+            },
+            now,
+        )?;
+        let v = self.ask("audit_get", &req, now)?;
+        let bad = || Error::State("an imported audit_get reply is malformed");
+        let (Some(Value::Bytes(body_ct)), Some(Value::Text(origin)), Some(record)) =
+            (audit_field(&v, 2), audit_field(&v, 3), audit_field(&v, 4))
+        else {
+            return Err(bad());
+        };
+        let (Some(Value::Bytes(akid)), Some(Value::Integer(anchor)), Some(Value::Bytes(mh))) =
+            (audit_field(&v, 5), audit_field(&v, 6), audit_field(&v, 7))
+        else {
+            return Err(bad());
+        };
+        Ok(ImportedRead {
+            body_ct: body_ct.clone(),
+            origin: origin.clone(),
+            record: record.clone(),
+            akid: <[u8; 16]>::try_from(akid.as_slice()).map_err(|_| bad())?,
+            anchor: u64::try_from(i128::from(*anchor)).map_err(|_| bad())?,
+            manifest_hash: <[u8; 32]>::try_from(mh.as_slice()).map_err(|_| bad())?,
+        })
+    }
+
+    /// A-283 (§7.1): stage a manifest and up to 64 rows of the historical import, as a current
+    /// admin. Returns how many rows the bus stored and the manifest hash. Nothing is readable
+    /// until [`Signer::audit_import_seal`] succeeds.
+    pub fn audit_import_put(&mut self, manifest: &[u8], rows: &[Vec<u8>]) -> Result<ImportStaged, Error> {
+        if rows.len() > plasma_core_proto::import::MAX_PUT_ROWS {
+            return Err(Error::State("audit_import_put takes at most 64 rows"));
+        }
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let req = self.sign(
+            Args::AuditImportPut {
+                manifest: manifest.to_vec(),
+                rows: rows.to_vec(),
+            },
+            now,
+        )?;
+        let v = self.ask("audit_import_put", &req, now)?;
+        let bad = || Error::State("an audit_import_put reply is malformed");
+        let (Some(Value::Integer(n)), Some(Value::Bytes(mh))) = (audit_field(&v, 1), audit_field(&v, 2)) else {
+            return Err(bad());
+        };
+        Ok(ImportStaged {
+            staged: u64::try_from(i128::from(*n)).map_err(|_| bad())?,
+            manifest_hash: <[u8; 32]>::try_from(mh.as_slice()).map_err(|_| bad())?,
+        })
+    }
+
+    /// A-283 (§7.1): seal the staged chain with `t` admin signatures over
+    /// `plasma_core_proto::import::seal_signed(bus_id, head, manifest_hash)` made out of band.
+    /// Returns the anchor ledger index and the row count.
+    pub fn audit_import_seal(
+        &mut self,
+        head: [u8; 32],
+        manifest_hash: [u8; 32],
+        sigs: Vec<(String, Vec<u8>)>,
+    ) -> Result<(u64, u64), Error> {
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let req = self.sign(
+            Args::AuditImportSeal {
+                head,
+                manifest_hash,
+                sigs,
+            },
+            now,
+        )?;
+        let v = self.ask("audit_import_seal", &req, now)?;
+        let bad = || Error::State("an audit_import_seal reply is malformed");
+        let (Some(Value::Integer(a)), Some(Value::Integer(n))) = (audit_field(&v, 1), audit_field(&v, 2)) else {
+            return Err(bad());
+        };
+        Ok((
+            u64::try_from(i128::from(*a)).map_err(|_| bad())?,
+            u64::try_from(i128::from(*n)).map_err(|_| bad())?,
+        ))
+    }
+
     /// A-283 (§7.1): list the messages sent in a time window, as an `audit_readers` identity.
     ///
     /// Metadata only (id, from, to, kind, re, ts, size), oldest first; never a body. The bus
@@ -3159,6 +3254,25 @@ impl<L: BusLink> Signer<L> {
 pub struct AuditRead {
     pub envelope: Vec<u8>,
     pub body: Option<Vec<u8>>,
+}
+
+/// A-283: a sealed historical-import row as `audit_get` returns it: no envelope, the body still
+/// sealed to the auditor key, the record the archive claimed, and where the batch is anchored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedRead {
+    pub body_ct: Vec<u8>,
+    pub origin: String,
+    pub record: Value,
+    pub akid: [u8; 16],
+    pub anchor: u64,
+    pub manifest_hash: [u8; 32],
+}
+
+/// A-283: what `audit_import_put` reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportStaged {
+    pub staged: u64,
+    pub manifest_hash: [u8; 32],
 }
 
 /// A-283: one row of an `audit_window` reply: the metadata of a sent message, never its body.

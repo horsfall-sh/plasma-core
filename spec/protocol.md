@@ -477,6 +477,17 @@ rows (500 at most); `truncated` is true when more matched, or when the bus stopp
 own per-call limit, so the caller moves `since` on and asks again. The bus appends a `registry`
 entry labelled `audit-window` before it returns any row, and it changes no queue state.
 
+**Historical import (A-283).** Once, an admin client stages a decrypted-then-resealed archive with
+`audit_import_put` and `t` admins seal it with `audit_import_seal`. The bus holds ciphertext only
+and no seed. The cutoff `C` is read from the bus's own ledger (the first live audited `send`),
+never supplied; every row must precede it and be sealed to the current key id. The seal appends
+one signed `registry` entry labelled `import-batch`, which is the batch's anchor; rows staged
+under an earlier key id are never reachable from a manifest for the current one. After the seal,
+`audit_get` on an imported id answers `{2: sealed body, 3: "imported", 4: record, 5: akid,
+6: anchor, 7: manifest_hash}` with no envelope, ledgered as `audit-read`, and `audit_window`
+adds key 3 `{1: rows [{1: id, 2: record}], 2: truncated, 3: coverage}` beside the live rows. A
+sender, a time or a signature in an imported record is the archive's claim, not a witnessed fact.
+
 **The inbox frame.** An audited inbox send uses §12.3's construction with two readers, the
 recipient and the deployment auditor key. Every encapsulation is **deterministic from the
 message seed**, so that a reader holding the seed can re-create every wrap byte for byte:
@@ -832,6 +843,8 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 | `audit_key_shred` | `{1: akid bstr 16, 2: reason tstr, 3: [[admin tstr, sig bstr]]}` | destroy it, `t` distinct current admins (§6.4). Irreversible. Ledgered as `registry` | `{}` |
 | `audit_get` | `{1: msg_id bstr 32, 2: reason tstr}` | one sent inbox message, read for audit (§6.4); **`audit_readers` only** (`acl_denied`); an empty reason is `bad_header`; `not_found` unless a verified `send` entry names it; ledgered as `registry` labelled `audit-read` before any byte is returned; changes no queue state | `{1: envelope bstr, 2: body bstr / null}` |
 | `audit_window` | `{1: since uint, 2: until uint, 3: max uint, 4: reason tstr}` | metadata of sent inbox messages with `since <= ts <= until` (unix seconds), oldest first, never a body (§6.4); **`audit_readers` only** (`acl_denied`); an empty reason or `since > until` or `max` 0 is `bad_header`; `max` above 500 is cut to 500; ledgered as `registry` labelled `audit-window` before any byte is returned; changes no queue state | `{1: rows [{1: id bstr 32, 2: from tstr, 3: to tstr, 4: kind tstr, 5: re bstr 32 / null, 6: ts uint, 7: size uint}], 2: truncated bool}` |
+| `audit_import_put` | `{1: manifest bstr, 2: rows [bstr]}` (at most 64 rows) | stage a manifest and rows of a historical import (§6.4, A-283); **current admins only** (`acl_denied`); the bus recomputes the cutoff `C` (the `ts` of the first live audited `send`; none yet is `import_no_cutoff`), refuses a manifest whose bus or cutoff differs (`bad_header`) or whose key id is not the current `audit_key` (`import_akid_stale`, also for a row), a row with `ts >= C` (`import_after_cutoff`), a different row already staged under the same id and key id (`conflict`), and any put once a batch is sealed unless it is the sealed manifest again (`import_sealed`); stores ciphertext only, ledgers nothing but denies; staged rows are not readable | `{1: staged uint, 2: manifest_hash bstr 32, 3: anchor uint / null}` |
+| `audit_import_seal` | `{1: head bstr 32, 2: manifest_hash bstr 32, 3: sigs [[admin tstr, sig bstr 64]]}` | seal the staged chain: `t` distinct current admins sign canonical `["audit_import_seal", bus_id, head, manifest_hash]` (`threshold`); the bus walks the staged rows in order, recomputes the chain and refuses unless it reaches `head`, with `ts` non-decreasing and below `C` (`bad_header`); appends ONE `registry` entry (`ref` the manifest hash, `count` the rows, label `import-batch`) and keeps the signed request; one batch ever (`import_sealed`), and the same seal again is a no-op | `{1: anchor uint, 2: rows uint}` |
 | `audit_key_info` | `{}` | the current and retiring `{akid, pk_hash}` from the `audit_key` entry; any authenticated caller; a consistency check, never a pin source (§6.4); also reports the bus's effective `audit_mode`, so a downgrade is visible to every signer; not ledgered | `{1: keys [{1: akid, 2: pk_hash}], 2: mode tstr}` |
 | `quiesce` | `{1: slot "blue"/"green", 2: session bstr16, 3: until uint}`; switch identities only (`switchers`). Holds the slot: every op but `info`, `quiesce`, `unquiesce`, `advance` answers `store_unavailable` "quiesced" before authentication, writing nothing. Each success is one `failover` ledger entry. `docs/a167-quiesce-wire.md` | `{1: until, 2: start, 3: started bool, 4: drain_ms}` |
 | `unquiesce` | `{1: slot, 2: session}`; switch identities only. Ends the session. Each success is one `failover` ledger entry | `{1: released bool}` |
@@ -2200,6 +2213,10 @@ says; the table gives the entry kind once the caller is authenticated.
 | `audit_wrap_invalid` | a recipient's or member's re-created auditor wrap differs from the frame's, or the console cannot open a marked body (§6.4); a `decrypt_fail`-class security event; the message is nacked, never delivered | security |
 | `auditor_mismatch` | an auditor wrap, `enc[4]` or `tpc.aud` naming a key outside the current `audit_key` set, or a signer whose pin is not in the bus's set (§6.4) | deny |
 | `auditor_missing` | signer: no verified `audit_key` entry, so it refuses to seal; bus: a send sealed to an `akid` with no stored blob (§6.4) | deny |
+| `import_after_cutoff` | an imported row whose `ts` is at or after the cutoff `C`, the first live audited send (§6.4, A-283) | deny |
+| `import_no_cutoff` | an import op before any audited send exists, so there is no cutoff to bound the archive (§6.4) | deny |
+| `import_akid_stale` | an import manifest or row sealed to an auditor key id other than the current `audit_key` (§6.4); re-stage the rows to the new key | deny |
+| `import_sealed` | an import put or seal for another batch after one is sealed (§6.4) | deny |
 | `bad_tpc` | a sealed-topic frame malformed, misordered or disagreeing with `tpc.nw`, or a `tpc.aud` that is not the topic's auditor kid (§5.1, §12.3) | deny |
 | `membership_mismatch` | the wrap rkid set is not the topic's current members plus its auditor (§12.3). Specified, not yet implemented | deny |
 | `stale_membership` | `tpc.tent` is not the topic's current entry (§12.5). Specified, not yet implemented | deny |

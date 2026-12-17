@@ -61,6 +61,10 @@ pub enum Op {
     AuditGet,
     /// A-283: list sent inbox messages in a time window, metadata only; `audit_readers` only, ledgered.
     AuditWindow,
+    /// A-283 import: upload staged rows of the one historical batch; a current admin only.
+    AuditImportPut,
+    /// A-283 import: seal the staged batch under an admin threshold; one anchor entry.
+    AuditImportSeal,
     /// A-167: hold one slot for a swap window (docs/a167-quiesce-wire.md); switchers only.
     Quiesce,
     /// A-167: release this caller's session.
@@ -110,10 +114,16 @@ impl Op {
     pub fn is_audit_store(self) -> bool {
         matches!(
             self,
-            Op::AuditKeyPut | Op::AuditKeyGet | Op::AuditKeyShred | Op::AuditGet | Op::AuditWindow
+            Op::AuditKeyPut
+                | Op::AuditKeyGet
+                | Op::AuditKeyShred
+                | Op::AuditGet
+                | Op::AuditWindow
+                | Op::AuditImportPut
+                | Op::AuditImportSeal
         )
     }
-    pub const ALL: [Op; 29] = [
+    pub const ALL: [Op; 31] = [
         Op::Send,
         Op::Pickup,
         Op::Ack,
@@ -138,6 +148,8 @@ impl Op {
         Op::AuditKeyShred,
         Op::AuditGet,
         Op::AuditWindow,
+        Op::AuditImportPut,
+        Op::AuditImportSeal,
         Op::Quiesce,
         Op::Unquiesce,
         Op::StatusSet,
@@ -170,6 +182,8 @@ impl Op {
             Op::AuditKeyShred => "audit_key_shred",
             Op::AuditGet => "audit_get",
             Op::AuditWindow => "audit_window",
+            Op::AuditImportPut => "audit_import_put",
+            Op::AuditImportSeal => "audit_import_seal",
             Op::Quiesce => "quiesce",
             Op::Unquiesce => "unquiesce",
             Op::StatusSet => "status_set",
@@ -333,6 +347,18 @@ pub enum Args {
         max: u64,
         reason: String,
     },
+    /// A-283 import: the manifest (deterministic CBOR) and a batch of staged rows, each one a
+    /// deterministic-CBOR row; the signed request is the admin's signature over both.
+    AuditImportPut {
+        manifest: Vec<u8>,
+        rows: Vec<Vec<u8>>,
+    },
+    /// A-283 import: `sigs` are `(admin, signature)` over `["audit_import_seal", bus_id, head, manifest_hash]`.
+    AuditImportSeal {
+        head: [u8; 32],
+        manifest_hash: [u8; 32],
+        sigs: Vec<(String, Vec<u8>)>,
+    },
     RegistryGet {
         subject: String,
     },
@@ -424,6 +450,8 @@ impl Args {
             Args::AuditKeyShred { .. } => Op::AuditKeyShred,
             Args::AuditGet { .. } => Op::AuditGet,
             Args::AuditWindow { .. } => Op::AuditWindow,
+            Args::AuditImportPut { .. } => Op::AuditImportPut,
+            Args::AuditImportSeal { .. } => Op::AuditImportSeal,
             Args::RegistryGet { .. } => Op::RegistryGet,
             Args::Verify { .. } => Op::Verify,
             Args::Enrol { .. } => Op::Enrol,
@@ -569,6 +597,29 @@ impl Request {
                 (ikey(2), int(*until as i128)),
                 (ikey(3), int(*max as i128)),
                 (ikey(4), Value::Text(reason.clone())),
+            ]),
+            Args::AuditImportPut { manifest, rows } => Value::Map(vec![
+                (ikey(1), Value::Bytes(manifest.clone())),
+                (
+                    ikey(2),
+                    Value::Array(rows.iter().map(|r| Value::Bytes(r.clone())).collect()),
+                ),
+            ]),
+            Args::AuditImportSeal {
+                head,
+                manifest_hash,
+                sigs,
+            } => Value::Map(vec![
+                (ikey(1), Value::Bytes(head.to_vec())),
+                (ikey(2), Value::Bytes(manifest_hash.to_vec())),
+                (
+                    ikey(3),
+                    Value::Array(
+                        sigs.iter()
+                            .map(|(a, s)| Value::Array(vec![Value::Text(a.clone()), Value::Bytes(s.clone())]))
+                            .collect(),
+                    ),
+                ),
             ]),
             Args::RegistryGet { subject } => Value::Map(vec![(ikey(1), Value::Text(subject.clone()))]),
             Args::Verify { envelope } => Value::Map(vec![(ikey(1), Value::Bytes(envelope.clone()))]),
@@ -845,6 +896,8 @@ impl Request {
             | Args::AuditKeyShred { .. }
             | Args::AuditGet { .. }
             | Args::AuditWindow { .. }
+            | Args::AuditImportPut { .. }
+            | Args::AuditImportSeal { .. }
             | Args::StatusSummary => {}
         }
         Ok(())
@@ -1014,6 +1067,48 @@ fn parse_args(op: Op, am: &[(Value, Value)]) -> Result<Args, Error> {
                 until: uint(2, "audit_window.until")?,
                 max: uint(3, "audit_window.max")?,
                 reason: text(4, "audit_window.reason")?,
+            }
+        }
+        Op::AuditImportPut => {
+            expect_keys(2, "audit_import_put.args")?;
+            let Some(Value::Array(list)) = get(2) else {
+                return Err(Error::header("audit_import_put.rows"));
+            };
+            let rows = list
+                .iter()
+                .map(|r| match r {
+                    Value::Bytes(b) => Ok(b.clone()),
+                    _ => Err(Error::header("audit_import_put.rows")),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let Some(Value::Bytes(manifest)) = get(1) else {
+                return Err(Error::header("audit_import_put.manifest"));
+            };
+            Args::AuditImportPut {
+                manifest: manifest.clone(),
+                rows,
+            }
+        }
+        Op::AuditImportSeal => {
+            expect_keys(3, "audit_import_seal.args")?;
+            let bad = || Error::header("audit_import_seal.sigs");
+            let Some(Value::Array(list)) = get(3) else {
+                return Err(bad());
+            };
+            let sigs = list
+                .iter()
+                .map(|p| match p {
+                    Value::Array(p) => match p.as_slice() {
+                        [Value::Text(a), Value::Bytes(s)] => Ok((a.clone(), s.clone())),
+                        _ => Err(bad()),
+                    },
+                    _ => Err(bad()),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Args::AuditImportSeal {
+                head: bytes(get(1), "audit_import_seal.head")?,
+                manifest_hash: bytes(get(2), "audit_import_seal.manifest_hash")?,
+                sigs,
             }
         }
         Op::RegistryGet => {
@@ -1242,6 +1337,15 @@ mod tests {
                 until: 200,
                 max: 50,
                 reason: "incident".into(),
+            },
+            Args::AuditImportPut {
+                manifest: vec![0xa0],
+                rows: vec![vec![1, 2], vec![3]],
+            },
+            Args::AuditImportSeal {
+                head: [6; 32],
+                manifest_hash: [7; 32],
+                sigs: vec![("ada".into(), vec![9; 64])],
             },
             Args::RegistryGet { subject: "ivan".into() },
             Args::Verify { envelope: vec![0xd2] },

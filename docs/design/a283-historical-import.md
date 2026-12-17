@@ -74,8 +74,11 @@ oversize. The anchor carries those counts, so a short import is visible.
 
 ## Bodies, sealed to the auditor key
 
-The importer needs only the **public** auditor key, from the verified `audit_key` entry for the
-current `akid`. It holds no seed. Each body is sealed with a single-recipient HPKE (X-Wing) seal:
+The importer needs only the **public** auditor key. It has no bus path, so an admin client reads the
+`audit_key` entry for the current `akid` (`audit_key_info`, which verifies the entry's signatures and
+the key hash against the pinned deploy value) and writes the public COSE_Key to a file for the Job. The
+importer recomputes the key id from that file and refuses to run unless it equals the pinned `akid`
+it is given. The source is the verified registry entry; this note names no value. It holds no seed. Each body is sealed with a single-recipient HPKE (X-Wing) seal:
 
 ```
 info = "plasma-core/1/" ‖ bus_id ‖ "/import-body/" ‖ hex(akid)
@@ -114,10 +117,18 @@ placed in the Job, so nothing needs revoking after it. The put signature is over
 manifest hash, so a swapped file is refused. Reruns and resumes are free, because a staged row is keyed by
 `source_msg_id` and a repeat is the duplicate case. `audit_import_seal` refuses, with `import_akid_stale`, any manifest whose `akid` is not the
 **current** `akid` at seal time, and `put` refuses rows sealed to another `akid` the same way (so a rotation
-between put and seal forces a re-seal of the bodies, never a mixed batch). It needs (**`t` distinct admin
-signatures**, as `audit_key_shred` has, over `["audit_import_seal", bus_id, head, manifest_hash]`)
-computes the chain over the whole staged set in the fixed order, checks the claimed head, marks
-every row `sealed`, and appends the anchor.
+between put and seal forces a re-seal of the bodies, never a mixed batch).
+
+**Sealing the batch.** `audit_import_seal` needs `t` distinct admin signatures (the same threshold as
+`audit_key_shred`) over `["audit_import_seal", bus_id, head, manifest_hash]`. On a valid set it
+recomputes the chain over the whole staged set in the fixed order, checks that it equals the claimed
+head, marks every row `sealed`, and appends the anchor.
+
+**Rotation and re-seal.** A staged row is keyed by `(import_id, akid)`, so a row sealed to a stale
+`akid` is never reached by a manifest for the current one: the dedupe rule sees only rows of the same
+`akid`. After a rotation the importer runs again against the new key, `put` stores the new rows beside
+the stale ones, and `seal` walks only the new manifest's positions. The stale rows stay unreadable
+(no sealed manifest points at them) and are never served.
 
 **The anchor** is one `ev = registry` entry, labelled `import-batch`, with `ref = manifest_hash`
 and `count` = rows sealed. It adds no event kind and no entry field (the parent ADR's rule,
@@ -197,6 +208,33 @@ shows the gap in minutes, so a hole is visible and not assumed away.
 - Open for Hand: where the importer runs and who starts it; whether Varys's `audit_readers`
   enrolment waits for the seal; the archive's actual size and oldest file (read by the importer, not by
   this design).
+
+## Build notes (A-283 import build)
+
+What the build did differently from the sketch above, so the record matches the code:
+
+- **Storage.** Rows, positions, the manifest and the sealed record live in the existing blob store
+  under domain-separated keys (`row_key`, `position_key`, `manifest_key`, `sealed_key`), not a new
+  `import_rows` store. The blob store is write-once, which is why the row key carries the `akid`.
+  A row is reachable only through the sealed manifest's position index, so an unsealed or stale row
+  cannot be read, and `audited_message` needs a ledgered `send`, so no import can be served as an envelope.
+- **Rows carry `seq`**, their 0-based chain position, so the seal can walk `0..count` without a scan.
+- **Put signature.** `audit_import_put` is an ordinary signed request by one current admin; its signature
+  covers the manifest and the rows. The seal is the threshold act.
+- **One batch.** A repeat of the sealed manifest returns the existing anchor; any other manifest is `import_sealed`.
+  The ledger append and the sealed-record write are two steps; a crash between them leaves the batch
+  unsealed, and the next seal appends a second anchor. This is noted for red-keep as an accepted gap
+  for a one-shot, and the runbook checks the ledger for an `import-batch` entry before a retry.
+- **Cutoff.** The bus finds `C` by a full ledger scan once per call; the importer takes it as an input
+  and the bus refuses a manifest whose cutoff differs. Times are Unix seconds; the importer reads the
+  archive `ts` as seconds, milliseconds (by size) or RFC 3339.
+- **Importer.** `tools/plasma-core-import`: pass 1 dedupes, refuses and counts holding no body; pass 2 re-reads
+  each kept line, checks its hash again, seals it with a fresh random seed, zeroizes body and seed, and writes
+  `rows.bin` (length-prefixed canonical rows) and `manifest.cbor`. `--dry-run` prints the counts and the
+  per-file row counts and writes nothing, which is how the archive's size is measured before any put.
+  Output is ciphertext only; logs hold counts, file names and line numbers.
+- **Client.** `Signer::audit_import_put`, `audit_import_seal` and `audit_get_imported`; the existing
+  `audit_get` reports an imported reply as malformed, so a live-envelope reader is never fed one.
 
 ## Review
 
