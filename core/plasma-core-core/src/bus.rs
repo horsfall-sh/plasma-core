@@ -7280,7 +7280,7 @@ mod tests {
             // carol rotates her signing key (subject + two admins); the old kid is retired at ts
             let c2 = ident("carol", 33);
             let head = registry::entry_hash(&e);
-            let pop = make_pop(&c2.sk, "carol", &c2.kid, &kid_of(&c.kem_cose), END, BUS).unwrap();
+            let pop = make_pop(&c2.sk, "carol", &c2.kid, &kid_of(&c.kem_cose), T0 + 10, BUS).unwrap();
             let rot = RegEntry {
                 op: RegOp::RotateSig,
                 subject: "carol".into(),
@@ -9413,7 +9413,9 @@ mod tests {
                 .await;
             assert!(r.ok);
             // bob picks up everything but the first, acks one and defers one
-            let p = bus.handle("pickup", &pickup_req(&b, 8, 10, T0 + 10), END, "t").await;
+            let p = bus
+                .handle("pickup", &pickup_req(&b, 8, 10, T0 + 10), T0 + 10, "t")
+                .await;
             assert_eq!(pickup_items(&p).len(), 4);
             let ak = Args::Ack {
                 channel: Channel::Inbox,
@@ -9837,7 +9839,9 @@ mod tests {
             let b = ident("bob", 2);
             let mut bus = bus(&[&a, &b]).await;
             let q = send_work(&mut bus, &a, 1, T0).await;
-            let p = bus.handle("pickup", &pickup_req(&b, 8, 10, T0 + 10), END, "t").await;
+            let p = bus
+                .handle("pickup", &pickup_req(&b, 8, 10, T0 + 10), T0 + 10, "t")
+                .await;
             assert_eq!(pickup_items(&p).len(), 1);
             let ak = Args::Ack {
                 channel: Channel::Inbox,
