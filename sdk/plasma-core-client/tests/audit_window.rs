@@ -17,6 +17,7 @@ fn world_with_reader(tag: &str) -> World {
     let w = world3(tag);
     {
         let mut bus = w.link.bus.borrow_mut();
+        bus.cfg.auditors = vec!["carol".into()];
         bus.cfg.audit_readers = vec!["carol".into()];
     }
     w
@@ -88,11 +89,11 @@ fn a_non_reader_is_refused_acl_denied_and_nothing_is_ledgered() {
     let w = world_with_reader("audit-window-denied");
     let mut alice = signer(&w, "alice", 1);
     alice.send("bob", Kind::Fyi, b"x", SendOpts::default()).unwrap();
-    for who in [("alice", 1u8), ("bob", 2u8)] {
-        let mut s = signer(&w, who.0, who.1);
-        let e = s.audit_window(0, FAR, 10, "curious").unwrap_err();
-        assert_eq!(code(&e), "acl_denied", "{}: {e}", who.0);
-    }
+    let e = alice.audit_window(0, FAR, 10, "curious").unwrap_err();
+    assert_eq!(code(&e), "acl_denied", "alice: {e}");
+    let mut bob = signer(&w, "bob", 2);
+    let e = bob.audit_window(0, FAR, 10, "curious").unwrap_err();
+    assert_eq!(code(&e), "acl_denied", "bob: {e}");
     assert_eq!(
         count(&w, b"audit-window"),
         0,
