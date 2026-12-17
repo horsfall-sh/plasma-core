@@ -325,6 +325,19 @@ fn s_audit_get() -> Value {
         "additionalProperties": false
     })
 }
+fn s_audit_window() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "since": {"type": "integer", "minimum": 0, "description": "window start, unix seconds"},
+            "until": {"type": "integer", "minimum": 0, "description": "window end, unix seconds (not before since)"},
+            "max": {"type": "integer", "minimum": 1, "maximum": 500, "description": "most rows to return (the bus caps at 500)"},
+            "reason": {"type": "string", "description": "why this is read; kept on the ledger. Required, not blank"}
+        },
+        "required": ["since", "until", "max", "reason"],
+        "additionalProperties": false
+    })
+}
 fn s_audit_key_get() -> Value {
     json!({
         "type": "object",
@@ -445,6 +458,14 @@ pub const TOOLS: &[Tool] = &[
                       with your reason before any byte returns. Changes no queue state. Returns the signed \
                       envelope and the body as hex (an audited body is still sealed).",
         schema: s_audit_get,
+    },
+    Tool {
+        name: "bus_audit_window",
+        description: "List the messages sent in a time window (7.1), metadata only: id, from, to, kind, re, \
+                      ts, size, oldest first, never a body. Only an audit_readers identity may; anyone else \
+                      gets acl_denied and no rows. The read is ledgered with your reason before any row \
+                      returns. Capped at 500 rows; truncated says more matched.",
+        schema: s_audit_window,
     },
     Tool {
         name: "bus_audit_key_get",
@@ -1048,6 +1069,38 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
                 "envelope_hex": hex::encode(&r.envelope),
                 "body_hex": r.body.as_ref().map(hex::encode),
             })))
+        }
+        "bus_audit_window" => {
+            let n = |k: &str| {
+                m.get(k)
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| RpcError::params(format!("{k} is required (a non-negative integer)")))
+            };
+            let (since, until, max) = (n("since")?, n("until")?, n("max")?);
+            let reason = req_str(m, "reason")?;
+            if reason.trim().is_empty() {
+                return Err(RpcError::params("reason must not be blank"));
+            }
+            if max == 0 || since > until {
+                return Err(RpcError::params("max must be > 0 and since <= until"));
+            }
+            let w = sg.audit_window(since, until, max, reason).map_err(signer_err)?;
+            let rows: Vec<Value> = w
+                .rows
+                .iter()
+                .map(|r| {
+                    json!({
+                        "id": hex::encode(r.id),
+                        "from": r.from,
+                        "to": r.to,
+                        "kind": r.kind,
+                        "re": r.re.as_ref().map(hex::encode),
+                        "ts": r.ts,
+                        "size": r.size,
+                    })
+                })
+                .collect();
+            Ok(Output::data(json!({"rows": rows, "truncated": w.truncated})))
         }
         "bus_audit_key_get" => {
             let akid = fixed::<16>(m, "akid")?.ok_or_else(|| RpcError::params("akid is required"))?;

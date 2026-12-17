@@ -152,6 +152,10 @@ pub fn timer_var(name: &str, v: i64) -> Result<i64, String> {
     Ok(v)
 }
 
+/// A-283 `audit_window`: rows per call at most, and ledger entries walked per call at most.
+const AUDIT_WINDOW_MAX: u64 = 500;
+const AUDIT_WINDOW_SCAN: u64 = 20_000;
+
 /// The caller name the tick claims its period under: no identity can be named so.
 const TICK_CALLER: &str = "plasma-core/tick";
 
@@ -970,6 +974,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::AuditKeyGet { .. } => self.audit_key_get(&auth, now).await,
             Args::AuditKeyShred { .. } => self.audit_key_shred(&auth, request, now).await,
             Args::AuditGet { .. } => self.audit_get(&auth, request, now).await,
+            Args::AuditWindow { .. } => self.audit_window(&auth, request, now).await,
             Args::Enrol { entry } => self.registry_write(&auth, request, entry.clone(), true, now).await,
             Args::Admin { entry } => self.registry_write(&auth, request, entry.clone(), false, now).await,
             Args::RegistryGet { subject } => {
@@ -1403,6 +1408,135 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         Response::result(Value::Map(vec![
             (int(1), Value::Bytes(envelope)),
             (int(2), body.map(Value::Bytes).unwrap_or(Value::Null)),
+        ]))
+    }
+
+    /// The `ts` of ledger entry `i`, or 0 if the row is not a readable entry of this bus.
+    async fn entry_ts(&self, i: u64) -> Result<i64, Response> {
+        let rows = self.ledger.range(i, i + 1).await.map_err(store_err)?;
+        let pk = self.ledger_key.verifying_key();
+        Ok(rows
+            .iter()
+            .find(|(n, _, _)| *n == i)
+            .and_then(|(_, _, b)| match ledger::read(b, &pk, &self.cfg.bus_id) {
+                Ok(ledger::Read::Known(e)) => Some(e.ts),
+                _ => None,
+            })
+            .unwrap_or(0))
+    }
+
+    /// `audit_window`: `audit_readers` only. Metadata rows (id, from, to, kind, re, ts, size) of
+    /// sent inbox messages whose `send` entry has `since <= ts <= until`, oldest first, never a
+    /// body. The signed request is kept and the read is ledgered before any row is returned.
+    async fn audit_window(&mut self, auth: &Authenticated<'_>, request: &[u8], now: i64) -> Response {
+        let Args::AuditWindow {
+            since,
+            until,
+            max,
+            reason,
+        } = &auth.request.args
+        else {
+            unreachable!()
+        };
+        if !self.is_audit_reader(&auth.caller) {
+            return self
+                .deny(auth, "acl_denied", "audit_window: not an audit reader", now)
+                .await;
+        }
+        if reason.trim().is_empty() || *max == 0 || since > until {
+            return self
+                .deny(
+                    auth,
+                    "bad_header",
+                    "audit_window: empty reason, max 0 or since after until",
+                    now,
+                )
+                .await;
+        }
+        let max = (*max).min(AUDIT_WINDOW_MAX) as usize;
+        let head = match self.ledger.head().await {
+            Ok(h) => h.map_or(0, |(i, _)| i + 1),
+            Err(e) => return store_err(e),
+        };
+        // the first entry with ts >= since: ledger time never goes backwards
+        let (mut lo, mut hi) = (0u64, head);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.entry_ts(mid).await {
+                Ok(ts) if (ts.max(0) as u64) < *since => lo = mid + 1,
+                Ok(_) => hi = mid,
+                Err(r) => return r,
+            }
+        }
+        let pk = self.ledger_key.verifying_key();
+        let stop = head.min(lo + AUDIT_WINDOW_SCAN);
+        let mut rows: Vec<Value> = Vec::new();
+        let (mut at, mut truncated, mut done) = (lo, false, false);
+        while at < stop && !done {
+            let to = (at + 256).min(stop);
+            let page = match self.ledger.range(at, to).await {
+                Ok(p) => p,
+                Err(e) => return store_err(e),
+            };
+            if page.is_empty() {
+                break;
+            }
+            for (_, _, b) in &page {
+                let Ok(ledger::Read::Known(e)) = ledger::read(b, &pk, &self.cfg.bus_id) else {
+                    continue;
+                };
+                if e.ts.max(0) as u64 > *until {
+                    done = true;
+                    break;
+                }
+                let (true, Some(msg_id)) = (e.ev == Ev::Send && e.outcome == "ok", e.msg) else {
+                    continue;
+                };
+                let header = match self.audited_message(&msg_id).await {
+                    Err(r) => return r,
+                    Ok(None) => continue,
+                    Ok(Some((_, h))) => h,
+                };
+                if rows.len() == max {
+                    truncated = true;
+                    done = true;
+                    break;
+                }
+                rows.push(Value::Map(vec![
+                    (int(1), Value::Bytes(msg_id.to_vec())),
+                    (int(2), Value::Text(header.snd.clone())),
+                    (int(3), Value::Text(header.rcp.to_string())),
+                    (int(4), Value::Text(header.kind.as_str().to_string())),
+                    (
+                        int(5),
+                        header.reply_to.map(|r| Value::Bytes(r.to_vec())).unwrap_or(Value::Null),
+                    ),
+                    (int(6), int(e.ts.max(0) as i128)),
+                    (int(7), int(header.blen as i128)),
+                ]));
+            }
+            at = to;
+        }
+        // the per-call scan limit ended the walk with the window not yet closed
+        if !done && at < head {
+            truncated = true;
+        }
+        if let Err(e) = self.blobs.put(auth.request_hash, request.to_vec(), None).await {
+            return store_err(e);
+        }
+        let request_hash = auth.request_hash;
+        if let Err(r) = self
+            .append(now, Ev::Registry, &auth.caller, "ok", |e| {
+                e.ref_ = Some(request_hash);
+                e.labels = vec!["audit-window".into()];
+            })
+            .await
+        {
+            return r;
+        }
+        Response::result(Value::Map(vec![
+            (int(1), Value::Array(rows)),
+            (int(2), Value::Bool(truncated)),
         ]))
     }
 
@@ -5086,6 +5220,83 @@ mod tests {
             // bob, the recipient, is no audit reader
             let req = request(&t.b, get(id, "mine"), 10, T0);
             refused_with(&t.op("audit_get", req, T0).await, "acl_denied");
+        });
+    }
+
+    /// `audit_window`: audit readers only, metadata only, capped, ledgered before it answers.
+    #[test]
+    fn audit_window_lists_metadata_to_an_audit_reader_and_ledgers_the_read() {
+        block_on(async {
+            let mut t = audit_bus(AuditMode::Accept).await;
+            let akid = plasma_core_proto::registry::kid_of(&audit_pk(0x61));
+            t.install_key().await;
+            assert!(t.put_key(1).await.ok);
+            let (enc, frame) = framed(akid, &sorted(RKID, akid));
+            let (r, id1) = t.send((enc, frame), 2).await;
+            assert!(r.ok, "{r:?}");
+            let (r, id2) = t.send(direct(), 3).await;
+            assert!(r.ok, "{r:?}");
+            let win = |since: u64, until: u64, max: u64, reason: &str| Args::AuditWindow {
+                since,
+                until,
+                max,
+                reason: reason.into(),
+            };
+
+            let req = request(&t.dave, win(0, T0 + 10, 10, "incident 7"), 4, T0);
+            refused_with(&t.op("audit_window", req, T0).await, "acl_denied");
+            let req = request(&t.b, win(0, T0 + 10, 10, "mine"), 5, T0);
+            refused_with(&t.op("audit_window", req, T0).await, "acl_denied");
+            let req = request(&t.carol, win(0, T0 + 10, 10, " "), 6, T0);
+            refused_with(&t.op("audit_window", req, T0).await, "bad_header");
+            let req = request(&t.carol, win(0, T0 + 10, 0, "x"), 7, T0);
+            refused_with(&t.op("audit_window", req, T0).await, "bad_header");
+            let req = request(&t.carol, win(9, 3, 10, "x"), 8, T0);
+            refused_with(&t.op("audit_window", req, T0).await, "bad_header");
+            assert!(
+                entries(&t.bus)
+                    .await
+                    .iter()
+                    .all(|x| !x.labels.iter().any(|l| l == "audit-window")),
+                "no read yet"
+            );
+
+            let req = request(&t.carol, win(0, T0 + 10, 10, "incident 7"), 9, T0);
+            let r = t.op("audit_window", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let Value::Map(m) = &r.body else { panic!("{r:?}") };
+            let Value::Array(rows) = &m[0].1 else { panic!("{r:?}") };
+            assert_eq!(m[1].1, Value::Bool(false));
+            let got: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let Value::Map(f) = row else { panic!("{row:?}") };
+                    assert_eq!(f.len(), 7, "id, from, to, kind, re, ts, size and nothing else");
+                    f[0].1.clone()
+                })
+                .collect();
+            assert_eq!(got, [Value::Bytes(id1.to_vec()), Value::Bytes(id2.to_vec())]);
+            let last = entries(&t.bus).await.pop().unwrap();
+            assert_eq!(last.ev, Ev::Registry);
+            assert_eq!(last.labels, ["audit-window"]);
+            let kept = last.ref_.expect("the signed request is named");
+            assert!(t.bus.blobs.get(&kept).await.unwrap().is_some(), "and kept");
+
+            // a cap of one cuts the list and says so
+            let req = request(&t.carol, win(0, T0 + 10, 1, "incident 7"), 10, T0);
+            let r = t.op("audit_window", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let Value::Map(m) = &r.body else { panic!("{r:?}") };
+            let Value::Array(rows) = &m[0].1 else { panic!("{r:?}") };
+            assert_eq!(rows.len(), 1);
+            assert_eq!(m[1].1, Value::Bool(true));
+
+            // a window before any send is empty
+            let req = request(&t.carol, win(0, 0, 10, "incident 7"), 11, T0);
+            let r = t.op("audit_window", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let Value::Map(m) = &r.body else { panic!("{r:?}") };
+            assert_eq!(m[0].1, Value::Array(vec![]));
         });
     }
 

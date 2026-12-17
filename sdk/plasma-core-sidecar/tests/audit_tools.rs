@@ -52,3 +52,23 @@ fn a_non_reader_is_refused_acl_denied_and_gets_no_bytes() {
         assert!(!r.to_string().contains("envelope_hex"), "{name} returned bytes: {r}");
     }
 }
+
+#[test]
+fn audit_window_args_are_checked_and_a_non_reader_is_refused() {
+    let w = world("audit-tools-window");
+    let mut svc = Service::new(signer(&w, "alice", 1));
+    let ok = json!({"since": 0, "until": 4_000_000_000u64, "max": 10, "reason": "curious"});
+    let r = call(&mut svc, "bus_audit_window", ok);
+    assert_eq!(r["result"]["isError"], json!(true), "{r}");
+    assert_eq!(r["result"]["structuredContent"]["error"], json!("acl_denied"), "{r}");
+    assert!(!r.to_string().contains("\"rows\""), "a non-reader got rows: {r}");
+    for bad in [
+        json!({"since": 0, "until": 9, "max": 10, "reason": " "}),
+        json!({"since": 0, "until": 9, "max": 0, "reason": "x"}),
+        json!({"since": 9, "until": 3, "max": 10, "reason": "x"}),
+        json!({"until": 9, "max": 10, "reason": "x"}),
+    ] {
+        let r = call(&mut svc, "bus_audit_window", bad.clone());
+        assert_eq!(r["error"]["code"], json!(-32602), "{bad}: {r}");
+    }
+}

@@ -96,6 +96,7 @@ Notes:
 | [`bus_status_set`](#bus_status_set) | yes | Set your own status row (working, idle, blocked). |
 | [`bus_status_summary`](#bus_status_summary) | yes | Counts by state and one line per agent. |
 | [`bus_audit_get`](#bus_audit_get) | yes | Read one message through the inbox audit (`audit_readers` only). |
+| [`bus_audit_window`](#bus_audit_window) | yes | List sent messages in a time window, metadata only (`audit_readers` only). |
 | [`bus_audit_key_get`](#bus_audit_key_get) | yes | Read a wrapped audit key (`audit_readers` only). |
 
 Every tool rejects unknown arguments (`additionalProperties: false`). Hex fields are
@@ -525,6 +526,18 @@ Only an identity in the bus's `audit_readers` may call it. Anyone else gets `acl
 **Returns:** `{"msg_id": "…", "envelope_hex": "…", "body_hex": "…" | null}`. An audited body is still sealed; the console opens it.
 
 **Errors:** `acl_denied` (not a reader), `bad_header`, `not_found` (no verified send to an inbox names that id), `bus_unreachable`.
+
+### bus_audit_window
+
+A-283, protocol 7.1. Lists the messages sent in a time window, signed by this agent's own identity: id, from, to, kind, re, ts and size, oldest first. Never a body; use `bus_audit_get` for one message. No store export and no database read.
+
+Only an identity in the bus's `audit_readers` may call it. Anyone else gets `acl_denied` and no rows. The bus appends an `audit-window` ledger entry carrying your reason before it returns any row. It scans at most 20,000 ledger entries and returns at most 500 rows; `truncated` is true when more matched or the scan stopped before the window closed.
+
+**Parameters:** `since`, `until` (unix seconds, `since` not after `until`), `max` (1 to 500), `reason` (text for the ledger; blank is `-32602` and sends nothing).
+
+**Returns:** `{"rows": [{"id": "…", "from": "…", "to": "…", "kind": "…", "re": "…" | null, "ts": 0, "size": 0}], "truncated": false}`.
+
+**Errors:** `acl_denied` (not a reader), `bad_header`, `bus_unreachable`.
 
 ### bus_audit_key_get
 

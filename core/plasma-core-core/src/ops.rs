@@ -30,6 +30,7 @@ pub const OPS: &[&str] = &[
     "audit_key_get",
     "audit_key_shred",
     "audit_get",
+    "audit_window",
     "quiesce",
     "unquiesce",
     "status_set",

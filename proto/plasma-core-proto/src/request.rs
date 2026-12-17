@@ -59,6 +59,8 @@ pub enum Op {
     AuditKeyShred,
     /// A-283: read one audited message; `audit_readers` only, ledgered.
     AuditGet,
+    /// A-283: list sent inbox messages in a time window, metadata only; `audit_readers` only, ledgered.
+    AuditWindow,
     /// A-167: hold one slot for a swap window (docs/a167-quiesce-wire.md); switchers only.
     Quiesce,
     /// A-167: release this caller's session.
@@ -108,10 +110,10 @@ impl Op {
     pub fn is_audit_store(self) -> bool {
         matches!(
             self,
-            Op::AuditKeyPut | Op::AuditKeyGet | Op::AuditKeyShred | Op::AuditGet
+            Op::AuditKeyPut | Op::AuditKeyGet | Op::AuditKeyShred | Op::AuditGet | Op::AuditWindow
         )
     }
-    pub const ALL: [Op; 28] = [
+    pub const ALL: [Op; 29] = [
         Op::Send,
         Op::Pickup,
         Op::Ack,
@@ -135,6 +137,7 @@ impl Op {
         Op::AuditKeyGet,
         Op::AuditKeyShred,
         Op::AuditGet,
+        Op::AuditWindow,
         Op::Quiesce,
         Op::Unquiesce,
         Op::StatusSet,
@@ -166,6 +169,7 @@ impl Op {
             Op::AuditKeyGet => "audit_key_get",
             Op::AuditKeyShred => "audit_key_shred",
             Op::AuditGet => "audit_get",
+            Op::AuditWindow => "audit_window",
             Op::Quiesce => "quiesce",
             Op::Unquiesce => "unquiesce",
             Op::StatusSet => "status_set",
@@ -322,6 +326,13 @@ pub enum Args {
         msg_id: [u8; 32],
         reason: String,
     },
+    /// §6.4 reading: metadata of sent inbox messages with `since <= ts <= until`, oldest first, at most `max`.
+    AuditWindow {
+        since: u64,
+        until: u64,
+        max: u64,
+        reason: String,
+    },
     RegistryGet {
         subject: String,
     },
@@ -412,6 +423,7 @@ impl Args {
             Args::AuditKeyGet { .. } => Op::AuditKeyGet,
             Args::AuditKeyShred { .. } => Op::AuditKeyShred,
             Args::AuditGet { .. } => Op::AuditGet,
+            Args::AuditWindow { .. } => Op::AuditWindow,
             Args::RegistryGet { .. } => Op::RegistryGet,
             Args::Verify { .. } => Op::Verify,
             Args::Enrol { .. } => Op::Enrol,
@@ -546,6 +558,17 @@ impl Request {
             Args::AuditGet { msg_id, reason } => Value::Map(vec![
                 (ikey(1), Value::Bytes(msg_id.to_vec())),
                 (ikey(2), Value::Text(reason.clone())),
+            ]),
+            Args::AuditWindow {
+                since,
+                until,
+                max,
+                reason,
+            } => Value::Map(vec![
+                (ikey(1), int(*since as i128)),
+                (ikey(2), int(*until as i128)),
+                (ikey(3), int(*max as i128)),
+                (ikey(4), Value::Text(reason.clone())),
             ]),
             Args::RegistryGet { subject } => Value::Map(vec![(ikey(1), Value::Text(subject.clone()))]),
             Args::Verify { envelope } => Value::Map(vec![(ikey(1), Value::Bytes(envelope.clone()))]),
@@ -821,6 +844,7 @@ impl Request {
             | Args::AuditKeyGet { .. }
             | Args::AuditKeyShred { .. }
             | Args::AuditGet { .. }
+            | Args::AuditWindow { .. }
             | Args::StatusSummary => {}
         }
         Ok(())
@@ -981,6 +1005,15 @@ fn parse_args(op: Op, am: &[(Value, Value)]) -> Result<Args, Error> {
             Args::AuditGet {
                 msg_id: bytes(get(1), "audit_get.msg_id")?,
                 reason: text(2, "audit_get.reason")?,
+            }
+        }
+        Op::AuditWindow => {
+            expect_keys(4, "audit_window.args")?;
+            Args::AuditWindow {
+                since: uint(1, "audit_window.since")?,
+                until: uint(2, "audit_window.until")?,
+                max: uint(3, "audit_window.max")?,
+                reason: text(4, "audit_window.reason")?,
             }
         }
         Op::RegistryGet => {
@@ -1202,6 +1235,12 @@ mod tests {
             },
             Args::AuditGet {
                 msg_id: [5; 32],
+                reason: "incident".into(),
+            },
+            Args::AuditWindow {
+                since: 100,
+                until: 200,
+                max: 50,
                 reason: "incident".into(),
             },
             Args::RegistryGet { subject: "ivan".into() },

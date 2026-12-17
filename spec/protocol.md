@@ -469,6 +469,14 @@ the envelope, and the body if the message is audited or signed-only. The bus ser
 envelope. It appends a `registry` entry labelled `audit-read` (§10.1) before it returns any
 byte, and it changes no queue state.
 
+**Listing a window.** `audit_window {1: since, 2: until, 3: max, 4: reason}`, for `audit_readers`
+only, lists the sent inbox messages whose `send` entry has `since <= ts <= until`, oldest first, as
+metadata rows: id, sender, recipient, kind, `re` (the `reply_to` id or null), the entry's `ts` and
+the body length. It never returns a body, a ref or a header field beyond those. At most `max`
+rows (500 at most); `truncated` is true when more matched, or when the bus stopped scanning at its
+own per-call limit, so the caller moves `since` on and asks again. The bus appends a `registry`
+entry labelled `audit-window` before it returns any row, and it changes no queue state.
+
 **The inbox frame.** An audited inbox send uses §12.3's construction with two readers, the
 recipient and the deployment auditor key. Every encapsulation is **deterministic from the
 message seed**, so that a reader holding the seed can re-create every wrap byte for byte:
@@ -823,6 +831,7 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 | `audit_key_get` | `{1: akid bstr 16}` | the wrapped deployment auditor key; **`audit_readers` only** (`acl_denied`); `shredded` after a shred; not ledgered | `{wrapped}` |
 | `audit_key_shred` | `{1: akid bstr 16, 2: reason tstr, 3: [[admin tstr, sig bstr]]}` | destroy it, `t` distinct current admins (§6.4). Irreversible. Ledgered as `registry` | `{}` |
 | `audit_get` | `{1: msg_id bstr 32, 2: reason tstr}` | one sent inbox message, read for audit (§6.4); **`audit_readers` only** (`acl_denied`); an empty reason is `bad_header`; `not_found` unless a verified `send` entry names it; ledgered as `registry` labelled `audit-read` before any byte is returned; changes no queue state | `{1: envelope bstr, 2: body bstr / null}` |
+| `audit_window` | `{1: since uint, 2: until uint, 3: max uint, 4: reason tstr}` | metadata of sent inbox messages with `since <= ts <= until` (unix seconds), oldest first, never a body (§6.4); **`audit_readers` only** (`acl_denied`); an empty reason or `since > until` or `max` 0 is `bad_header`; `max` above 500 is cut to 500; ledgered as `registry` labelled `audit-window` before any byte is returned; changes no queue state | `{1: rows [{1: id bstr 32, 2: from tstr, 3: to tstr, 4: kind tstr, 5: re bstr 32 / null, 6: ts uint, 7: size uint}], 2: truncated bool}` |
 | `audit_key_info` | `{}` | the current and retiring `{akid, pk_hash}` from the `audit_key` entry; any authenticated caller; a consistency check, never a pin source (§6.4); also reports the bus's effective `audit_mode`, so a downgrade is visible to every signer; not ledgered | `{1: keys [{1: akid, 2: pk_hash}], 2: mode tstr}` |
 | `quiesce` | `{1: slot "blue"/"green", 2: session bstr16, 3: until uint}`; switch identities only (`switchers`). Holds the slot: every op but `info`, `quiesce`, `unquiesce`, `advance` answers `store_unavailable` "quiesced" before authentication, writing nothing. Each success is one `failover` ledger entry. `docs/a167-quiesce-wire.md` | `{1: until, 2: start, 3: started bool, 4: drain_ms}` |
 | `unquiesce` | `{1: slot, 2: session}`; switch identities only. Ends the session. Each success is one `failover` ledger entry | `{1: released bool}` |

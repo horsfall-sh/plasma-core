@@ -1401,6 +1401,71 @@ impl<L: BusLink> Signer<L> {
         Ok(AuditRead { envelope, body })
     }
 
+    /// A-283 (§7.1): list the messages sent in a time window, as an `audit_readers` identity.
+    ///
+    /// Metadata only (id, from, to, kind, re, ts, size), oldest first; never a body. The bus
+    /// appends its `audit-window` ledger entry before it returns any row, so a reply here means
+    /// the read is already on the ledger. A blank `reason`, `max` 0 or `since` after `until` is
+    /// refused here with no request sent. A caller outside `audit_readers` gets `acl_denied`.
+    pub fn audit_window(&mut self, since: u64, until: u64, max: u64, reason: &str) -> Result<AuditWindow, Error> {
+        if reason.trim().is_empty() {
+            return Err(Error::State("audit_window needs a reason"));
+        }
+        if max == 0 || since > until {
+            return Err(Error::State("audit_window needs max > 0 and since <= until"));
+        }
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let req = self.sign(
+            Args::AuditWindow {
+                since,
+                until,
+                max,
+                reason: reason.to_string(),
+            },
+            now,
+        )?;
+        let v = self.ask("audit_window", &req, now)?;
+        let bad = || Error::State("an audit_window reply is malformed");
+        let Some(Value::Array(items)) = audit_field(&v, 1) else {
+            return Err(bad());
+        };
+        let truncated = match audit_field(&v, 2) {
+            Some(Value::Bool(b)) => *b,
+            _ => return Err(bad()),
+        };
+        let mut rows = Vec::with_capacity(items.len());
+        for it in items {
+            let id = match audit_field(it, 1) {
+                Some(Value::Bytes(b)) => <[u8; 32]>::try_from(b.as_slice()).map_err(|_| bad())?,
+                _ => return Err(bad()),
+            };
+            let text = |k: i64| match audit_field(it, k) {
+                Some(Value::Text(t)) => Ok(t.clone()),
+                _ => Err(bad()),
+            };
+            let re = match audit_field(it, 5) {
+                Some(Value::Bytes(b)) => Some(<[u8; 32]>::try_from(b.as_slice()).map_err(|_| bad())?),
+                Some(Value::Null) | None => None,
+                _ => return Err(bad()),
+            };
+            let num = |k: i64| match audit_field(it, k) {
+                Some(Value::Integer(i)) => u64::try_from(i128::from(*i)).map_err(|_| bad()),
+                _ => Err(bad()),
+            };
+            rows.push(AuditRow {
+                id,
+                from: text(2)?,
+                to: text(3)?,
+                kind: text(4)?,
+                re,
+                ts: num(6)?,
+                size: num(7)?,
+            });
+        }
+        Ok(AuditWindow { rows, truncated })
+    }
+
     /// The §9.6 self-watch: re-confirm this signer's own chain, and stop signing if an admin
     /// has acted on it. Also what keeps `registry_checked_at` moving while nothing is sent.
     ///
@@ -3094,6 +3159,25 @@ impl<L: BusLink> Signer<L> {
 pub struct AuditRead {
     pub envelope: Vec<u8>,
     pub body: Option<Vec<u8>>,
+}
+
+/// A-283: one row of an `audit_window` reply: the metadata of a sent message, never its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditRow {
+    pub id: [u8; 32],
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub re: Option<[u8; 32]>,
+    pub ts: u64,
+    pub size: u64,
+}
+
+/// A-283: what `audit_window` returns: rows oldest first, and whether more matched than came back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditWindow {
+    pub rows: Vec<AuditRow>,
+    pub truncated: bool,
 }
 
 fn audit_field(v: &Value, k: i64) -> Option<&Value> {
