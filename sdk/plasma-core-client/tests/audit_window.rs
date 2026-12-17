@@ -53,7 +53,7 @@ fn a_reader_lists_metadata_oldest_first_and_the_read_is_ledgered() {
     let ids: Vec<_> = got.rows.iter().map(|r| r.id).collect();
     assert_eq!(ids, [a, b], "oldest first");
     assert_eq!(got.rows[0].from, "alice");
-    assert_eq!(got.rows[0].to, "bob");
+    assert_eq!(got.rows[0].to, "inbox:bob");
     assert_eq!(got.rows[0].kind, "fyi");
     assert!(got.rows[0].size > 0);
     assert!(got.rows[0].ts <= got.rows[1].ts);
