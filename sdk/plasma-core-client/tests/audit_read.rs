@@ -91,7 +91,7 @@ fn a_non_reader_is_refused_acl_denied_and_nothing_is_ledgered() {
     let n = ledger_len(&w);
     let all = block_on(w.link.bus.borrow().ledger.range(0, n)).unwrap();
     assert!(
-        all.iter().all(|e| !e.labels.iter().any(|l| l == "audit-read")),
+        all.iter().all(|e| !e.2.windows(10).any(|w| w == b"audit-read")),
         "a refused read left an audit-read entry"
     );
 }
