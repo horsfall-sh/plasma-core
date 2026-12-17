@@ -56,8 +56,16 @@ order, lines in order):
   **duplicate**, skipped and counted.
 - same `source_msg_id`, different `source_sha256`: a **conflict**. The first stays, the later is
   not stored, and both `(file, line, sha)` pairs go in the batch report. Nothing is merged.
-- a row with `ts` at or after the cutoff `2026-12-16T18:28:00Z`, or no usable `ts`: **refused**
-  and counted. Live Core covers that range, and the two sources must not overlap.
+- a row with `ts` at or after the cutoff `C`, or no usable `ts`: **refused** and counted. `C` is
+  **not a constant**. Audit mode was off at the 6.4 apply, so sends between 2026-12-16 18:28Z and
+  the first audited send have an envelope only and no readable body; a fixed 18:28Z cutoff would
+  lose those rows. `C` is the `ts` of the **first live audited `send` entry** in the signed ledger
+  (the first send whose envelope carries an auditor seal), read by the bus and not supplied by
+  the caller. The importer and the bus both enforce it: the bus refuses any `audit_import_put`
+  row at or after `C` (`import_after_cutoff`), whatever the file says. Until the first audited
+  send exists `C` is undefined and `put` and `seal` are refused (`import_no_cutoff`). The
+  18:28Z-to-`C` range is thus imported from the archive where the archive has it; where it has
+  no row the coverage line shows the gap (below). `C` is written in the manifest.
 - a body over the 256 KiB cap, or a row missing a field: **refused** and counted, never
   silently trimmed.
 
@@ -97,9 +105,16 @@ row_hash[i] = SHA-256(row_hash[i-1] ‖ canonical(row i))
 
 `canonical(row)` is the deterministic CBOR of every field above except `state` and `row_hash`.
 
-**Stage, then seal.** `audit_import_put` (a current admin, like `audit_key_put`) writes rows as
-`staged`; they are not readable. Reruns and resumes are free, because a staged row is keyed by
-`source_msg_id` and a repeat is the duplicate case. `audit_import_seal` (**`t` distinct admin
+**Stage, then seal.** `audit_import_put` writes rows as `staged`; they are not readable.
+**Who holds which key.** The importer Job holds **no bus key at all**. It reads the archive PVC
+and the public auditor key, and writes one **staged file** (sealed rows, manifest, chain head) to
+a scratch volume. A current admin, from an admin client, uploads that file with
+`audit_import_put` and signs with the admin key already held by that client; no admin key is
+placed in the Job, so nothing needs revoking after it. The put signature is over the file's
+manifest hash, so a swapped file is refused. Reruns and resumes are free, because a staged row is keyed by
+`source_msg_id` and a repeat is the duplicate case. `audit_import_seal` refuses, with `import_akid_stale`, any manifest whose `akid` is not the
+**current** `akid` at seal time, and `put` refuses rows sealed to another `akid` the same way (so a rotation
+between put and seal forces a re-seal of the bodies, never a mixed batch). It needs (**`t` distinct admin
 signatures**, as `audit_key_shred` has, over `["audit_import_seal", bus_id, head, manifest_hash]`)
 computes the chain over the whole staged set in the fixed order, checks the claimed head, marks
 every row `sealed`, and appends the anchor.
@@ -145,6 +160,20 @@ imported: <earliest> to <cutoff>, M rows, from K archive files, anchor #<index>,
 
 The two are never added together. Between the last imported row and the first live send the line
 shows the gap in minutes, so a hole is visible and not assumed away.
+
+## Handling notes (red-keep round 1)
+
+- **Who rechecks file hashes:** the admin client recomputes each `source_sha256` and the manifest
+  hash from the staged file and the archive before signing the put, and `seal` signers do the
+  same against the manifest; the bus checks the chain, not the archive, since it cannot see it.
+- **No plaintext on disk or in logs:** the importer streams each body into the seal and writes
+  only ciphertext to the staged file; its logs hold counts, file names and line numbers, never a
+  body, `ask` or `order` text; no temp file holds plaintext.
+- **`peer` for imported rows:** the `audit-read` entry's `peer` is the row's `to` (as a label
+  only, never a verified identity); `msg` is the `import_id`.
+- **`audit_window` reply:** imported rows come under a **new top-level reply key**
+  (`imported`, a separate array) and do not appear in the live `rows` array, so a client that
+  knows only live rows ignores them.
 
 ## Threats
 

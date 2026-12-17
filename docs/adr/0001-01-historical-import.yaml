@@ -22,7 +22,10 @@ sources: [A-283, "order e0d8e4380635", A-200, "docs/design/a283-historical-impor
 spec:
   - An imported record MUST be kept in the import store and MUST NOT be written to the signed ledger or to the envelope blob store.
   - Every imported record MUST carry origin imported, its source file, source line and source SHA-256, and MUST NOT carry or be given a sender signature.
-  - The importer MUST refuse any archive row with a timestamp at or after the cutoff 2026-12-16T18:28:00Z, and MUST count every refused row.
+  - The cutoff MUST be the ts of the first live audited send entry in the signed ledger, MUST NOT be a caller-supplied or fixed value, and the bus MUST refuse any put row at or after it and refuse put and seal while it is undefined.
+  - The importer MUST count every refused row and MUST hold no bus key; an admin client MUST upload its staged file with audit_import_put.
+  - audit_import_put and audit_import_seal MUST be refused with import_akid_stale when the manifest akid is not the current akid.
+  - The audit_window reply MUST carry imported rows under a separate top-level key, not in the live rows array.
   - The importer MUST dedupe by the archive msg_id, MUST keep the first of two rows that differ and MUST list both in the batch report.
   - Each imported body MUST be sealed to the current auditor public key with a label and aad that bind it to its import_id, and the bus MUST NOT hold the seed or open it.
   - audit_import_put MUST come from a current admin and MUST leave rows staged, and the bus MUST NOT serve a staged row.
