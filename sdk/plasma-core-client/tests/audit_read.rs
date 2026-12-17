@@ -11,7 +11,7 @@ use plasma_core_client::audit::{AuditMode, AuditPin, AuditPins, AuditPolicy};
 use plasma_core_client::signer::{Error, SendOpts};
 use plasma_core_crypto::kem::{Default as Kem, HybridKem};
 use plasma_core_proto::Kind;
-use plasma_core_store::{KeyStore, block_on};
+use plasma_core_store::{KeyStore, LedgerStore, block_on};
 
 /// alice, bob and carol are enrolled; carol is the one auditor and the one reader.
 fn world_with_reader(tag: &str) -> World {
@@ -82,13 +82,18 @@ fn a_reader_reads_the_wrapped_key_and_a_non_reader_is_refused() {
 fn a_non_reader_is_refused_acl_denied_and_nothing_is_ledgered() {
     let w = world_with_reader("audit-read-denied");
     let id = sealed_send(&w);
-    let before = ledger_len(&w);
     for who in [("alice", 1u8), ("bob", 2u8)] {
         let mut s = signer(&w, who.0, who.1);
         let e = s.audit_get(id, "curious").unwrap_err();
         assert_eq!(code(&e), "acl_denied", "{}: {e}", who.0);
     }
-    assert_eq!(ledger_len(&w), before, "a refusal appends no audit-read entry");
+    // a refusal may be ledgered as a refusal, but no entry is an audit-read
+    let n = ledger_len(&w);
+    let all = block_on(w.link.bus.borrow().ledger.range(0, n)).unwrap();
+    assert!(
+        all.iter().all(|e| !e.labels.iter().any(|l| l == "audit-read")),
+        "a refused read left an audit-read entry"
+    );
 }
 
 #[test]

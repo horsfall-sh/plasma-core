@@ -43,7 +43,12 @@ fn a_non_reader_is_refused_acl_denied_and_gets_no_bytes() {
         ("bus_audit_key_get", json!({"akid": "a1".repeat(16)})),
     ] {
         let r = call(&mut svc, name, args);
-        assert_eq!(r["error"]["data"], json!("acl_denied"), "{name}: {r}");
-        assert!(r.get("result").is_none(), "{name} returned a result: {r}");
+        assert_eq!(r["result"]["isError"], json!(true), "{name}: {r}");
+        assert_eq!(
+            r["result"]["structuredContent"]["error"],
+            json!("acl_denied"),
+            "{name}: {r}"
+        );
+        assert!(!r.to_string().contains("envelope_hex"), "{name} returned bytes: {r}");
     }
 }
