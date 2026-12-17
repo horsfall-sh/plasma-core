@@ -49,6 +49,7 @@ pub fn body_aad(import_id: &[u8; 32], source_sha256: &[u8; 32]) -> Result<Vec<u8
         Value::Bytes(import_id.to_vec()),
         Value::Bytes(source_sha256.to_vec()),
     ]))
+    .map_err(Error::from)
 }
 
 /// One staged or sealed row. `ts` is the archive's claim, never a witnessed time.
@@ -101,7 +102,7 @@ impl ImportRow {
 
     /// The deterministic encoding: what the chain hashes and what the bus stores.
     pub fn canonical(&self) -> Result<Vec<u8>, Error> {
-        canonical::encode(&self.to_value())
+        canonical::encode(&self.to_value()).map_err(Error::from)
     }
 
     /// Parse a stored or uploaded row, strictly: deterministic CBOR, exactly the fifteen keys,
@@ -270,7 +271,7 @@ impl Manifest {
     }
 
     pub fn canonical(&self) -> Result<Vec<u8>, Error> {
-        canonical::encode(&self.to_value())
+        canonical::encode(&self.to_value()).map_err(Error::from)
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
@@ -332,6 +333,7 @@ pub fn seal_signed(bus_id: &str, head: &[u8; 32], manifest_hash: &[u8; 32]) -> R
         Value::Bytes(head.to_vec()),
         Value::Bytes(manifest_hash.to_vec()),
     ]))
+    .map_err(Error::from)
 }
 
 // ---- blob-store keys: each is a hash under its own domain, so none can meet a message id ----
