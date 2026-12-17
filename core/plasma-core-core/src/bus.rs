@@ -5236,6 +5236,7 @@ mod tests {
             assert!(r.ok, "{r:?}");
             let (r, id2) = t.send(direct(), 3).await;
             assert!(r.ok, "{r:?}");
+            const END: u64 = T0 as u64 + 10;
             let win = |since: u64, until: u64, max: u64, reason: &str| Args::AuditWindow {
                 since,
                 until,
@@ -5243,13 +5244,13 @@ mod tests {
                 reason: reason.into(),
             };
 
-            let req = request(&t.dave, win(0, T0 + 10, 10, "incident 7"), 4, T0);
+            let req = request(&t.dave, win(0, END, 10, "incident 7"), 4, T0);
             refused_with(&t.op("audit_window", req, T0).await, "acl_denied");
-            let req = request(&t.b, win(0, T0 + 10, 10, "mine"), 5, T0);
+            let req = request(&t.b, win(0, END, 10, "mine"), 5, T0);
             refused_with(&t.op("audit_window", req, T0).await, "acl_denied");
-            let req = request(&t.carol, win(0, T0 + 10, 10, " "), 6, T0);
+            let req = request(&t.carol, win(0, END, 10, " "), 6, T0);
             refused_with(&t.op("audit_window", req, T0).await, "bad_header");
-            let req = request(&t.carol, win(0, T0 + 10, 0, "x"), 7, T0);
+            let req = request(&t.carol, win(0, END, 0, "x"), 7, T0);
             refused_with(&t.op("audit_window", req, T0).await, "bad_header");
             let req = request(&t.carol, win(9, 3, 10, "x"), 8, T0);
             refused_with(&t.op("audit_window", req, T0).await, "bad_header");
@@ -5261,7 +5262,7 @@ mod tests {
                 "no read yet"
             );
 
-            let req = request(&t.carol, win(0, T0 + 10, 10, "incident 7"), 9, T0);
+            let req = request(&t.carol, win(0, END, 10, "incident 7"), 9, T0);
             let r = t.op("audit_window", req, T0).await;
             assert!(r.ok, "{r:?}");
             let Value::Map(m) = &r.body else { panic!("{r:?}") };
@@ -5283,7 +5284,7 @@ mod tests {
             assert!(t.bus.blobs.get(&kept).await.unwrap().is_some(), "and kept");
 
             // a cap of one cuts the list and says so
-            let req = request(&t.carol, win(0, T0 + 10, 1, "incident 7"), 10, T0);
+            let req = request(&t.carol, win(0, END, 1, "incident 7"), 10, T0);
             let r = t.op("audit_window", req, T0).await;
             assert!(r.ok, "{r:?}");
             let Value::Map(m) = &r.body else { panic!("{r:?}") };
@@ -7279,7 +7280,7 @@ mod tests {
             // carol rotates her signing key (subject + two admins); the old kid is retired at ts
             let c2 = ident("carol", 33);
             let head = registry::entry_hash(&e);
-            let pop = make_pop(&c2.sk, "carol", &c2.kid, &kid_of(&c.kem_cose), T0 + 10, BUS).unwrap();
+            let pop = make_pop(&c2.sk, "carol", &c2.kid, &kid_of(&c.kem_cose), END, BUS).unwrap();
             let rot = RegEntry {
                 op: RegOp::RotateSig,
                 subject: "carol".into(),
@@ -9412,9 +9413,7 @@ mod tests {
                 .await;
             assert!(r.ok);
             // bob picks up everything but the first, acks one and defers one
-            let p = bus
-                .handle("pickup", &pickup_req(&b, 8, 10, T0 + 10), T0 + 10, "t")
-                .await;
+            let p = bus.handle("pickup", &pickup_req(&b, 8, 10, T0 + 10), END, "t").await;
             assert_eq!(pickup_items(&p).len(), 4);
             let ak = Args::Ack {
                 channel: Channel::Inbox,
@@ -9838,9 +9837,7 @@ mod tests {
             let b = ident("bob", 2);
             let mut bus = bus(&[&a, &b]).await;
             let q = send_work(&mut bus, &a, 1, T0).await;
-            let p = bus
-                .handle("pickup", &pickup_req(&b, 8, 10, T0 + 10), T0 + 10, "t")
-                .await;
+            let p = bus.handle("pickup", &pickup_req(&b, 8, 10, T0 + 10), END, "t").await;
             assert_eq!(pickup_items(&p).len(), 1);
             let ak = Args::Ack {
                 channel: Channel::Inbox,
