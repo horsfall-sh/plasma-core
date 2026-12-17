@@ -289,8 +289,7 @@ pub fn plan(files: &[PathBuf], cutoff: u64) -> Result<Plan, String> {
         }
     }
     // the fixed order: (ts, file name, line); files were read in name order so file index orders names
-    p.kept
-        .sort_by(|a, b| (a.meta.ts, a.file, a.line).cmp(&(b.meta.ts, b.file, b.line)));
+    p.kept.sort_by_key(|a| (a.meta.ts, a.file, a.line));
     Ok(p)
 }
 

@@ -413,7 +413,6 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         let anchor = match self
             .append(now, Ev::Registry, &auth.caller, "ok", |e| {
                 e.ref_ = Some(mh);
-                e.count = Some(count);
                 e.labels = vec!["import-batch".into()];
             })
             .await

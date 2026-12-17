@@ -131,7 +131,7 @@ the stale ones, and `seal` walks only the new manifest's positions. The stale ro
 (no sealed manifest points at them) and are never served.
 
 **The anchor** is one `ev = registry` entry, labelled `import-batch`, with `ref = manifest_hash`
-and `count` = rows sealed. It adds no event kind and no entry field (the parent ADR's rule,
+(the rows sealed are the manifest's `count`: the ledger allows an entry `count` only on `deny_summary` and `checkpoint`, found by the first build test). It adds no event kind and no entry field (the parent ADR's rule,
 and readers built today keep working). The manifest, stored beside the rows, names: the chain
 head, each source file with its SHA-256 and row counts, the cutoff, the `akid`, and the six counts
 above. The anchor is witnessed by the next checkpoint like any entry, so the batch cannot be
