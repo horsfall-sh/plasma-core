@@ -5349,7 +5349,7 @@ mod tests {
                 (last.ev, last.labels.as_slice()),
                 (Ev::Registry, ["import-batch".to_string()].as_slice())
             );
-            assert_eq!((last.ref_, last.count), (Some(mh), Some(3)));
+            assert_eq!((last.ref_, last.count), (Some(mh), None));
 
             // sealed: the same seal again is a no-op, another batch is refused
             let req = request(&t.a, seal(head, vec![s0, s1]), 13, T0);
