@@ -21,6 +21,8 @@ import json
 import os
 import re
 import subprocess
+import tempfile
+import threading
 
 MAX_OUT = 20000
 PATCH_MAX = 2_000_000    # bytes; a bigger patch is refused, not cut (a cut patch does not apply)
@@ -206,20 +208,32 @@ class Workspace:
 
     def _git_capped(self, cap, *args):
         """`_git`, but the output is read through a pipe and stops one byte past `cap`: a huge
-        range cannot fill the agent's memory before the size check. Returns at most cap+1 bytes."""
+        range cannot fill the agent's memory before the size check. Returns at most cap+1 bytes.
+        A timer kills a git that hangs or stalls, so the read ends and `self.timeout` holds."""
         env = {k: os.environ[k] for k in SAFE_ENV if k in os.environ}
-        with subprocess.Popen(["git", *args], cwd=self.root, env=env, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL) as p:
+        with tempfile.TemporaryFile() as err, subprocess.Popen(
+                ["git", *args], cwd=self.root, env=env, stdout=subprocess.PIPE,
+                stderr=err, stdin=subprocess.DEVNULL) as p:
+            fired = []
+
+            def expire():
+                fired.append(True)
+                p.kill()
+            timer = threading.Timer(self.timeout, expire)
+            timer.start()
             try:
                 out = p.stdout.read(cap + 1)
                 if len(out) > cap:
                     p.kill()
-                p.wait(timeout=self.timeout)
-            except subprocess.TimeoutExpired:
-                p.kill()
+                p.wait()
+            finally:
+                timer.cancel()
+            if fired:
                 raise ToolError(f"git {args[0]} timed out after {self.timeout}s")
             if len(out) <= cap and p.returncode != 0:
-                raise ToolError(f"git {args[0]} failed: exit {p.returncode}")
+                err.seek(0)
+                tail = err.read(500).decode(errors="replace").strip()
+                raise ToolError(f"git {args[0]} failed: exit {p.returncode}: {tail}")
         return out
 
     def op_mark(self):

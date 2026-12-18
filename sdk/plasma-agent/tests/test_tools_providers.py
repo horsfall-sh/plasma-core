@@ -431,6 +431,22 @@ class PatchOutTest(unittest.TestCase):
         with self.assertRaises(Exception):
             self.ws._git_capped(10_000, "cat-file", "-p", "no-such-rev")
 
+    def test_capped_git_read_is_killed_when_git_hangs(self):
+        import stat
+        from unittest import mock
+        from plasma_agent import tools
+        bindir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bindir, True)
+        fake = os.path.join(bindir, "git")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\nexec sleep 30\n")
+        os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
+        self.ws.timeout = 1
+        with mock.patch.dict(os.environ, {"PATH": bindir + os.pathsep + os.environ["PATH"]}):
+            with self.assertRaises(tools.ToolError) as cm:
+                self.ws._git_capped(100, "format-patch")
+        self.assertIn("timed out", str(cm.exception))
+
     def test_merge_in_range_is_refused(self):
         base = self.ws.op("mark")[0]
         self.run_ok("git", "switch", "-q", "-c", "side")
