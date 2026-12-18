@@ -55,7 +55,7 @@ order, lines in order):
 - same `source_msg_id`, same `source_sha256` (a nightly file that overlaps the previous one): a
   **duplicate**, skipped and counted.
 - same `source_msg_id`, different `source_sha256`: a **conflict**. The first stays, the later is
-  not stored, and both `(file, line, sha)` pairs go in the batch report. Nothing is merged.
+  not stored, and both `(file, line, sha)` pairs go in the batch report (one `conflict_with` note for the kept row, one `conflict` note for the dropped row, each with the sha-256 of its line). Nothing is merged.
 - a row with `ts` at or after the cutoff `C`, or no usable `ts`: **refused** and counted. `C` is
   **not a constant**. Audit mode was off at the 6.4 apply, so sends between 2026-12-16 18:28Z and
   the first audited send have an envelope only and no readable body; a fixed 18:28Z cutoff would
@@ -114,8 +114,7 @@ and the public auditor key, and writes one **staged file** (sealed rows, manifes
 a scratch volume. A current admin, from an admin client, uploads that file with
 `audit_import_put` and signs with the admin key already held by that client; no admin key is
 placed in the Job, so nothing needs revoking after it. The put signature is over the file's
-manifest hash, so a swapped file is refused. Reruns and resumes are free, because a staged row is keyed by
-`source_msg_id` and a repeat is the duplicate case. `audit_import_seal` refuses, with `import_akid_stale`, any manifest whose `akid` is not the
+manifest hash, so a swapped file is refused. Sending the same staged file again is free: a row is keyed by `(manifest_hash, import_id)` and a repeat carries the same bytes. `audit_import_seal` refuses, with `import_akid_stale`, any manifest whose `akid` is not the
 **current** `akid` at seal time, and `put` refuses rows sealed to another `akid` the same way (so a rotation
 between put and seal forces a re-seal of the bodies, never a mixed batch).
 
@@ -124,9 +123,8 @@ between put and seal forces a re-seal of the bodies, never a mixed batch).
 recomputes the chain over the whole staged set in the fixed order, checks that it equals the claimed
 head, marks every row `sealed`, and appends the anchor.
 
-**Rotation and re-seal.** A staged row is keyed by `(import_id, akid)`, so a row sealed to a stale
-`akid` is never reached by a manifest for the current one: the dedupe rule sees only rows of the same
-`akid`. After a rotation the importer runs again against the new key, `put` stores the new rows beside
+**Rotation and re-seal.** A staged row is keyed by `(manifest_hash, import_id)`, and the `akid` is in the manifest, so a row sealed to a stale
+`akid` is never reached by a manifest for the current one. After a rotation the importer runs again against the new key, `put` stores the new rows beside
 the stale ones, and `seal` walks only the new manifest's positions. The stale rows stay unreadable
 (no sealed manifest points at them) and are never served.
 
@@ -215,7 +213,7 @@ What the build did differently from the sketch above, so the record matches the 
 
 - **Storage.** Rows, positions, the manifest and the sealed record live in the existing blob store
   under domain-separated keys (`row_key`, `position_key`, `manifest_key`, `sealed_key`), not a new
-  `import_rows` store. The blob store is write-once, which is why the row key carries the `akid`.
+  `import_rows` store. The blob store is write-once, which is why the row key carries the manifest hash: every stage seals the bodies afresh, so a re-stage after an upload that broke off is a new manifest and never meets the earlier partial rows as a `conflict`.
   A row is reachable only through the sealed manifest's position index, so an unsealed or stale row
   cannot be read, and `audited_message` needs a ledgered `send`, so no import can be served as an envelope.
 - **Rows carry `seq`**, their 0-based chain position, so the seal can walk `0..count` without a scan.
@@ -240,3 +238,11 @@ What the build did differently from the sketch above, so the record matches the 
 
 For red-keep: the delta `docs/adr/0001-01-historical-import.yaml` alters one parent MUST (the strict
 `audit_get` lookup) and adds the rest.
+- **Fix 1 (after the adversarial review).** The importer applies the bus's label rule (`from`, `to`,
+  `kind`: printable ASCII, 1 to 128 bytes) and counts a failing line as `refused_bad`; the rule is one
+  function, `plasma_core_proto::import::label_ok`. The row key is `(manifest_hash, import_id)`. A conflict
+  report carries both rows with their line shas. `audit_import_put` checks the whole batch (parse,
+  key, cutoff, labels, a repeated position or id, a different row already staged) before it writes any
+  row. `audit_import_seal` checks the signature threshold before it answers `import_sealed` or the repeat
+  anchor. `parse_rfc3339` rejects an hour above 23, a minute above 59, a second above 60 and an offset
+  outside `±23:59`.

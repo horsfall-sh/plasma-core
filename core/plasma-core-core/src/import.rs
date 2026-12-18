@@ -13,7 +13,7 @@
 use crate::bus::{Bus, Response, int, store_err};
 use ciborium::Value;
 use plasma_core_proto::header::Header;
-use plasma_core_proto::import::{self, ImportRow, Manifest};
+use plasma_core_proto::import::{self, ImportRow, Manifest, label_ok};
 use plasma_core_proto::ledger::{self, Ev};
 use plasma_core_proto::message::parse_envelope;
 use plasma_core_proto::request::Args;
@@ -24,11 +24,6 @@ use plasma_core_store::{BlobStore, CounterStore, LedgerStore, PayloadStore, Queu
 const IMPORT_WINDOW_SCAN: u64 = 20_000;
 /// The most imported rows one `audit_window` returns.
 const IMPORT_WINDOW_MAX: usize = 500;
-
-/// A label field of a row (`from`, `to`, `kind`): printable ASCII, 1 to 128 bytes.
-fn label_ok(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
-}
 
 /// A sealed batch, as `audit_get` and `audit_window` read it.
 pub(crate) struct Sealed {
@@ -130,7 +125,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
     }
 
     /// The row at chain position `seq` of `manifest_hash`, or a damaged-store refusal.
-    async fn import_row_at(&self, manifest_hash: &[u8; 32], akid: &[u8; 16], seq: u64) -> Result<ImportRow, Response> {
+    async fn import_row_at(&self, manifest_hash: &[u8; 32], seq: u64) -> Result<ImportRow, Response> {
         let damaged = || Response::error("not_found", "import: a staged row is missing", None);
         let Some(id) = self
             .blobs
@@ -141,7 +136,12 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             return Err(damaged());
         };
         let id: [u8; 32] = id.as_slice().try_into().map_err(|_| damaged())?;
-        let Some(bytes) = self.blobs.get(&import::row_key(&id, akid)).await.map_err(store_err)? else {
+        let Some(bytes) = self
+            .blobs
+            .get(&import::row_key(manifest_hash, &id))
+            .await
+            .map_err(store_err)?
+        else {
             return Err(damaged());
         };
         ImportRow::parse(&bytes).map_err(|_| damaged())
@@ -215,7 +215,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 )
                 .await;
         }
-        let mut stored = 0u64;
+        // validate the whole batch before one byte is written: a refusal leaves nothing behind
+        let mut parsed: Vec<ImportRow> = Vec::with_capacity(rows.len());
         for raw in rows {
             let Ok(row) = ImportRow::parse(raw) else {
                 return self
@@ -247,15 +248,32 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                     .deny(auth, "bad_header", "audit_import_put: a row field is out of range", now)
                     .await;
             }
-            let key = import::row_key(&row.import_id, &row.akid);
-            match self.blobs.get(&key).await {
+            if parsed.iter().any(|p| p.seq == row.seq || p.import_id == row.import_id) {
+                return self
+                    .deny(
+                        auth,
+                        "bad_header",
+                        "audit_import_put: a position or an import id repeats in the batch",
+                        now,
+                    )
+                    .await;
+            }
+            match self.blobs.get(&import::row_key(&mh, &row.import_id)).await {
                 Err(e) => return store_err(e),
                 Ok(Some(old)) if old != *raw => {
                     return Response::error("conflict", "audit_import_put: a different row is staged", None);
                 }
                 Ok(_) => {}
             }
-            if let Err(e) = self.blobs.put(key, raw.clone(), None).await {
+            parsed.push(row);
+        }
+        let mut stored = 0u64;
+        for (row, raw) in parsed.iter().zip(rows) {
+            if let Err(e) = self
+                .blobs
+                .put(import::row_key(&mh, &row.import_id), raw.clone(), None)
+                .await
+            {
                 return store_err(e);
             }
             if let Err(e) = self
@@ -290,26 +308,6 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         else {
             unreachable!()
         };
-        match self.import_sealed().await {
-            Err(r) => return r,
-            Ok(Some(s)) if s.manifest_hash == *manifest_hash => {
-                return Response::result(Value::Map(vec![
-                    (int(1), int(s.anchor as i128)),
-                    (int(2), int(s.manifest.count as i128)),
-                ]));
-            }
-            Ok(Some(_)) => {
-                return self
-                    .deny(
-                        auth,
-                        "import_sealed",
-                        "audit_import_seal: a batch is already sealed",
-                        now,
-                    )
-                    .await;
-            }
-            Ok(None) => {}
-        }
         let signed = match import::seal_signed(&self.cfg.bus_id, head, manifest_hash) {
             Ok(b) => b,
             Err(e) => return Response::error("bad_header", &e.to_string(), None),
@@ -329,6 +327,26 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             return self
                 .deny(auth, "threshold", "audit_import_seal: too few admin signatures", now)
                 .await;
+        }
+        match self.import_sealed().await {
+            Err(r) => return r,
+            Ok(Some(s)) if s.manifest_hash == *manifest_hash => {
+                return Response::result(Value::Map(vec![
+                    (int(1), int(s.anchor as i128)),
+                    (int(2), int(s.manifest.count as i128)),
+                ]));
+            }
+            Ok(Some(_)) => {
+                return self
+                    .deny(
+                        auth,
+                        "import_sealed",
+                        "audit_import_seal: a batch is already sealed",
+                        now,
+                    )
+                    .await;
+            }
+            Ok(None) => {}
         }
         let cutoff = match self.import_cutoff().await {
             Err(r) => return r,
@@ -377,7 +395,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         let mut chain: Option<[u8; 32]> = None;
         let mut last_ts = 0u64;
         for seq in 0..m.count {
-            let row = match self.import_row_at(manifest_hash, &m.akid, seq).await {
+            let row = match self.import_row_at(manifest_hash, seq).await {
                 Ok(r) => r,
                 Err(r) => return r,
             };
@@ -439,7 +457,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         };
         let Some(bytes) = self
             .blobs
-            .get(&import::row_key(id, &sealed.manifest.akid))
+            .get(&import::row_key(&sealed.manifest_hash, id))
             .await
             .map_err(store_err)?
         else {
@@ -510,12 +528,12 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         let Some(s) = self.import_sealed().await? else {
             return Ok(None);
         };
-        let (mh, akid, count) = (s.manifest_hash, s.manifest.akid, s.manifest.count);
+        let (mh, count) = (s.manifest_hash, s.manifest.count);
         // rows are in ts order: the first position with ts >= since
         let (mut lo, mut hi) = (0u64, count);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if self.import_row_at(&mh, &akid, mid).await?.ts < since {
+            if self.import_row_at(&mh, mid).await?.ts < since {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -525,7 +543,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         let stop = count.min(lo + IMPORT_WINDOW_SCAN);
         let (mut rows, mut truncated, mut at) = (Vec::new(), false, lo);
         while at < stop {
-            let row = self.import_row_at(&mh, &akid, at).await?;
+            let row = self.import_row_at(&mh, at).await?;
             if row.ts > until {
                 break;
             }
@@ -542,8 +560,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         if at == stop && stop < count && rows.len() < max {
             truncated = true;
         }
-        let earliest = self.import_row_at(&mh, &akid, 0).await?.ts;
-        let latest = self.import_row_at(&mh, &akid, count - 1).await?.ts;
+        let earliest = self.import_row_at(&mh, 0).await?.ts;
+        let latest = self.import_row_at(&mh, count - 1).await?.ts;
         let coverage = Value::Map(vec![
             (int(1), int(count as i128)),
             (int(2), int(s.anchor as i128)),

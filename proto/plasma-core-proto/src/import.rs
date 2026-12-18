@@ -22,6 +22,12 @@ pub const MAX_IMPORT_ROWS: u64 = 10_000_000;
 /// The constant every imported record carries.
 pub const ORIGIN: &str = "imported";
 
+/// A label field of a row (`from`, `to`, `kind`): printable ASCII, 1 to 128 bytes. The importer
+/// and the bus apply the same rule, so the importer refuses a line the bus would refuse.
+pub fn label_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+}
+
 fn bad(what: &str) -> Error {
     Error::BadHeader(format!("import: {what}"))
 }
@@ -346,11 +352,13 @@ fn keyed(domain: &str, parts: &[&[u8]]) -> [u8; 32] {
     sha256(&d)
 }
 
-/// Where a row is kept. The auditor key id is in the key, so rows sealed to a stale key and rows
-/// sealed to the current one never meet: a blob put is write-once, and a re-seal after a rotation
-/// stores new rows beside the old ones, which no manifest of the current key reaches.
-pub fn row_key(import_id: &[u8; 32], akid: &[u8; 16]) -> [u8; 32] {
-    keyed("plasma-core/1/import-row/", &[import_id, akid])
+/// Where a row is kept: under its manifest hash and its import id. A blob put is write-once, and
+/// a re-stage seals every body afresh (new ephemeral seeds), so it makes a new manifest hash and
+/// new keys: an upload that broke off leaves rows nothing reaches, and the re-stage never meets
+/// them as a `conflict`. The same manifest sent again carries the same rows and stores nothing new.
+/// The key id is in the manifest, so a re-seal after a rotation is a new manifest as well.
+pub fn row_key(manifest_hash: &[u8; 32], import_id: &[u8; 32]) -> [u8; 32] {
+    keyed("plasma-core/1/import-row/", &[manifest_hash, import_id])
 }
 
 /// Where a manifest is kept.
@@ -440,8 +448,8 @@ mod tests {
     fn the_keys_are_distinct() {
         let (id, mh) = ([1u8; 32], [1u8; 32]);
         let keys = [
-            row_key(&id, &[2; 16]),
-            row_key(&id, &[3; 16]),
+            row_key(&mh, &id),
+            row_key(&[3; 32], &id),
             manifest_key(&mh),
             position_key(&mh, 0),
             position_key(&mh, 1),

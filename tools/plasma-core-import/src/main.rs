@@ -60,7 +60,10 @@ fn main() {
         println!("file {name} rows {rows}");
     }
     for n in &p.notes {
-        println!("note {} {}:{}", n.what, n.file, n.line);
+        match n.sha {
+            Some(h) => println!("note {} {}:{} sha256 {}", n.what, n.file, n.line, hex::encode(h)),
+            None => println!("note {} {}:{}", n.what, n.file, n.line),
+        }
     }
     if dry {
         println!("dry run: nothing written, nothing sealed");

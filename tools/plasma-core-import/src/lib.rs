@@ -17,7 +17,7 @@ use plasma_core_crypto::kem::{Default as Kem, ESEED_LEN};
 use plasma_core_crypto::seal::seal;
 use plasma_core_crypto::{canonical, sha256};
 use plasma_core_proto::import::{
-    ImportRow, MAX_IMPORT_BODY, MAX_IMPORT_ROWS, Manifest, body_aad, body_info, chain_next, import_id,
+    ImportRow, MAX_IMPORT_BODY, MAX_IMPORT_ROWS, Manifest, body_aad, body_info, chain_next, import_id, label_ok,
 };
 use plasma_core_proto::registry::{cose_key_xwing, kid_of, parse_xwing};
 
@@ -67,6 +67,8 @@ pub struct Note {
     pub what: &'static str,
     pub file: String,
     pub line: u64,
+    /// The sha-256 of the raw line, named for a conflict (both rows) so an operator can tell them apart.
+    pub sha: Option<[u8; 32]>,
 }
 
 /// The result of the first pass: what would be stored, and the six counts.
@@ -92,7 +94,12 @@ pub fn parse_rfc3339(s: &str) -> Option<u64> {
     }
     let n = |r: std::ops::Range<usize>| -> Option<i64> { s.get(r)?.parse::<i64>().ok() };
     let (y, mo, d, h, mi, se) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+    if !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&mi)
+        || !(0..=60).contains(&se)
+    {
         return None;
     }
     let mut i = 19;
@@ -110,6 +117,9 @@ pub fn parse_rfc3339(s: &str) -> Option<u64> {
         b'Z' | b'z' if i + 1 == b.len() => 0,
         b'+' | b'-' if i + 6 == b.len() && b[i + 3] == b':' => {
             let (oh, om) = (n(i + 1..i + 3)?, n(i + 4..i + 6)?);
+            if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+                return None;
+            }
             let v = oh * 3600 + om * 60;
             if b[i] == b'+' { v } else { -v }
         }
@@ -172,6 +182,10 @@ pub fn parse_line(raw: &[u8]) -> Result<(Meta, Vec<u8>), Refusal> {
     let from = text_of(o.get("from")).ok_or(Refusal::Bad)?;
     let to = text_of(o.get("to")).ok_or(Refusal::Bad)?;
     let kind = text_of(o.get("kind")).ok_or(Refusal::Bad)?;
+    // the bus refuses a row whose from, to or kind is not a label: refuse it here, counted
+    if !(label_ok(&from) && label_ok(&to) && label_ok(&kind)) {
+        return Err(Refusal::Bad);
+    }
     let source_msg_id = text_of(o.get("msg_id")).ok_or(Refusal::Bad)?;
     let order = opt_text(o.get("order").or_else(|| o.get("order_id")))?;
     let ask = opt_text(o.get("ask"))?;
@@ -217,7 +231,8 @@ fn file_name(p: &Path) -> String {
 /// First pass: dedupe, refuse, count. Holds no body.
 pub fn plan(files: &[PathBuf], cutoff: u64) -> Result<Plan, String> {
     let mut p = Plan::default();
-    let mut seen: HashMap<String, [u8; 32]> = HashMap::new();
+    // first sighting of each source id: (file name, line, sha)
+    let mut seen: HashMap<String, (String, u64, [u8; 32])> = HashMap::new();
     for (fi, path) in files.iter().enumerate() {
         let name = file_name(path);
         let mut rd = BufReader::new(File::open(path).map_err(|e| format!("{name}: {e}"))?);
@@ -244,6 +259,7 @@ pub fn plan(files: &[PathBuf], cutoff: u64) -> Result<Plan, String> {
                     what,
                     file: name.clone(),
                     line,
+                    sha: None,
                 });
             };
             match parse_line(raw) {
@@ -261,14 +277,27 @@ pub fn plan(files: &[PathBuf], cutoff: u64) -> Result<Plan, String> {
                         p.counts[REFUSED_LATE] += 1;
                         note(&mut p, "refused_late");
                     } else if let Some(prev) = seen.get(&meta.source_msg_id) {
-                        if *prev == sha {
+                        if prev.2 == sha {
                             p.counts[DUPLICATE] += 1;
                         } else {
+                            // name both rows: the kept one and this one, each by file, line and sha
                             p.counts[CONFLICT] += 1;
-                            note(&mut p, "conflict");
+                            let (pf, pl, ps) = (prev.0.clone(), prev.1, prev.2);
+                            p.notes.push(Note {
+                                what: "conflict_with",
+                                file: pf,
+                                line: pl,
+                                sha: Some(ps),
+                            });
+                            p.notes.push(Note {
+                                what: "conflict",
+                                file: name.clone(),
+                                line,
+                                sha: Some(sha),
+                            });
                         }
                     } else {
-                        seen.insert(meta.source_msg_id.clone(), sha);
+                        seen.insert(meta.source_msg_id.clone(), (name.clone(), line, sha));
                         p.counts[STORED] += 1;
                         rows += 1;
                         p.kept.push(Kept {
@@ -434,6 +463,12 @@ mod tests {
         assert_eq!(parse_rfc3339("2026-12-16T13:28:00-05:00"), Some(1_797_445_680));
         assert_eq!(parse_rfc3339("2026-12-16T18:28:00.250Z"), Some(1_797_445_680));
         assert_eq!(parse_rfc3339("nope"), None);
+        // out-of-range clock fields and offsets are no time
+        assert_eq!(parse_rfc3339("2026-12-16T24:00:00Z"), None);
+        assert_eq!(parse_rfc3339("2026-12-16T12:60:00Z"), None);
+        assert_eq!(parse_rfc3339("2026-12-16T12:00:61Z"), None);
+        assert_eq!(parse_rfc3339("2026-12-16T12:00:00+24:00"), None);
+        assert_eq!(parse_rfc3339("2026-12-16T12:00:00+05:60"), None);
         let v: serde_json::Value = serde_json::json!(1_797_445_680_000u64);
         assert_eq!(ts_of(&v), Some(1_797_445_680));
     }
@@ -474,6 +509,41 @@ mod tests {
             p.notes
                 .iter()
                 .any(|n| n.what == "conflict" && n.file == "b.jsonl" && n.line == 1)
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_label_the_bus_would_refuse_is_refused_here() {
+        let mk = |from: &str, to: &str, kind: &str| {
+            serde_json::json!({"ts": 5, "from": from, "to": to, "kind": kind, "msg_id": "m", "body": "b"}).to_string()
+        };
+        assert!(parse_line(mk("a", "b", "c").as_bytes()).is_ok());
+        assert_eq!(
+            parse_line(mk("a\u{e9}", "b", "c").as_bytes()).unwrap_err(),
+            Refusal::Bad
+        );
+        assert_eq!(parse_line(mk("a", "b\tx", "c").as_bytes()).unwrap_err(), Refusal::Bad);
+        assert_eq!(
+            parse_line(mk("a", "b", &"k".repeat(129)).as_bytes()).unwrap_err(),
+            Refusal::Bad
+        );
+    }
+
+    #[test]
+    fn a_conflict_names_both_rows_with_their_shas() {
+        let a = vec![line("10", "m1", "first")];
+        let b = vec![line("20", "m1", "second")];
+        let (d, files) = dir("conf", &[("a.jsonl", a.clone()), ("b.jsonl", b.clone())]);
+        let p = plan(&files, 100).unwrap();
+        assert_eq!(p.counts[CONFLICT], 1);
+        let sha_of = |l: &String| Some(sha256(l.as_bytes()));
+        let kept = p.notes.iter().find(|n| n.what == "conflict_with").unwrap();
+        let dropped = p.notes.iter().find(|n| n.what == "conflict").unwrap();
+        assert_eq!((kept.file.as_str(), kept.line, kept.sha), ("a.jsonl", 1, sha_of(&a[0])));
+        assert_eq!(
+            (dropped.file.as_str(), dropped.line, dropped.sha),
+            ("b.jsonl", 1, sha_of(&b[0]))
         );
         let _ = std::fs::remove_dir_all(d);
     }
