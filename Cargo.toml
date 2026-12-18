@@ -15,6 +15,7 @@ members = [
   "store/plasma-core-store-turso",
   "tools/plasma-core-checkpoint",
   "tools/plasma-core-audit-mint",
+  "tools/plasma-core-import",
   "tools/plasma-core-smoke",
   "tools/plasma-core-witness",
   "conformance/gen-topics",

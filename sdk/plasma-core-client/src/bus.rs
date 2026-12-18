@@ -155,6 +155,14 @@ impl Identity {
         self.sk.verifying_key()
     }
 
+    /// A raw Ed25519 signature over `msg`, for a detached approval made out of band (the A-283
+    /// `audit_import_seal` admin signatures). Not a request: the caller picks the bytes, so it
+    /// must be a domain-separated payload such as `plasma_core_proto::import::seal_signed`.
+    pub fn sign_raw(&self, msg: &[u8]) -> [u8; 64] {
+        use ed25519_dalek::Signer as _;
+        self.sk.sign(msg).to_bytes()
+    }
+
     /// A proof of possession by this signing key for enrolment or rotation (§9.2).
     pub fn pop(&self, kid_kem: &[u8; 16], ts: i64, bus_id: &str) -> Result<Vec<u8>, Error> {
         Ok(plasma_core_proto::registry::make_pop(

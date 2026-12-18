@@ -975,6 +975,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::AuditKeyShred { .. } => self.audit_key_shred(&auth, request, now).await,
             Args::AuditGet { .. } => self.audit_get(&auth, request, now).await,
             Args::AuditWindow { .. } => self.audit_window(&auth, request, now).await,
+            Args::AuditImportPut { .. } => self.audit_import_put(&auth, now).await,
+            Args::AuditImportSeal { .. } => self.audit_import_seal(&auth, request, now).await,
             Args::Enrol { entry } => self.registry_write(&auth, request, entry.clone(), true, now).await,
             Args::Admin { entry } => self.registry_write(&auth, request, entry.clone(), false, now).await,
             Args::RegistryGet { subject } => {
@@ -1192,7 +1194,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         Ok(())
     }
 
-    fn is_audit_reader(&self, caller: &str) -> bool {
+    pub(crate) fn is_audit_reader(&self, caller: &str) -> bool {
         self.is_auditor(caller) && self.cfg.audit_readers.iter().any(|a| a == caller)
     }
 
@@ -1374,9 +1376,15 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         let (envelope, header) = match self.audited_message(msg_id).await {
             Err(r) => return r,
             Ok(None) => {
-                return self
-                    .deny(auth, "not_found", "audit_get: no sent inbox message", now)
-                    .await;
+                // not a live message: a row of the sealed historical import (A-283), if it is one
+                return match self.import_row_for(msg_id).await {
+                    Err(r) => r,
+                    Ok(Some((row, sealed))) => self.import_read(auth, request, now, row, sealed).await,
+                    Ok(None) => {
+                        self.deny(auth, "not_found", "audit_get: no sent inbox message", now)
+                            .await
+                    }
+                };
             }
             Ok(Some(m)) => m,
         };
@@ -1521,6 +1529,10 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         if !done && at < head {
             truncated = true;
         }
+        let imported = match self.import_window(*since, *until, max).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
         if let Err(e) = self.blobs.put(auth.request_hash, request.to_vec(), None).await {
             return store_err(e);
         }
@@ -1534,10 +1546,12 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         {
             return r;
         }
-        Response::result(Value::Map(vec![
-            (int(1), Value::Array(rows)),
-            (int(2), Value::Bool(truncated)),
-        ]))
+        let mut reply = vec![(int(1), Value::Array(rows)), (int(2), Value::Bool(truncated))];
+        // a sealed historical batch is reported beside the live rows, never mixed into them
+        if let Some(v) = imported {
+            reply.push((int(3), v));
+        }
+        Response::result(Value::Map(reply))
     }
 
     // ---- ledger reads and checkpoints (§10.3) ---------------------------------------------
@@ -2476,7 +2490,13 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
     }
 
     /// An authenticated rejection: a `deny` (or `security`) entry charged to the caller.
-    async fn deny(&mut self, auth: &Authenticated<'_>, code: &'static str, detail: &str, now: i64) -> Response {
+    pub(crate) async fn deny(
+        &mut self,
+        auth: &Authenticated<'_>,
+        code: &'static str,
+        detail: &str,
+        now: i64,
+    ) -> Response {
         let ev = if matches!(code, "fork" | "forged_sender") {
             Ev::Security
         } else {
@@ -5220,6 +5240,303 @@ mod tests {
             // bob, the recipient, is no audit reader
             let req = request(&t.b, get(id, "mine"), 10, T0);
             refused_with(&t.op("audit_get", req, T0).await, "acl_denied");
+        });
+    }
+
+    /// A-283: staged rows are unreadable until the admin threshold seals the chain; a sealed row
+    /// is served by `audit_get` without an envelope and listed by `audit_window` beside, never
+    /// among, the live rows. A late row, a stale key, a second batch and a short quorum are refused.
+    #[test]
+    fn a_historical_import_is_staged_sealed_and_read_through_audit_get_and_window() {
+        use ed25519_dalek::Signer;
+        use plasma_core_proto::import::{self, ImportRow, Manifest};
+        block_on(async {
+            let mut t = audit_bus(AuditMode::Accept).await;
+            let akid = plasma_core_proto::registry::kid_of(&audit_pk(0x61));
+            t.install_key().await;
+            assert!(t.put_key(1).await.ok);
+            let cutoff = T0 as u64;
+            let row = |n: u8, ts: u64, key: [u8; 16]| ImportRow {
+                import_id: import::import_id(&format!("old-{n}")),
+                source_file: "a.jsonl".into(),
+                source_line: n as u64,
+                source_sha256: [n; 32],
+                ts,
+                from: "alice".into(),
+                to: "bob".into(),
+                kind: "note".into(),
+                order: None,
+                ask: None,
+                source_msg_id: format!("old-{n}"),
+                body_ct: vec![n; 40],
+                akid: key,
+                seq: (n - 1) as u64,
+            };
+            let rows: Vec<ImportRow> = (1u8..=3).map(|n| row(n, cutoff - 40 + n as u64, akid)).collect();
+            let mut head = None;
+            for r in &rows {
+                head = Some(import::chain_next(head.as_ref(), &r.canonical().unwrap()));
+            }
+            let head = head.unwrap();
+            let manifest = |count: u64, key: [u8; 16], cut: u64| Manifest {
+                bus_id: BUS.into(),
+                akid: key,
+                cutoff: cut,
+                count,
+                head,
+                files: vec![("a.jsonl".into(), [9; 32], count)],
+                counts: [count, 0, 0, 0, 0, 0],
+            };
+            let m = manifest(3, akid, cutoff).canonical().unwrap();
+            let mh = import::manifest_hash(&m);
+            let raws: Vec<Vec<u8>> = rows.iter().map(|r| r.canonical().unwrap()).collect();
+            let put = |m: &[u8], rows: Vec<Vec<u8>>| Args::AuditImportPut {
+                manifest: m.to_vec(),
+                rows,
+            };
+
+            // no audited send yet: there is no cutoff
+            let req = request(&t.root, put(&m, raws.clone()), 2, T0);
+            refused_with(&t.op("audit_import_put", req, T0).await, "import_no_cutoff");
+            let (r, live) = t.send(framed(akid, &sorted(RKID, akid)), 3).await;
+            assert!(r.ok, "{r:?}");
+
+            let req = request(&t.a, put(&m, raws.clone()), 4, T0);
+            refused_with(&t.op("audit_import_put", req, T0).await, "acl_denied");
+            // a manifest that disagrees with the bus about the cutoff
+            let bad = manifest(3, akid, cutoff + 5).canonical().unwrap();
+            let req = request(&t.root, put(&bad, raws.clone()), 5, T0);
+            refused_with(&t.op("audit_import_put", req, T0).await, "bad_header");
+            // a manifest for a key that is not current
+            let stale = manifest(3, [0x77; 16], cutoff).canonical().unwrap();
+            let req = request(&t.root, put(&stale, raws.clone()), 6, T0);
+            refused_with(&t.op("audit_import_put", req, T0).await, "import_akid_stale");
+            // a row at the cutoff
+            let late = row(3, cutoff, akid).canonical().unwrap();
+            let req = request(&t.root, put(&m, vec![late]), 7, T0);
+            refused_with(&t.op("audit_import_put", req, T0).await, "import_after_cutoff");
+
+            let req = request(&t.root, put(&m, raws.clone()), 8, T0);
+            let r = t.op("audit_import_put", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            // staged is not readable
+            let get = |id: [u8; 32]| Args::AuditGet {
+                msg_id: id,
+                reason: "incident 7".into(),
+            };
+            let req = request(&t.carol, get(rows[0].import_id), 9, T0);
+            refused_with(&t.op("audit_get", req, T0).await, "not_found");
+
+            // seal: head must match and t distinct admins must sign it
+            let signed = import::seal_signed(BUS, &head, &mh).unwrap();
+            let s0 = ("admin0".to_string(), t.adm.a0.sk.sign(&signed).to_bytes().to_vec());
+            let s1 = ("admin1".to_string(), t.adm.a1.sk.sign(&signed).to_bytes().to_vec());
+            let seal = |head: [u8; 32], sigs: Vec<(String, Vec<u8>)>| Args::AuditImportSeal {
+                head,
+                manifest_hash: mh,
+                sigs,
+            };
+            let req = request(&t.a, seal(head, vec![s0.clone(), s0.clone()]), 10, T0);
+            refused_with(&t.op("audit_import_seal", req, T0).await, "threshold");
+            let req = request(&t.a, seal([1; 32], vec![s0.clone(), s1.clone()]), 11, T0);
+            refused_with(&t.op("audit_import_seal", req, T0).await, "threshold");
+            let req = request(&t.a, seal(head, vec![s0.clone(), s1.clone()]), 12, T0);
+            let r = t.op("audit_import_seal", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let e = entries(&t.bus).await;
+            let last = e.last().unwrap();
+            assert_eq!(
+                (last.ev, last.labels.as_slice()),
+                (Ev::Registry, ["import-batch".to_string()].as_slice())
+            );
+            assert_eq!((last.ref_, last.count), (Some(mh), None));
+
+            // sealed: the same seal again is a no-op, another batch is refused
+            let req = request(&t.a, seal(head, vec![s0, s1]), 13, T0);
+            assert!(t.op("audit_import_seal", req, T0).await.ok);
+            assert_eq!(entries(&t.bus).await.len(), e.len(), "no second anchor");
+            let other = manifest(2, akid, cutoff).canonical().unwrap();
+            let req = request(&t.root, put(&other, vec![]), 14, T0);
+            refused_with(&t.op("audit_import_put", req, T0).await, "import_sealed");
+
+            // read: no envelope, ledgered, the id of the live message is still served as before
+            let req = request(&t.dave, get(rows[1].import_id), 15, T0);
+            refused_with(&t.op("audit_get", req, T0).await, "acl_denied");
+            let req = request(&t.carol, get(rows[1].import_id), 16, T0);
+            let r = t.op("audit_get", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let Value::Map(mm) = &r.body else { panic!("{r:?}") };
+            assert!(mm.iter().all(|(k, _)| *k != int(1)), "no envelope");
+            assert_eq!(mm[0], (int(2), Value::Bytes(rows[1].body_ct.clone())));
+            assert_eq!(mm[1], (int(3), Value::Text("imported".into())));
+            let e = entries(&t.bus).await;
+            let last = e.last().unwrap();
+            assert_eq!(
+                (last.msg, last.labels.as_slice()),
+                (Some(rows[1].import_id), ["audit-read".to_string()].as_slice())
+            );
+            let req = request(&t.carol, get(live), 17, T0);
+            let r = t.op("audit_get", req, T0).await;
+            assert!(r.ok, "{r:?}");
+
+            // window: live rows in key 1, imported rows and coverage in key 3
+            let w = Args::AuditWindow {
+                since: 0,
+                until: cutoff + 10,
+                max: 10,
+                reason: "incident 7".into(),
+            };
+            let req = request(&t.carol, w, 18, T0);
+            let r = t.op("audit_window", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let Value::Map(mm) = &r.body else { panic!("{r:?}") };
+            let Value::Array(live_rows) = &mm[0].1 else {
+                panic!("{r:?}")
+            };
+            assert_eq!(live_rows.len(), 1);
+            let Value::Map(imp) = &mm[2].1 else { panic!("{r:?}") };
+            let Value::Array(imp_rows) = &imp[0].1 else {
+                panic!("{r:?}")
+            };
+            assert_eq!(imp_rows.len(), 3);
+            assert_eq!(imp[1].1, Value::Bool(false));
+        });
+    }
+
+    /// A-283 fix 1: a batch is checked whole before any row is written; a re-stage with new bodies
+    /// is a new manifest and never a `conflict` with the partial rows of the first; a seal needs its
+    /// threshold even when the batch is already sealed.
+    #[test]
+    fn an_import_batch_is_checked_whole_and_a_restage_is_not_a_conflict() {
+        use ed25519_dalek::Signer;
+        use plasma_core_proto::import::{self, ImportRow, Manifest};
+        block_on(async {
+            let mut t = audit_bus(AuditMode::Accept).await;
+            let akid = plasma_core_proto::registry::kid_of(&audit_pk(0x61));
+            t.install_key().await;
+            assert!(t.put_key(1).await.ok);
+            let cutoff = T0 as u64;
+            let row = |n: u8, ts: u64, fill: u8| ImportRow {
+                import_id: import::import_id(&format!("old-{n}")),
+                source_file: "a.jsonl".into(),
+                source_line: n as u64,
+                source_sha256: [n; 32],
+                ts,
+                from: "alice".into(),
+                to: "bob".into(),
+                kind: "note".into(),
+                order: None,
+                ask: None,
+                source_msg_id: format!("old-{n}"),
+                body_ct: vec![fill; 40],
+                akid,
+                seq: (n - 1) as u64,
+            };
+            // two rows sealed with body fill `fill`: (rows, raw rows, head, manifest, manifest hash)
+            let batch = |fill: u8| {
+                let rows: Vec<ImportRow> = (1u8..=2).map(|n| row(n, cutoff - 40 + n as u64, fill)).collect();
+                let raws: Vec<Vec<u8>> = rows.iter().map(|r| r.canonical().unwrap()).collect();
+                let mut head = None;
+                for raw in &raws {
+                    head = Some(import::chain_next(head.as_ref(), raw));
+                }
+                let head = head.unwrap();
+                let m = Manifest {
+                    bus_id: BUS.into(),
+                    akid,
+                    cutoff,
+                    count: 2,
+                    head,
+                    files: vec![("a.jsonl".into(), [9; 32], 2)],
+                    counts: [2, 0, 0, 0, 0, 0],
+                }
+                .canonical()
+                .unwrap();
+                let mh = import::manifest_hash(&m);
+                (rows, raws, head, m, mh)
+            };
+            let put = |m: &[u8], rows: Vec<Vec<u8>>| Args::AuditImportPut {
+                manifest: m.to_vec(),
+                rows,
+            };
+            let (r, _live) = t.send(framed(akid, &sorted(RKID, akid)), 2).await;
+            assert!(r.ok, "{r:?}");
+
+            // F2: manifest A is put with only its first row (a stage that broke off) ...
+            let (rows_a, raws_a, _head_a, m_a, mh_a) = batch(1);
+            let req = request(&t.root, put(&m_a, vec![raws_a[0].clone()]), 3, T0);
+            let r = t.op("audit_import_put", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            // ... then the same rows with new bodies are manifest B: ok, not `conflict`
+            let (_rows_b, raws_b, head_b, m_b, mh_b) = batch(2);
+            assert_ne!(mh_a, mh_b);
+            let req = request(&t.root, put(&m_b, raws_b.clone()), 4, T0);
+            let r = t.op("audit_import_put", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            // the same manifest A again changes nothing: its row is still the first bytes
+            let req = request(&t.root, put(&m_a, vec![raws_a[0].clone()]), 5, T0);
+            let r = t.op("audit_import_put", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let kept = t
+                .bus
+                .blobs
+                .get(&import::row_key(&mh_a, &rows_a[0].import_id))
+                .await
+                .unwrap();
+            assert_eq!(kept, Some(raws_a[0].clone()));
+
+            // L2: a batch with a late row, a repeated position or a repeated id is refused whole
+            let (rows_c, raws_c, _head_c, m_c, mh_c) = batch(3);
+            let late = row(2, cutoff, 3).canonical().unwrap();
+            let mut same_seq = row(2, cutoff - 30, 3);
+            same_seq.seq = rows_c[0].seq;
+            let mut same_id = row(2, cutoff - 30, 3);
+            same_id.import_id = rows_c[0].import_id;
+            let bad_batches = [
+                (late, "import_after_cutoff"),
+                (same_seq.canonical().unwrap(), "bad_header"),
+                (same_id.canonical().unwrap(), "bad_header"),
+            ];
+            for (n, (second, code)) in bad_batches.into_iter().enumerate() {
+                let req = request(&t.root, put(&m_c, vec![raws_c[0].clone(), second]), 6 + n as u8, T0);
+                refused_with(&t.op("audit_import_put", req, T0).await, code);
+                let found = t
+                    .bus
+                    .blobs
+                    .get(&import::row_key(&mh_c, &rows_c[0].import_id))
+                    .await
+                    .unwrap();
+                assert!(found.is_none(), "the good row of a refused batch was staged ({code})");
+            }
+
+            // L3: after the seal, a seal of the same manifest without its threshold is refused
+            let signed = import::seal_signed(BUS, &head_b, &mh_b).unwrap();
+            let s0 = ("admin0".to_string(), t.adm.a0.sk.sign(&signed).to_bytes().to_vec());
+            let s1 = ("admin1".to_string(), t.adm.a1.sk.sign(&signed).to_bytes().to_vec());
+            let seal = |sigs: Vec<(String, Vec<u8>)>| Args::AuditImportSeal {
+                head: head_b,
+                manifest_hash: mh_b,
+                sigs,
+            };
+            let req = request(&t.a, seal(vec![s0.clone(), s1.clone()]), 10, T0);
+            let r = t.op("audit_import_seal", req, T0).await;
+            assert!(r.ok, "{r:?}");
+            let anchors = |e: &[Entry]| {
+                e.iter()
+                    .filter(|x| x.labels.as_slice() == ["import-batch".to_string()])
+                    .count()
+            };
+            let before = anchors(&entries(&t.bus).await);
+            for (n, sigs) in [vec![], vec![s0.clone()]].into_iter().enumerate() {
+                let req = request(&t.a, seal(sigs), 11 + n as u8, T0);
+                refused_with(&t.op("audit_import_seal", req, T0).await, "threshold");
+            }
+            assert_eq!(anchors(&entries(&t.bus).await), before, "no second anchor");
+            let req = request(&t.a, seal(vec![s0, s1]), 13, T0);
+            assert!(
+                t.op("audit_import_seal", req, T0).await.ok,
+                "a full threshold still gets the anchor"
+            );
         });
     }
 

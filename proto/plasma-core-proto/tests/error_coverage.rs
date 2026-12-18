@@ -60,6 +60,11 @@ const NOT_YET_EXERCISED: &[&str] = &[
     "unknown_topic",
     // quiesce (A-167): no cross-implementation vectors for the switch ops yet
     "bad_request",
+    // historical import (A-283): the bus e2e test exercises them; no cross-implementation vector yet
+    "import_after_cutoff",
+    "import_akid_stale",
+    "import_no_cutoff",
+    "import_sealed",
 ];
 
 fn root() -> PathBuf {
