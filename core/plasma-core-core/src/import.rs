@@ -475,11 +475,16 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         if let Err(e) = self.blobs.put(auth.request_hash, request.to_vec(), None).await {
             return store_err(e);
         }
-        let (id, request_hash, peer) = (row.import_id, auth.request_hash, row.to.clone());
+        // an archive `to` is a label, not always a channel: the ledger keeps `peer` only when it parses as one
+        let (id, request_hash, peer) = (
+            row.import_id,
+            auth.request_hash,
+            plasma_core_proto::id::Rcp::parse(&row.to).map(|_| row.to.clone()),
+        );
         if let Err(r) = self
             .append(now, Ev::Registry, &auth.caller, "ok", |e| {
                 e.ref_ = Some(request_hash);
-                e.peer = Some(peer);
+                e.peer = peer;
                 e.msg = Some(id);
                 e.labels = vec!["audit-read".into()];
             })
