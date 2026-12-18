@@ -937,7 +937,10 @@ pub fn migrate_in_place(path: &Path) -> Result<Migration, ConfigError> {
         // A rewrite renames a new file over `path`, which would replace a link with a file
         // (or write through it to somewhere else): refuse, change nothing.
         Ok(m) if m.file_type().is_symlink() => {
-            return Err(ConfigError::at(0, "config.toml is a symlink: refusing to migrate it in place"));
+            return Err(ConfigError::at(
+                0,
+                "config.toml is a symlink: refusing to migrate it in place",
+            ));
         }
         Ok(_) => {}
     }
