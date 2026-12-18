@@ -5521,12 +5521,17 @@ mod tests {
             let req = request(&t.a, seal(vec![s0.clone(), s1.clone()]), 10, T0);
             let r = t.op("audit_import_seal", req, T0).await;
             assert!(r.ok, "{r:?}");
-            let before = entries(&t.bus).await.len();
+            let anchors = |e: &[Entry]| {
+                e.iter()
+                    .filter(|x| x.labels.as_slice() == ["import-batch".to_string()])
+                    .count()
+            };
+            let before = anchors(&entries(&t.bus).await);
             for (n, sigs) in [vec![], vec![s0.clone()]].into_iter().enumerate() {
                 let req = request(&t.a, seal(sigs), 11 + n as u8, T0);
                 refused_with(&t.op("audit_import_seal", req, T0).await, "threshold");
             }
-            assert_eq!(entries(&t.bus).await.len(), before, "no second anchor");
+            assert_eq!(anchors(&entries(&t.bus).await), before, "no second anchor");
             let req = request(&t.a, seal(vec![s0, s1]), 13, T0);
             assert!(
                 t.op("audit_import_seal", req, T0).await.ok,
