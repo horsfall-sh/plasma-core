@@ -271,6 +271,26 @@ class ProvidersTest(unittest.TestCase):
             self.assertEqual(cm.exception.code, 2)
             self.assertIn("--max-predict must be at least 1", err.getvalue())
 
+    def test_ollama_drip_fed_body_is_cut_off_at_the_wall_clock_timeout(self):
+        now = [0.0]
+
+        class Drip:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n=-1):
+                now[0] += 40.0                      # each piece arrives inside the socket timeout
+                return b"x"
+        p = OllamaChatProvider("http://x:11434", "m", opener=lambda req, timeout: Drip(), timeout=100,
+                               clock=lambda: now[0], logger=lambda e, **kw: None)
+        with self.assertRaises(APIStatusFailure) as cm:
+            p.call(p.new_conversation("s", []), 10)
+        self.assertIn("timeout", str(cm.exception))
+        self.assertLess(now[0], 200)                # stopped near 100 s, not read forever
+
     def test_ollama_backoff_never_waits_past_the_deadline(self):
         now, waits = [0.0], []
 
@@ -402,6 +422,14 @@ class PatchOutTest(unittest.TestCase):
             out, err = self.ws.op("patch", base=base)
         self.assertTrue(err)
         self.assertIn("over the 1000-byte cap", out)
+
+    def test_capped_git_read_stops_one_byte_past_the_cap(self):
+        out = self.ws._git_capped(10, "cat-file", "-p", "HEAD")
+        self.assertEqual(len(out), 11)
+        small = self.ws._git_capped(10_000, "cat-file", "-p", "HEAD")
+        self.assertTrue(0 < len(small) <= 10_000)
+        with self.assertRaises(Exception):
+            self.ws._git_capped(10_000, "cat-file", "-p", "no-such-rev")
 
     def test_merge_in_range_is_refused(self):
         base = self.ws.op("mark")[0]

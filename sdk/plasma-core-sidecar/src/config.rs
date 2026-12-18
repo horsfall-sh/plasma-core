@@ -932,8 +932,14 @@ fn migrate_locked(path: &Path) -> Result<(Migration, Option<Config>), ConfigErro
 /// alone for the retire path to archive.
 pub fn migrate_in_place(path: &Path) -> Result<Migration, ConfigError> {
     // Never create a lock file in a home that has no config (or does not exist yet).
-    if std::fs::symlink_metadata(path).is_err() {
-        return Ok(Migration::Absent);
+    match std::fs::symlink_metadata(path) {
+        Err(_) => return Ok(Migration::Absent),
+        // A rewrite renames a new file over `path`, which would replace a link with a file
+        // (or write through it to somewhere else): refuse, change nothing.
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(ConfigError::at(0, "config.toml is a symlink: refusing to migrate it in place"));
+        }
+        Ok(_) => {}
     }
     let _l = lock(path)?;
     migrate_locked(path).map(|(m, _)| m)
@@ -1408,6 +1414,21 @@ mod tests {
                 .to_string()
                 .contains("not a regular file")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_is_a_symlink_is_refused_and_left_alone() {
+        let d = home("cfglink");
+        let real = d.join("real.toml");
+        std::fs::write(&real, schema1()).unwrap();
+        let p = d.join(CONFIG_FILE);
+        std::os::unix::fs::symlink(&real, &p).unwrap();
+        let e = migrate_in_place(&p).unwrap_err().to_string();
+        assert!(e.contains("symlink"), "{e}");
+        assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), schema1());
+        assert!(!d.join("config.lock").exists());
     }
 
     #[test]

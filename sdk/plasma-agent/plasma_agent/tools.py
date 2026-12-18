@@ -204,6 +204,24 @@ class Workspace:
                             f"{p.stderr.decode(errors='replace').strip()[:500]}")
         return p.stdout
 
+    def _git_capped(self, cap, *args):
+        """`_git`, but the output is read through a pipe and stops one byte past `cap`: a huge
+        range cannot fill the agent's memory before the size check. Returns at most cap+1 bytes."""
+        env = {k: os.environ[k] for k in SAFE_ENV if k in os.environ}
+        with subprocess.Popen(["git", *args], cwd=self.root, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL) as p:
+            try:
+                out = p.stdout.read(cap + 1)
+                if len(out) > cap:
+                    p.kill()
+                p.wait(timeout=self.timeout)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                raise ToolError(f"git {args[0]} timed out after {self.timeout}s")
+            if len(out) <= cap and p.returncode != 0:
+                raise ToolError(f"git {args[0]} failed: exit {p.returncode}")
+        return out
+
     def op_mark(self):
         return self._git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
 
@@ -226,10 +244,10 @@ class Workspace:
         dirty = bool(self._git("status", "--porcelain", "--untracked-files=normal").strip())
         patch = b""
         if commits:
-            patch = self._git("format-patch", "--stdout", "--binary", "--no-ext-diff", "--no-textconv",
-                              "--no-signature", f"{base}..{head}")
+            patch = self._git_capped(PATCH_MAX, "format-patch", "--stdout", "--binary", "--no-ext-diff",
+                                     "--no-textconv", "--no-signature", f"{base}..{head}")
         if len(patch) > PATCH_MAX:
-            raise ToolError(f"patch is {len(patch)} bytes, over the {PATCH_MAX}-byte cap; not returned")
+            raise ToolError(f"patch is over the {PATCH_MAX}-byte cap; not returned")
         return json.dumps({"base": base, "head": head, "commits": commits, "dirty": dirty,
                            "warnings": warnings, "patch": patch.decode(errors="replace")})
 

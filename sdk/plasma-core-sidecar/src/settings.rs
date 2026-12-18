@@ -196,6 +196,20 @@ pub struct Settings {
     pub migration: Migration,
 }
 
+/// The startup error for a failed in-place migration. A read-only or unwritable home is named
+/// as such, with what to do, instead of a bare I/O message.
+fn migration_error(path: &Path, m: &str) -> String {
+    let low = m.to_lowercase();
+    if low.contains("read-only") || low.contains("permission denied") {
+        format!(
+            "schema-2 migration of {}: {m} (the home looks read-only: make it writable, or migrate the config elsewhere and mount the result)",
+            path.display()
+        )
+    } else {
+        format!("schema-2 migration: {m}")
+    }
+}
+
 impl Settings {
     /// Resolve flags against `config.toml` and the environment (flag > file > env > default).
     ///
@@ -213,7 +227,7 @@ impl Settings {
     pub fn resolve_with(home: PathBuf, f: &Flags, migrate: bool) -> Result<Settings, String> {
         let path = config_path(&home);
         let migration = if migrate {
-            migrate_in_place(&path).map_err(|e| format!("schema-2 migration: {e}"))?
+            migrate_in_place(&path).map_err(|e| migration_error(&path, &e.to_string()))?
         } else {
             Migration::Skipped
         };
@@ -653,6 +667,15 @@ mod tests {
             ..Config::default()
         };
         assert!(resolve_audit(&bad).unwrap_err().contains("acept"));
+    }
+
+    #[test]
+    fn a_read_only_home_is_named_in_the_migration_error() {
+        let p = Path::new("/h/config.toml");
+        let e = migration_error(p, "Read-only file system (os error 30)");
+        assert!(e.contains("/h/config.toml") && e.contains("looks read-only"), "{e}");
+        assert!(migration_error(p, "Permission denied").contains("looks read-only"));
+        assert_eq!(migration_error(p, "bad toml"), "schema-2 migration: bad toml");
     }
 
     /// A schema-1 home is migrated once on start; the next start finds it current, and a flag

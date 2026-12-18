@@ -267,6 +267,19 @@ class OllamaChatProvider(Provider):
     def _left(self):
         return None if self.deadline is None else self.deadline - self.clock()
 
+    def _read_within(self, resp, t0, timeout):
+        """The body, read in pieces against one wall-clock limit. The urlopen timeout is per
+        socket read, so a server that drips bytes would otherwise outlast `timeout` and the
+        task deadline; this raises TimeoutError once `timeout` has passed since `t0`."""
+        chunks = []
+        while True:
+            if self.clock() - t0 > timeout:
+                raise TimeoutError("ollama body not finished within the timeout")
+            piece = resp.read(65536)
+            if not piece:
+                return b"".join(chunks)
+            chunks.append(piece)
+
     def _post(self, body):
         req = urllib.request.Request(self.base_url + "/api/chat", data=body,
                                      headers={"Content-Type": "application/json"})
@@ -279,7 +292,7 @@ class OllamaChatProvider(Provider):
             t0 = self.clock()
             try:
                 with self.opener(req, timeout=timeout) as resp:
-                    raw = resp.read()
+                    raw = self._read_within(resp, t0, timeout)
                 try:
                     r = json.loads(raw)
                 except ValueError:
