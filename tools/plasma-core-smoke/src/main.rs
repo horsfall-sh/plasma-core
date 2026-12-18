@@ -3525,9 +3525,17 @@ fn audit_enrol_step(args: &[String]) {
         return;
     }
 
+    // The bus holds an admin change strictly after the newest registry entry (F-005 C1), and the
+    // enrol below writes one stamped `enrol_ts`. The audit_key entry's ts was fixed before it, so
+    // restamp it after the enrol or the bus answers stale_ts (A-283 live run).
+    let mut entry = entry;
     if !active {
         let step = "enrol the admin name";
-        let e = enrol_entry(&ids.bus_id, c.a0(), c.a1(), admin, now()).unwrap_or_else(|e| fail(step, e));
+        let enrol_ts = now();
+        if let Some(e) = entry.as_mut() {
+            e.ts = e.ts.max(enrol_ts + 1);
+        }
+        let e = enrol_entry(&ids.bus_id, c.a0(), c.a1(), admin, enrol_ts).unwrap_or_else(|e| fail(step, e));
         bus_call
             .ok_call(&c.sender, "enrol", Args::Enrol { entry: e })
             .unwrap_or_else(|e| fail(step, e));
