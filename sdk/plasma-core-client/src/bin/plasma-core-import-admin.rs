@@ -278,13 +278,13 @@ mod tests {
         let s = load(&ok).unwrap();
         assert_eq!((s.rows.len(), s.manifest.count), (3, 3));
         let bad = stage_dir("skew", 3, true);
-        assert!(load(&bad).unwrap_err().contains("hash chain"));
+        assert!(load(&bad).err().unwrap().contains("hash chain"));
         // a row file with one row cut off no longer matches the manifest count
         let cut = stage_dir("cut", 3, false);
         let mut b = std::fs::read(cut.join("rows.bin")).unwrap();
         let first = u32::from_be_bytes(b[..4].try_into().unwrap()) as usize + 4;
         b.drain(..first);
         std::fs::write(cut.join("rows.bin"), b).unwrap();
-        assert!(load(&cut).unwrap_err().contains("manifest says"));
+        assert!(load(&cut).err().unwrap().contains("manifest says"));
     }
 }
