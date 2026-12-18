@@ -1512,6 +1512,454 @@ pub async fn episode_texts(conn: &Connection, refs: &[EpisodeRef]) -> Result<Vec
     Ok(out)
 }
 
+/// Whether a verified caller's ledger entry is on a record with these two fields: it was
+/// last written under one, or deleted under one. Pure.
+pub fn has_verified_mark(ledger_id: &str, deleted_ledger_id: &str) -> bool {
+    !ledger_id.is_empty() || !deleted_ledger_id.is_empty()
+}
+
+/// [`has_verified_mark`] for the record stored at `key`. `false` when there is no such
+/// record. The legacy door may not erase a record for which this is `true`.
+pub async fn has_ledger_entry(conn: &Connection, key: &str) -> Result<bool> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_ledger_id")])
+        .await
+        .map_err(|e| anyhow!("HMGET(has_ledger_entry): {e:?}"))?;
+    Ok(has_verified_mark(&field_str(&f, 0), &field_str(&f, 1)))
+}
+
+/// What the legacy door may do with a write that lands on an existing key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyWrite {
+    /// No verified caller wrote the record or deleted it, or there is none: the write is
+    /// as before.
+    Plain,
+    /// A verified caller wrote it: the write is served and the stored `source` stays.
+    KeepSource,
+    /// It is deleted, and a verified caller wrote it or deleted it: the write is refused.
+    /// The legacy door cannot bring back what was deleted; only a verified caller can.
+    Refused,
+}
+
+/// [`LegacyWrite`] from three fields of the stored record. Pure.
+pub fn legacy_write_over(ledger_id: &str, deleted_ledger_id: &str, deleted_at: &str) -> LegacyWrite {
+    if is_deleted(deleted_at) {
+        return if has_verified_mark(ledger_id, deleted_ledger_id) { LegacyWrite::Refused } else { LegacyWrite::Plain };
+    }
+    if ledger_id.is_empty() { LegacyWrite::Plain } else { LegacyWrite::KeepSource }
+}
+
+/// The three fields of a stored record that [`legacy_write`] decides on, as it
+/// read them. An absent field reads as empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LegacySeen {
+    pub ledger_id: String,
+    pub deleted_ledger_id: String,
+    pub deleted_at: String,
+}
+
+/// [`legacy_write_over`] for the record stored at `key`, in one read, and the
+/// fields it was decided on. The write that follows is a second command, so it
+/// carries those fields and happens only if they are unchanged ([`write_hashes`]):
+/// a verified write or delete that lands between the two is never written over (F-148).
+pub async fn legacy_write(conn: &Connection, key: &str) -> Result<(LegacyWrite, LegacySeen)> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_ledger_id"), p("deleted_at")])
+        .await
+        .map_err(|e| anyhow!("HMGET(legacy_write): {e:?}"))?;
+    let seen = LegacySeen { ledger_id: field_str(&f, 0), deleted_ledger_id: field_str(&f, 1), deleted_at: field_str(&f, 2) };
+    Ok((legacy_write_over(&seen.ledger_id, &seen.deleted_ledger_id, &seen.deleted_at), seen))
+}
+
+/// Why a legacy-door write was not made: the record changed after the door
+/// looked at it. Nothing was written, and the same write may be sent again.
+pub const LEGACY_RECORD_CHANGED: &str =
+    "this record changed while it was being written: nothing was written; send the write again";
+
+/// Writes one or more hashes, `HSET` each. `writes` holds the `HSET` arguments
+/// of each, key first; the first one is the record the legacy door looked at.
+///
+/// With no `seen`, each is a plain `HSET`, as before. With `seen` (a legacy-door
+/// write), all of them are one script ([`GUARDED_HSET_SCRIPT`]) that first reads
+/// the three fields of the first record again and writes nothing if any of them
+/// is not what `seen` holds. Then the answer is [`LEGACY_RECORD_CHANGED`].
+///
+/// What the guard does not cover:
+/// - Two legacy writes racing on one key both pass: neither sets `ledger_id`,
+///   so neither changes what the other saw. That is as before and as meant; the
+///   guard is against a verified write or delete landing in between.
+/// - Redis does not roll a script back when a command in it fails. If a later
+///   `HSET` fails (say, a key of the wrong type), the earlier ones stay written:
+///   a keyed write's new record can stand without its prior's stamp. No key of
+///   ours has another type, so this is noted, not handled.
+async fn write_hashes(conn: &Connection, seen: Option<&LegacySeen>, writes: Vec<Vec<RedisParameter>>) -> Result<()> {
+    let Some(seen) = seen else {
+        for args in writes {
+            conn.execute("HSET", args).await.map_err(|e| anyhow!("HSET: {e:?}"))?;
+        }
+        return Ok(());
+    };
+    let done = conn
+        .execute("EVAL", guarded_hset_args(seen, writes))
+        .await
+        .map_err(|e| anyhow!("EVAL(guarded write): {e:?}"))?;
+    if matches!(done.first(), Some(RedisResult::Int64(1))) {
+        Ok(())
+    } else {
+        Err(anyhow!(LEGACY_RECORD_CHANGED))
+    }
+}
+
+/// The check and the writes of [`write_hashes`], as one script, so no other
+/// command runs between them. `KEYS` are the hashes, the checked one first.
+/// `ARGV` is the three seen values, then, for each key in turn, how many
+/// field/value arguments follow and those arguments ([`guarded_hset_args`]).
+/// An absent field is `false` in Lua, so `or ''` reads it as empty, as Rust does.
+const GUARDED_HSET_SCRIPT: &str = "\
+local f = redis.call('HMGET', KEYS[1], 'ledger_id', 'deleted_ledger_id', 'deleted_at')
+for i = 1, 3 do if (f[i] or '') ~= ARGV[i] then return 0 end end
+local a = 4
+for k = 1, #KEYS do
+  local n = tonumber(ARGV[a])
+  redis.call('HSET', KEYS[k], unpack(ARGV, a + 1, a + n))
+  a = a + n + 1
+end
+return 1";
+
+/// The arguments of `EVAL` for [`GUARDED_HSET_SCRIPT`]: each `HSET` argument
+/// list is split into its key (into `KEYS`) and its fields and values (into
+/// `ARGV`, after their count). Pure, so the layout is unit-tested.
+fn guarded_hset_args(seen: &LegacySeen, writes: Vec<Vec<RedisParameter>>) -> Vec<RedisParameter> {
+    let mut keys = Vec::new();
+    let mut argv = vec![p(&seen.ledger_id), p(&seen.deleted_ledger_id), p(&seen.deleted_at)];
+    for mut args in writes {
+        let rest = args.split_off(1);
+        // An HSET with no fields is an error; no writer makes one.
+        debug_assert!(!rest.is_empty() && rest.len() % 2 == 0, "an HSET needs field/value pairs");
+        keys.extend(args);
+        argv.push(p(&rest.len().to_string()));
+        argv.extend(rest);
+    }
+    let mut out = vec![p(GUARDED_HSET_SCRIPT), p(&keys.len().to_string())];
+    out.extend(keys);
+    out.extend(argv);
+    out
+}
+
+/// The hash that counts requests by the door they came through. Outside the
+/// `mem:` prefix: never indexed, never served by recall.
+const DOOR_CALLS: &str = "memdoor:calls";
+
+/// The field beside a class's count that holds when that count began, in unix
+/// seconds (F-066): `<class>_since`.
+pub fn door_since_field(class: &str) -> String {
+    format!("{class}_since")
+}
+
+/// Add one to the count of requests of `class`. The request that makes a
+/// count 1 also writes when it began, once (HSETNX): that is one more command
+/// for the first request of each class, and none after. A count that began
+/// before this field existed has no start time and never gets one, since its
+/// first request is gone; it reads as "not recorded". So does a count whose
+/// HSETNX failed after its HINCRBY made it 1: the count stands, and it never
+/// gets a start time, which is honest. A store that is wiped starts its counts
+/// again with new start times, so a wipe shows and is not a silent reset.
+pub async fn count_door_call(conn: &Connection, class: &str, now: i64) -> Result<()> {
+    let n = conn.execute("HINCRBY", vec![p(DOOR_CALLS), p(class), p("1")]).await.map_err(|e| anyhow!("HINCRBY(door calls): {e:?}"))?;
+    if matches!(n.first(), Some(RedisResult::Int64(1))) {
+        conn.execute("HSETNX", vec![p(DOOR_CALLS), p(&door_since_field(class)), p(&now.to_string())])
+            .await
+            .map_err(|e| anyhow!("HSETNX(door calls since): {e:?}"))?;
+    }
+    Ok(())
+}
+
+/// The count of requests of each of `classes`, in that order, and when each
+/// count began (unix seconds, `None` when not recorded). A class never counted
+/// reads as 0, not recorded.
+pub async fn door_calls(conn: &Connection, classes: &[&str]) -> Result<Vec<(i64, Option<i64>)>> {
+    let mut args = vec![p(DOOR_CALLS)];
+    for c in classes {
+        args.push(p(c));
+        args.push(p(&door_since_field(c)));
+    }
+    let f = conn.execute("HMGET", args).await.map_err(|e| anyhow!("HMGET(door calls): {e:?}"))?;
+    Ok((0..classes.len()).map(|i| (field_str(&f, 2 * i).parse().unwrap_or(0), field_str(&f, 2 * i + 1).parse().ok())).collect())
+}
+
+/// The author fields of the record stored at `key`, or `None` when there is
+/// no such record.
+pub async fn stored_authors(conn: &Connection, key: &str) -> Result<Option<Authors>> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("created_at"), p("written_by"), p("first_written_by"), p("updated_by")])
+        .await
+        .map_err(|e| anyhow!("HMGET(stored_authors): {e:?}"))?;
+    Ok((!field_str(&f, 0).is_empty()).then(|| authors_as_stored(&field_str(&f, 1), &field_str(&f, 2), &field_str(&f, 3))))
+}
+
+/// The authors of a record from its three stored fields. A record with no
+/// author that an unverified write last touched was written through the
+/// legacy door, so its author is [`UNVERIFIED`], not unknown.
+pub fn authors_as_stored(written_by: &str, first_written_by: &str, updated_by: &str) -> Authors {
+    let written_by = if written_by.is_empty() && updated_by == UNVERIFIED { UNVERIFIED } else { written_by };
+    Authors { written_by: written_by.to_string(), first_written_by: first_written_by.to_string() }
+}
+
+// --- one ledger entry, one write ---
+
+/// The row that records a relay ledger entry's one use. Outside the `mem:`
+/// prefix: never indexed, never served by recall. It is never trimmed, unlike
+/// the audit stream, so it is the durable record of who used which entry.
+///
+/// A record itself holds only its last verified write: a write through the
+/// relay's door sets `ledger_id`, `request_hash` and `updated_by` together,
+/// also when the same text is written again. A change through the legacy door
+/// (a write over a verified record, a promote, a resolve, a rollback) sets
+/// `updated_by` to `unverified` and leaves the other two as they were (F-023).
+///
+/// The reading rule (F-062): with `updated_by` a verified id, `ledger_id` and
+/// `request_hash` name the call that made the record as it is. With
+/// `updated_by` = `unverified` and a `ledger_id`, they name only the last
+/// verified write; somebody unknown has changed the record since, and its text
+/// or state may not be what that entry wrote. With `updated_by` = `unverified`
+/// and no `ledger_id`, no verified caller ever wrote it. Earlier verified writes
+/// are in their own ledger rows.
+pub fn ledger_row(ledger_id: &str) -> String {
+    format!("memledger:{ledger_id}")
+}
+
+/// What a ledger row says about the call that used its entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LedgerEntry {
+    /// `intent` (the call started and its end was not recorded, so whether it
+    /// was applied is unknown), `done`, or `error` (the tool reported an error).
+    pub state: String,
+    pub tool: String,
+    pub by: String,
+    pub request_hash: String,
+    /// The call's scope, or `""` when it named none that exists.
+    pub scope: String,
+    /// The record the call acted on, once it is `done`.
+    pub key: String,
+    /// The squire the call named, or `""`.
+    pub squire: String,
+    /// When the entry was claimed, in epoch seconds as stored.
+    pub claimed_at: String,
+}
+
+/// The index of the ledger entries used in `scope`, by the time each was
+/// claimed. Outside the `mem:` prefix, like the rows it points at. The score
+/// is in milliseconds, so that entries claimed in one second keep their order.
+///
+/// Limits of this version. The index is never trimmed, like the rows. A call
+/// that names no scope the server knows is claimed but not indexed, so it is
+/// found by its ledger id and by no window.
+///
+/// How fast the two grow (F-024). These sizes are worked out, not measured;
+/// shadow measures them with `MEMORY USAGE`.
+/// - Rows per day = writes through the relay's door per day. Only a write
+///   claims a ledger entry (a read carries none), and the legacy door claims
+///   none. The bus lets each caller make at most 60 writes a minute to a
+///   service, so one caller can add at most 86,400 rows a day.
+/// - Bytes per row, in Redis's memory: about 340 for a closed row (nine fields
+///   in one small hash: about 240 bytes of fields, the 64-digit request hash
+///   the largest, plus about 100 for the key and Redis's own bookkeeping);
+///   about 110 more for its entry in the scope's index (a sorted set of more
+///   than 128 members). About 450 bytes a write in all, so 1,000 writes a day
+///   is about 0.45 MB a day, or 165 MB a year, and one caller at the bus's
+///   limit is about 39 MB a day.
+/// - These keys sit in the same Redis as the memory records. Under an
+///   eviction policy that can evict any key, their growth could push out
+///   records; under `noeviction` it ends in refused writes. Sauron confirms
+///   which one the live Redis runs before live.
+pub fn ledger_index(scope: &str) -> String {
+    format!("memledger-idx:{scope}")
+}
+
+/// The index score of an entry claimed now: epoch milliseconds.
+fn claim_score() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The index scores that cover the seconds `since` to `until`, both inclusive.
+fn score_window(since: i64, until: i64) -> (i64, i64) {
+    (since.saturating_mul(1000), until.saturating_mul(1000).saturating_add(999))
+}
+
+/// The claim, as one script, so that it happens whole or not at all.
+/// `KEYS[1]` is the entry's row and `KEYS[2]` its scope's index. `ARGV` is, in
+/// order: the claim time in seconds, tool, caller, request hash, scope, squire,
+/// the claim time in milliseconds, the ledger id ([`claim_args`]).
+///
+/// `HSETNX` decides, so of two calls racing on one entry exactly one wins and
+/// the other gets 0. A call that named no real scope is found by nobody, so it
+/// is not indexed.
+const CLAIM_SCRIPT: &str = "\
+if redis.call('HSETNX', KEYS[1], 'claimed_at', ARGV[1]) == 0 then return 0 end
+redis.call('HSET', KEYS[1], 'state', 'intent', 'tool', ARGV[2], 'by', ARGV[3], 'request_hash', ARGV[4], 'scope', ARGV[5], 'squire', ARGV[6])
+if ARGV[5] ~= '' then redis.call('ZADD', KEYS[2], ARGV[7], ARGV[8]) end
+return 1";
+
+/// The arguments of `EVAL` for a claim made at `now_ms`: the script, the two
+/// keys and the eight values, in the order [`CLAIM_SCRIPT`] reads them. The
+/// row's time (seconds) and the index score (milliseconds) are one clock reading.
+fn claim_args(ledger_id: &str, call: &LedgerEntry, now_ms: i64) -> Vec<String> {
+    vec![
+        CLAIM_SCRIPT.to_string(),
+        "2".to_string(),
+        ledger_row(ledger_id),
+        ledger_index(&call.scope),
+        (now_ms / 1000).to_string(),
+        call.tool.clone(),
+        call.by.clone(),
+        call.request_hash.clone(),
+        call.scope.clone(),
+        call.squire.clone(),
+        now_ms.to_string(),
+        ledger_id.to_string(),
+    ]
+}
+
+/// Claim `ledger_id` for one call, before the call runs. `false` means the
+/// entry was claimed before, and the call must be refused. The row and its
+/// index entry are written by one script ([`CLAIM_SCRIPT`]): a claim is never
+/// left half written.
+pub async fn claim_ledger_entry(conn: &Connection, ledger_id: &str, call: &LedgerEntry) -> Result<bool> {
+    let args: Vec<RedisParameter> = claim_args(ledger_id, call, claim_score()).iter().map(|a| p(a)).collect();
+    let claimed = conn.execute("EVAL", args).await.map_err(|e| anyhow!("EVAL(ledger claim): {e:?}"))?;
+    Ok(matches!(claimed.first(), Some(RedisResult::Int64(1))))
+}
+
+/// The ids of the ledger entries claimed in `scope` from `since` to `until`
+/// (epoch seconds, both inclusive), oldest first, at most `limit`.
+pub async fn ledger_ids_between(conn: &Connection, scope: &str, since: i64, until: i64, limit: usize) -> Result<Vec<String>> {
+    let (from, to) = score_window(since, until);
+    let found = conn
+        .execute(
+            "ZRANGEBYSCORE",
+            vec![p(&ledger_index(scope)), p(&from.to_string()), p(&to.to_string()), p("LIMIT"), p("0"), p(&limit.to_string())],
+        )
+        .await
+        .map_err(|e| anyhow!("ZRANGEBYSCORE(ledger index): {e:?}"))?;
+    Ok((0..found.len()).map(|i| field_str(&found, i)).filter(|id| !id.is_empty()).collect())
+}
+
+/// Record how the call that claimed `ledger_id` ended: `done` with the record
+/// it acted on, or `error`.
+pub async fn close_ledger_entry(conn: &Connection, ledger_id: &str, state: &str, key: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "HSET",
+        vec![p(&ledger_row(ledger_id)), p("state"), p(state), p("key"), p(key), p("closed_at"), p(&now.to_string())],
+    )
+    .await
+    .map_err(|e| anyhow!("HSET(ledger close): {e:?}"))?;
+    Ok(())
+}
+
+/// The row for `ledger_id`, or `None` when the entry was never used.
+pub async fn ledger_entry(conn: &Connection, ledger_id: &str) -> Result<Option<LedgerEntry>> {
+    let f = conn
+        .execute(
+            "HMGET",
+            vec![
+                p(&ledger_row(ledger_id)),
+                p("claimed_at"), p("state"), p("tool"), p("by"), p("request_hash"), p("scope"), p("key"), p("squire"),
+            ],
+        )
+        .await
+        .map_err(|e| anyhow!("HMGET(ledger): {e:?}"))?;
+    Ok((!field_str(&f, 0).is_empty()).then(|| LedgerEntry {
+        state: field_str(&f, 1),
+        tool: field_str(&f, 2),
+        by: field_str(&f, 3),
+        request_hash: field_str(&f, 4),
+        scope: field_str(&f, 5),
+        key: field_str(&f, 6),
+        squire: field_str(&f, 7),
+        claimed_at: field_str(&f, 0),
+    }))
+}
+
+/// What a stored record is now, from four of its fields: `absent`, `deleted`
+/// (a tombstone), `candidate`, `superseded` or `live`. Pure.
+pub fn status_of(created_at: &str, deleted_at: &str, kind: &str, active: &str) -> &'static str {
+    match () {
+        _ if created_at.is_empty() => "absent",
+        _ if is_deleted(deleted_at) => "deleted",
+        _ if kind == "candidate" => "candidate",
+        _ if active == "0" => "superseded",
+        _ => "live",
+    }
+}
+
+/// [`status_of`] for the record stored at `key`.
+pub async fn record_status(conn: &Connection, key: &str) -> Result<&'static str> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("created_at"), p("deleted_at"), p("kind"), p("active")])
+        .await
+        .map_err(|e| anyhow!("HMGET(record_status): {e:?}"))?;
+    Ok(status_of(&field_str(&f, 0), &field_str(&f, 1), &field_str(&f, 2), &field_str(&f, 3)))
+}
+
+/// The fields that turn a record into a tombstone. Pure, so the shape is
+/// unit-tested. The text, vector and every provenance field stay as they were.
+fn tombstone_args(key: &str, who: &Provenance, now: i64) -> Vec<RedisParameter> {
+    let now = now.to_string();
+    vec![
+        p(key),
+        p("active"), p("0"),
+        p("valid_to"), p(&now),
+        p("updated_at"), p(&now),
+        p("deleted_at"), p(&now),
+        p("deleted_by"), p(&who.updated_by),
+        p("deleted_ledger_id"), p(&who.ledger_id),
+        p("deleted_request_hash"), p(&who.request_hash),
+    ]
+}
+
+/// Whether a record with these two fields is a tombstone that hides it: deleted,
+/// and not active. A record marked deleted that is still active is served by the
+/// lanes that look at `active` alone, so it is not one, and a delete must act on it.
+pub fn is_hidden_tombstone(deleted_at: &str, active: &str) -> bool {
+    is_deleted(deleted_at) && active != "1"
+}
+
+/// Delete by tombstone: the record stops being live (`active=0`, so recall and
+/// the brief no longer serve it) and records who deleted it and when. Nothing
+/// is removed. Returns `false`, and writes nothing, when it is already a
+/// tombstone that hides the record ([`is_hidden_tombstone`]). The caller MUST
+/// verify the key's scope first, as for [`delete`].
+///
+/// Limit of this version: the check and the write are two commands. Two
+/// deletes of one record at the same moment can both return `true`, and the
+/// record then names the later one. Nothing is lost: each has its ledger row.
+pub async fn tombstone(conn: &Connection, key: &str, who: &Provenance, now: i64) -> Result<bool> {
+    let f = conn
+        .execute("HMGET", vec![p(key), p("deleted_at"), p("active")])
+        .await
+        .map_err(|e| anyhow!("HMGET(tombstone): {e:?}"))?;
+    if is_hidden_tombstone(&field_str(&f, 0), &field_str(&f, 1)) {
+        return Ok(false);
+    }
+    conn.execute("HSET", tombstone_args(key, who, now))
+        .await
+        .map_err(|e| anyhow!("HSET(tombstone): {e:?}"))?;
+    Ok(true)
+}
+
+/// Delete a memory (curated or episodic) by its exact key. RediSearch evicts
+/// it from `mem_idx` automatically when the underlying hash is removed. The
+/// caller MUST verify the key belongs to the scope first (isolation guard).
+pub async fn delete(conn: &Connection, key: &str) -> Result<()> {
+    conn.execute("DEL", vec![p(key)])
+        .await
+        .map_err(|e| anyhow!("DEL: {e:?}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2129,452 +2577,4 @@ mod tests {
         assert_eq!(score_window(10, 20), (10_000, 20_999));
         assert_eq!(score_window(0, i64::MAX), (0, i64::MAX));
     }
-}
-
-/// Whether a verified caller's ledger entry is on a record with these two fields: it was
-/// last written under one, or deleted under one. Pure.
-pub fn has_verified_mark(ledger_id: &str, deleted_ledger_id: &str) -> bool {
-    !ledger_id.is_empty() || !deleted_ledger_id.is_empty()
-}
-
-/// [`has_verified_mark`] for the record stored at `key`. `false` when there is no such
-/// record. The legacy door may not erase a record for which this is `true`.
-pub async fn has_ledger_entry(conn: &Connection, key: &str) -> Result<bool> {
-    let f = conn
-        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_ledger_id")])
-        .await
-        .map_err(|e| anyhow!("HMGET(has_ledger_entry): {e:?}"))?;
-    Ok(has_verified_mark(&field_str(&f, 0), &field_str(&f, 1)))
-}
-
-/// What the legacy door may do with a write that lands on an existing key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegacyWrite {
-    /// No verified caller wrote the record or deleted it, or there is none: the write is
-    /// as before.
-    Plain,
-    /// A verified caller wrote it: the write is served and the stored `source` stays.
-    KeepSource,
-    /// It is deleted, and a verified caller wrote it or deleted it: the write is refused.
-    /// The legacy door cannot bring back what was deleted; only a verified caller can.
-    Refused,
-}
-
-/// [`LegacyWrite`] from three fields of the stored record. Pure.
-pub fn legacy_write_over(ledger_id: &str, deleted_ledger_id: &str, deleted_at: &str) -> LegacyWrite {
-    if is_deleted(deleted_at) {
-        return if has_verified_mark(ledger_id, deleted_ledger_id) { LegacyWrite::Refused } else { LegacyWrite::Plain };
-    }
-    if ledger_id.is_empty() { LegacyWrite::Plain } else { LegacyWrite::KeepSource }
-}
-
-/// The three fields of a stored record that [`legacy_write`] decides on, as it
-/// read them. An absent field reads as empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LegacySeen {
-    pub ledger_id: String,
-    pub deleted_ledger_id: String,
-    pub deleted_at: String,
-}
-
-/// [`legacy_write_over`] for the record stored at `key`, in one read, and the
-/// fields it was decided on. The write that follows is a second command, so it
-/// carries those fields and happens only if they are unchanged ([`write_hashes`]):
-/// a verified write or delete that lands between the two is never written over (F-148).
-pub async fn legacy_write(conn: &Connection, key: &str) -> Result<(LegacyWrite, LegacySeen)> {
-    let f = conn
-        .execute("HMGET", vec![p(key), p("ledger_id"), p("deleted_ledger_id"), p("deleted_at")])
-        .await
-        .map_err(|e| anyhow!("HMGET(legacy_write): {e:?}"))?;
-    let seen = LegacySeen { ledger_id: field_str(&f, 0), deleted_ledger_id: field_str(&f, 1), deleted_at: field_str(&f, 2) };
-    Ok((legacy_write_over(&seen.ledger_id, &seen.deleted_ledger_id, &seen.deleted_at), seen))
-}
-
-/// Why a legacy-door write was not made: the record changed after the door
-/// looked at it. Nothing was written, and the same write may be sent again.
-pub const LEGACY_RECORD_CHANGED: &str =
-    "this record changed while it was being written: nothing was written; send the write again";
-
-/// Writes one or more hashes, `HSET` each. `writes` holds the `HSET` arguments
-/// of each, key first; the first one is the record the legacy door looked at.
-///
-/// With no `seen`, each is a plain `HSET`, as before. With `seen` (a legacy-door
-/// write), all of them are one script ([`GUARDED_HSET_SCRIPT`]) that first reads
-/// the three fields of the first record again and writes nothing if any of them
-/// is not what `seen` holds. Then the answer is [`LEGACY_RECORD_CHANGED`].
-///
-/// What the guard does not cover:
-/// - Two legacy writes racing on one key both pass: neither sets `ledger_id`,
-///   so neither changes what the other saw. That is as before and as meant; the
-///   guard is against a verified write or delete landing in between.
-/// - Redis does not roll a script back when a command in it fails. If a later
-///   `HSET` fails (say, a key of the wrong type), the earlier ones stay written:
-///   a keyed write's new record can stand without its prior's stamp. No key of
-///   ours has another type, so this is noted, not handled.
-async fn write_hashes(conn: &Connection, seen: Option<&LegacySeen>, writes: Vec<Vec<RedisParameter>>) -> Result<()> {
-    let Some(seen) = seen else {
-        for args in writes {
-            conn.execute("HSET", args).await.map_err(|e| anyhow!("HSET: {e:?}"))?;
-        }
-        return Ok(());
-    };
-    let done = conn
-        .execute("EVAL", guarded_hset_args(seen, writes))
-        .await
-        .map_err(|e| anyhow!("EVAL(guarded write): {e:?}"))?;
-    if matches!(done.first(), Some(RedisResult::Int64(1))) {
-        Ok(())
-    } else {
-        Err(anyhow!(LEGACY_RECORD_CHANGED))
-    }
-}
-
-/// The check and the writes of [`write_hashes`], as one script, so no other
-/// command runs between them. `KEYS` are the hashes, the checked one first.
-/// `ARGV` is the three seen values, then, for each key in turn, how many
-/// field/value arguments follow and those arguments ([`guarded_hset_args`]).
-/// An absent field is `false` in Lua, so `or ''` reads it as empty, as Rust does.
-const GUARDED_HSET_SCRIPT: &str = "\
-local f = redis.call('HMGET', KEYS[1], 'ledger_id', 'deleted_ledger_id', 'deleted_at')
-for i = 1, 3 do if (f[i] or '') ~= ARGV[i] then return 0 end end
-local a = 4
-for k = 1, #KEYS do
-  local n = tonumber(ARGV[a])
-  redis.call('HSET', KEYS[k], unpack(ARGV, a + 1, a + n))
-  a = a + n + 1
-end
-return 1";
-
-/// The arguments of `EVAL` for [`GUARDED_HSET_SCRIPT`]: each `HSET` argument
-/// list is split into its key (into `KEYS`) and its fields and values (into
-/// `ARGV`, after their count). Pure, so the layout is unit-tested.
-fn guarded_hset_args(seen: &LegacySeen, writes: Vec<Vec<RedisParameter>>) -> Vec<RedisParameter> {
-    let mut keys = Vec::new();
-    let mut argv = vec![p(&seen.ledger_id), p(&seen.deleted_ledger_id), p(&seen.deleted_at)];
-    for mut args in writes {
-        let rest = args.split_off(1);
-        // An HSET with no fields is an error; no writer makes one.
-        debug_assert!(!rest.is_empty() && rest.len() % 2 == 0, "an HSET needs field/value pairs");
-        keys.extend(args);
-        argv.push(p(&rest.len().to_string()));
-        argv.extend(rest);
-    }
-    let mut out = vec![p(GUARDED_HSET_SCRIPT), p(&keys.len().to_string())];
-    out.extend(keys);
-    out.extend(argv);
-    out
-}
-
-/// The hash that counts requests by the door they came through. Outside the
-/// `mem:` prefix: never indexed, never served by recall.
-const DOOR_CALLS: &str = "memdoor:calls";
-
-/// The field beside a class's count that holds when that count began, in unix
-/// seconds (F-066): `<class>_since`.
-pub fn door_since_field(class: &str) -> String {
-    format!("{class}_since")
-}
-
-/// Add one to the count of requests of `class`. The request that makes a
-/// count 1 also writes when it began, once (HSETNX): that is one more command
-/// for the first request of each class, and none after. A count that began
-/// before this field existed has no start time and never gets one, since its
-/// first request is gone; it reads as "not recorded". So does a count whose
-/// HSETNX failed after its HINCRBY made it 1: the count stands, and it never
-/// gets a start time, which is honest. A store that is wiped starts its counts
-/// again with new start times, so a wipe shows and is not a silent reset.
-pub async fn count_door_call(conn: &Connection, class: &str, now: i64) -> Result<()> {
-    let n = conn.execute("HINCRBY", vec![p(DOOR_CALLS), p(class), p("1")]).await.map_err(|e| anyhow!("HINCRBY(door calls): {e:?}"))?;
-    if matches!(n.first(), Some(RedisResult::Int64(1))) {
-        conn.execute("HSETNX", vec![p(DOOR_CALLS), p(&door_since_field(class)), p(&now.to_string())])
-            .await
-            .map_err(|e| anyhow!("HSETNX(door calls since): {e:?}"))?;
-    }
-    Ok(())
-}
-
-/// The count of requests of each of `classes`, in that order, and when each
-/// count began (unix seconds, `None` when not recorded). A class never counted
-/// reads as 0, not recorded.
-pub async fn door_calls(conn: &Connection, classes: &[&str]) -> Result<Vec<(i64, Option<i64>)>> {
-    let mut args = vec![p(DOOR_CALLS)];
-    for c in classes {
-        args.push(p(c));
-        args.push(p(&door_since_field(c)));
-    }
-    let f = conn.execute("HMGET", args).await.map_err(|e| anyhow!("HMGET(door calls): {e:?}"))?;
-    Ok((0..classes.len()).map(|i| (field_str(&f, 2 * i).parse().unwrap_or(0), field_str(&f, 2 * i + 1).parse().ok())).collect())
-}
-
-/// The author fields of the record stored at `key`, or `None` when there is
-/// no such record.
-pub async fn stored_authors(conn: &Connection, key: &str) -> Result<Option<Authors>> {
-    let f = conn
-        .execute("HMGET", vec![p(key), p("created_at"), p("written_by"), p("first_written_by"), p("updated_by")])
-        .await
-        .map_err(|e| anyhow!("HMGET(stored_authors): {e:?}"))?;
-    Ok((!field_str(&f, 0).is_empty()).then(|| authors_as_stored(&field_str(&f, 1), &field_str(&f, 2), &field_str(&f, 3))))
-}
-
-/// The authors of a record from its three stored fields. A record with no
-/// author that an unverified write last touched was written through the
-/// legacy door, so its author is [`UNVERIFIED`], not unknown.
-pub fn authors_as_stored(written_by: &str, first_written_by: &str, updated_by: &str) -> Authors {
-    let written_by = if written_by.is_empty() && updated_by == UNVERIFIED { UNVERIFIED } else { written_by };
-    Authors { written_by: written_by.to_string(), first_written_by: first_written_by.to_string() }
-}
-
-// --- one ledger entry, one write ---
-
-/// The row that records a relay ledger entry's one use. Outside the `mem:`
-/// prefix: never indexed, never served by recall. It is never trimmed, unlike
-/// the audit stream, so it is the durable record of who used which entry.
-///
-/// A record itself holds only its last verified write: a write through the
-/// relay's door sets `ledger_id`, `request_hash` and `updated_by` together,
-/// also when the same text is written again. A change through the legacy door
-/// (a write over a verified record, a promote, a resolve, a rollback) sets
-/// `updated_by` to `unverified` and leaves the other two as they were (F-023).
-///
-/// The reading rule (F-062): with `updated_by` a verified id, `ledger_id` and
-/// `request_hash` name the call that made the record as it is. With
-/// `updated_by` = `unverified` and a `ledger_id`, they name only the last
-/// verified write; somebody unknown has changed the record since, and its text
-/// or state may not be what that entry wrote. With `updated_by` = `unverified`
-/// and no `ledger_id`, no verified caller ever wrote it. Earlier verified writes
-/// are in their own ledger rows.
-pub fn ledger_row(ledger_id: &str) -> String {
-    format!("memledger:{ledger_id}")
-}
-
-/// What a ledger row says about the call that used its entry.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LedgerEntry {
-    /// `intent` (the call started and its end was not recorded, so whether it
-    /// was applied is unknown), `done`, or `error` (the tool reported an error).
-    pub state: String,
-    pub tool: String,
-    pub by: String,
-    pub request_hash: String,
-    /// The call's scope, or `""` when it named none that exists.
-    pub scope: String,
-    /// The record the call acted on, once it is `done`.
-    pub key: String,
-    /// The squire the call named, or `""`.
-    pub squire: String,
-    /// When the entry was claimed, in epoch seconds as stored.
-    pub claimed_at: String,
-}
-
-/// The index of the ledger entries used in `scope`, by the time each was
-/// claimed. Outside the `mem:` prefix, like the rows it points at. The score
-/// is in milliseconds, so that entries claimed in one second keep their order.
-///
-/// Limits of this version. The index is never trimmed, like the rows. A call
-/// that names no scope the server knows is claimed but not indexed, so it is
-/// found by its ledger id and by no window.
-///
-/// How fast the two grow (F-024). These sizes are worked out, not measured;
-/// shadow measures them with `MEMORY USAGE`.
-/// - Rows per day = writes through the relay's door per day. Only a write
-///   claims a ledger entry (a read carries none), and the legacy door claims
-///   none. The bus lets each caller make at most 60 writes a minute to a
-///   service, so one caller can add at most 86,400 rows a day.
-/// - Bytes per row, in Redis's memory: about 340 for a closed row (nine fields
-///   in one small hash: about 240 bytes of fields, the 64-digit request hash
-///   the largest, plus about 100 for the key and Redis's own bookkeeping);
-///   about 110 more for its entry in the scope's index (a sorted set of more
-///   than 128 members). About 450 bytes a write in all, so 1,000 writes a day
-///   is about 0.45 MB a day, or 165 MB a year, and one caller at the bus's
-///   limit is about 39 MB a day.
-/// - These keys sit in the same Redis as the memory records. Under an
-///   eviction policy that can evict any key, their growth could push out
-///   records; under `noeviction` it ends in refused writes. Sauron confirms
-///   which one the live Redis runs before live.
-pub fn ledger_index(scope: &str) -> String {
-    format!("memledger-idx:{scope}")
-}
-
-/// The index score of an entry claimed now: epoch milliseconds.
-fn claim_score() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-/// The index scores that cover the seconds `since` to `until`, both inclusive.
-fn score_window(since: i64, until: i64) -> (i64, i64) {
-    (since.saturating_mul(1000), until.saturating_mul(1000).saturating_add(999))
-}
-
-/// The claim, as one script, so that it happens whole or not at all.
-/// `KEYS[1]` is the entry's row and `KEYS[2]` its scope's index. `ARGV` is, in
-/// order: the claim time in seconds, tool, caller, request hash, scope, squire,
-/// the claim time in milliseconds, the ledger id ([`claim_args`]).
-///
-/// `HSETNX` decides, so of two calls racing on one entry exactly one wins and
-/// the other gets 0. A call that named no real scope is found by nobody, so it
-/// is not indexed.
-const CLAIM_SCRIPT: &str = "\
-if redis.call('HSETNX', KEYS[1], 'claimed_at', ARGV[1]) == 0 then return 0 end
-redis.call('HSET', KEYS[1], 'state', 'intent', 'tool', ARGV[2], 'by', ARGV[3], 'request_hash', ARGV[4], 'scope', ARGV[5], 'squire', ARGV[6])
-if ARGV[5] ~= '' then redis.call('ZADD', KEYS[2], ARGV[7], ARGV[8]) end
-return 1";
-
-/// The arguments of `EVAL` for a claim made at `now_ms`: the script, the two
-/// keys and the eight values, in the order [`CLAIM_SCRIPT`] reads them. The
-/// row's time (seconds) and the index score (milliseconds) are one clock reading.
-fn claim_args(ledger_id: &str, call: &LedgerEntry, now_ms: i64) -> Vec<String> {
-    vec![
-        CLAIM_SCRIPT.to_string(),
-        "2".to_string(),
-        ledger_row(ledger_id),
-        ledger_index(&call.scope),
-        (now_ms / 1000).to_string(),
-        call.tool.clone(),
-        call.by.clone(),
-        call.request_hash.clone(),
-        call.scope.clone(),
-        call.squire.clone(),
-        now_ms.to_string(),
-        ledger_id.to_string(),
-    ]
-}
-
-/// Claim `ledger_id` for one call, before the call runs. `false` means the
-/// entry was claimed before, and the call must be refused. The row and its
-/// index entry are written by one script ([`CLAIM_SCRIPT`]): a claim is never
-/// left half written.
-pub async fn claim_ledger_entry(conn: &Connection, ledger_id: &str, call: &LedgerEntry) -> Result<bool> {
-    let args: Vec<RedisParameter> = claim_args(ledger_id, call, claim_score()).iter().map(|a| p(a)).collect();
-    let claimed = conn.execute("EVAL", args).await.map_err(|e| anyhow!("EVAL(ledger claim): {e:?}"))?;
-    Ok(matches!(claimed.first(), Some(RedisResult::Int64(1))))
-}
-
-/// The ids of the ledger entries claimed in `scope` from `since` to `until`
-/// (epoch seconds, both inclusive), oldest first, at most `limit`.
-pub async fn ledger_ids_between(conn: &Connection, scope: &str, since: i64, until: i64, limit: usize) -> Result<Vec<String>> {
-    let (from, to) = score_window(since, until);
-    let found = conn
-        .execute(
-            "ZRANGEBYSCORE",
-            vec![p(&ledger_index(scope)), p(&from.to_string()), p(&to.to_string()), p("LIMIT"), p("0"), p(&limit.to_string())],
-        )
-        .await
-        .map_err(|e| anyhow!("ZRANGEBYSCORE(ledger index): {e:?}"))?;
-    Ok((0..found.len()).map(|i| field_str(&found, i)).filter(|id| !id.is_empty()).collect())
-}
-
-/// Record how the call that claimed `ledger_id` ended: `done` with the record
-/// it acted on, or `error`.
-pub async fn close_ledger_entry(conn: &Connection, ledger_id: &str, state: &str, key: &str, now: i64) -> Result<()> {
-    conn.execute(
-        "HSET",
-        vec![p(&ledger_row(ledger_id)), p("state"), p(state), p("key"), p(key), p("closed_at"), p(&now.to_string())],
-    )
-    .await
-    .map_err(|e| anyhow!("HSET(ledger close): {e:?}"))?;
-    Ok(())
-}
-
-/// The row for `ledger_id`, or `None` when the entry was never used.
-pub async fn ledger_entry(conn: &Connection, ledger_id: &str) -> Result<Option<LedgerEntry>> {
-    let f = conn
-        .execute(
-            "HMGET",
-            vec![
-                p(&ledger_row(ledger_id)),
-                p("claimed_at"), p("state"), p("tool"), p("by"), p("request_hash"), p("scope"), p("key"), p("squire"),
-            ],
-        )
-        .await
-        .map_err(|e| anyhow!("HMGET(ledger): {e:?}"))?;
-    Ok((!field_str(&f, 0).is_empty()).then(|| LedgerEntry {
-        state: field_str(&f, 1),
-        tool: field_str(&f, 2),
-        by: field_str(&f, 3),
-        request_hash: field_str(&f, 4),
-        scope: field_str(&f, 5),
-        key: field_str(&f, 6),
-        squire: field_str(&f, 7),
-        claimed_at: field_str(&f, 0),
-    }))
-}
-
-/// What a stored record is now, from four of its fields: `absent`, `deleted`
-/// (a tombstone), `candidate`, `superseded` or `live`. Pure.
-pub fn status_of(created_at: &str, deleted_at: &str, kind: &str, active: &str) -> &'static str {
-    match () {
-        _ if created_at.is_empty() => "absent",
-        _ if is_deleted(deleted_at) => "deleted",
-        _ if kind == "candidate" => "candidate",
-        _ if active == "0" => "superseded",
-        _ => "live",
-    }
-}
-
-/// [`status_of`] for the record stored at `key`.
-pub async fn record_status(conn: &Connection, key: &str) -> Result<&'static str> {
-    let f = conn
-        .execute("HMGET", vec![p(key), p("created_at"), p("deleted_at"), p("kind"), p("active")])
-        .await
-        .map_err(|e| anyhow!("HMGET(record_status): {e:?}"))?;
-    Ok(status_of(&field_str(&f, 0), &field_str(&f, 1), &field_str(&f, 2), &field_str(&f, 3)))
-}
-
-/// The fields that turn a record into a tombstone. Pure, so the shape is
-/// unit-tested. The text, vector and every provenance field stay as they were.
-fn tombstone_args(key: &str, who: &Provenance, now: i64) -> Vec<RedisParameter> {
-    let now = now.to_string();
-    vec![
-        p(key),
-        p("active"), p("0"),
-        p("valid_to"), p(&now),
-        p("updated_at"), p(&now),
-        p("deleted_at"), p(&now),
-        p("deleted_by"), p(&who.updated_by),
-        p("deleted_ledger_id"), p(&who.ledger_id),
-        p("deleted_request_hash"), p(&who.request_hash),
-    ]
-}
-
-/// Whether a record with these two fields is a tombstone that hides it: deleted,
-/// and not active. A record marked deleted that is still active is served by the
-/// lanes that look at `active` alone, so it is not one, and a delete must act on it.
-pub fn is_hidden_tombstone(deleted_at: &str, active: &str) -> bool {
-    is_deleted(deleted_at) && active != "1"
-}
-
-/// Delete by tombstone: the record stops being live (`active=0`, so recall and
-/// the brief no longer serve it) and records who deleted it and when. Nothing
-/// is removed. Returns `false`, and writes nothing, when it is already a
-/// tombstone that hides the record ([`is_hidden_tombstone`]). The caller MUST
-/// verify the key's scope first, as for [`delete`].
-///
-/// Limit of this version: the check and the write are two commands. Two
-/// deletes of one record at the same moment can both return `true`, and the
-/// record then names the later one. Nothing is lost: each has its ledger row.
-pub async fn tombstone(conn: &Connection, key: &str, who: &Provenance, now: i64) -> Result<bool> {
-    let f = conn
-        .execute("HMGET", vec![p(key), p("deleted_at"), p("active")])
-        .await
-        .map_err(|e| anyhow!("HMGET(tombstone): {e:?}"))?;
-    if is_hidden_tombstone(&field_str(&f, 0), &field_str(&f, 1)) {
-        return Ok(false);
-    }
-    conn.execute("HSET", tombstone_args(key, who, now))
-        .await
-        .map_err(|e| anyhow!("HSET(tombstone): {e:?}"))?;
-    Ok(true)
-}
-
-/// Delete a memory (curated or episodic) by its exact key. RediSearch evicts
-/// it from `mem_idx` automatically when the underlying hash is removed. The
-/// caller MUST verify the key belongs to the scope first (isolation guard).
-pub async fn delete(conn: &Connection, key: &str) -> Result<()> {
-    conn.execute("DEL", vec![p(key)])
-        .await
-        .map_err(|e| anyhow!("DEL: {e:?}"))?;
-    Ok(())
 }
