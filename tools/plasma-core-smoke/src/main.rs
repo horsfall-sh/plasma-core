@@ -3430,6 +3430,16 @@ fn audit_enrol_step(args: &[String]) {
             .trim(),
     )
     .unwrap_or_else(|_| fail(step, "master.pk.hex is not hex"));
+    if master_pk.len() != registry::XWING_PK_LEN {
+        fail(
+            step,
+            format!(
+                "master.pk.hex is {} bytes, not the {}-byte X-Wing public key",
+                master_pk.len(),
+                registry::XWING_PK_LEN
+            ),
+        );
+    }
     let akid = kid_of(&pk_cose);
     let blob_hash = plasma_core_crypto::sha256(&blob_d);
     let auditor_master = kid_of(&cose_key_xwing(&master_pk));
@@ -3463,6 +3473,12 @@ fn audit_enrol_step(args: &[String]) {
             fail(
                 step,
                 "the chain pins a different auditor key; a rotation is not this verb",
+            );
+        }
+        if a.current.blob_hash != blob_hash || a.current.auditor_master != auditor_master {
+            fail(
+                step,
+                "this akid is pinned but its blob_hash or auditor_master differs from the minted files",
             );
         }
         ok(step, "this key is already pinned; the entry step is skipped");
@@ -3562,11 +3578,15 @@ fn audit_enrol_step(args: &[String]) {
     let Some(audit) = chain.audit else {
         fail(step, "the admins chain holds no audit_key entry")
     };
-    if audit.current.akid != akid || audit.current.blob_hash != blob_hash {
+    if audit.current.akid != akid
+        || audit.current.blob_hash != blob_hash
+        || audit.current.auditor_master != auditor_master
+    {
         fail(step, "the pinned key is not the one just enrolled");
     }
     println!("bus_id        {}", ids.bus_id);
     println!("akid          {}", hex::encode(audit.current.akid));
+    println!("auditor_master {}", hex::encode(audit.current.auditor_master));
     println!("pk_hash       {}", hex::encode(audit.current.pk_hash));
     println!("blob_hash     {}", hex::encode(audit.current.blob_hash));
     println!("\nAUDIT ENROL PASS (audit_mode is not changed by this verb)");

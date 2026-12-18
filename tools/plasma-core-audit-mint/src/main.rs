@@ -94,6 +94,13 @@ fn main() {
     if gen_master && (master.is_some() || expect_master.is_some() || verifier.is_some()) {
         fail("--gen-master takes no --master-pk, --expect-master or --verifier-pk");
     }
+    // before any file is written: a bad --expect-verifier must not leave a master seed behind
+    if let Some(v) = &expect_verifier {
+        let ok = hex::decode(v.trim()).map(|b| b.len() == 16).unwrap_or(false);
+        if !ok {
+            fail("--expect-verifier: not 16 bytes of hex");
+        }
+    }
     let mut master_seed = [0u8; 32];
     let master = if gen_master {
         if !Path::new(&out_dir).is_dir() {
@@ -103,11 +110,9 @@ fn main() {
         let (mut dk, raw) = Kem::keygen_derand(&master_seed);
         dk.zeroize();
         expect_master = Some(hex::encode(kid_of(&cose_key_xwing(&raw))));
-        write_private(
-            Path::new(&out_dir),
-            "master.seed.hex",
-            hex::encode(master_seed).as_bytes(),
-        );
+        let mut seed_hex = hex::encode(master_seed);
+        write_private(Path::new(&out_dir), "master.seed.hex", seed_hex.as_bytes());
+        seed_hex.zeroize();
         write_new(Path::new(&out_dir), "master.pk.hex", hex::encode(&raw).as_bytes());
         master_seed.zeroize();
         raw.to_vec()
