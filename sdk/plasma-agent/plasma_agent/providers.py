@@ -272,10 +272,13 @@ class OllamaChatProvider(Provider):
         socket read, so a server that drips bytes would otherwise outlast `timeout` and the
         task deadline; this raises TimeoutError once `timeout` has passed since `t0`."""
         chunks = []
+        # read1 returns what has arrived (one socket read) instead of waiting for a full piece,
+        # so the clock is checked after every burst, not only after 64 KiB have come in.
+        read = getattr(resp, "read1", None) or resp.read
         while True:
             if self.clock() - t0 > timeout:
                 raise TimeoutError("ollama body not finished within the timeout")
-            piece = resp.read(65536)
+            piece = read(65536)
             if not piece:
                 return b"".join(chunks)
             chunks.append(piece)

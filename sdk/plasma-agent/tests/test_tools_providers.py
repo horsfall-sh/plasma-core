@@ -291,6 +291,30 @@ class ProvidersTest(unittest.TestCase):
         self.assertIn("timeout", str(cm.exception))
         self.assertLess(now[0], 200)                # stopped near 100 s, not read forever
 
+    def test_ollama_body_read_prefers_read1_so_a_drip_is_not_waited_out(self):
+        now, calls = [0.0], []
+
+        class Drip:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n=-1):
+                calls.append("read")                # would block until n bytes: must not be used
+                return b""
+
+            def read1(self, n=-1):
+                calls.append("read1")
+                now[0] += 40.0
+                return b"x"
+        p = OllamaChatProvider("http://x:11434", "m", opener=lambda req, timeout: Drip(), timeout=100,
+                               clock=lambda: now[0], logger=lambda e, **kw: None)
+        with self.assertRaises(APIStatusFailure):
+            p.call(p.new_conversation("s", []), 10)
+        self.assertEqual(set(calls), {"read1"})
+
     def test_ollama_backoff_never_waits_past_the_deadline(self):
         now, waits = [0.0], []
 
