@@ -80,6 +80,7 @@ struct Handover {
     _d: Dir,
     listen: UnixListener,
     lock: fs::File,
+    shared_lock: fs::File,
     unlocked: fs::File,
     /// A connected `AF_UNIX` stream socket: a socket, but not listening.
     connected: (UnixStream, UnixStream),
@@ -92,11 +93,14 @@ fn handover(tag: &str) -> Handover {
     let listen = UnixListener::bind(d.path("sock")).unwrap();
     let lock = fs::File::create(d.path("journal.lock")).unwrap();
     lock.try_lock().unwrap();
+    let shared_lock = fs::File::create(d.path("shared.lock")).unwrap();
+    shared_lock.try_lock_shared().unwrap();
     let unlocked = fs::File::create(d.path("other")).unwrap();
     Handover {
         _d: d,
         listen,
         lock,
+        shared_lock,
         unlocked,
         connected: UnixStream::pair().unwrap(),
         tcp: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
@@ -235,6 +239,11 @@ fn step7_refuses_bad_inherited_state() {
         (
             "lock not held",
             with(ENV_LOCK_FD, other.clone()),
+            "does not hold the lock",
+        ),
+        (
+            "lock is shared, not exclusive",
+            with(ENV_LOCK_FD, hv(&h.shared_lock)),
             "does not hold the lock",
         ),
         ("carry is a file", with(ENV_STDIN_CARRY, other.clone()), "not a memfd"),

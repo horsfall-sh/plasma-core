@@ -1042,11 +1042,21 @@ fn fd_meta(key: &str, fd: RawFd) -> Result<Metadata, UpdateError> {
     fs::metadata(fd_path(fd)).map_err(|e| UpdateError::Inherited(format!("{key}={fd}: {e}")))
 }
 
-/// Whether this open file holds a lock: `/proc/self/fdinfo` lists the locks a file description
-/// owns, one `lock:` line each.
+/// Whether this open file holds an exclusive `FLOCK` lock: `/proc/self/fdinfo` lists each lock
+/// the file description owns as `lock:\t<n>: FLOCK  ADVISORY  WRITE ...`.
 fn fd_holds_lock(fd: RawFd) -> io::Result<bool> {
     let info = fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))?;
-    Ok(info.lines().any(|l| l.starts_with("lock:")))
+    Ok(info.lines().any(|l| {
+        let Some(rest) = l.strip_prefix("lock:") else {
+            return false;
+        };
+        let mut fields = rest.split_whitespace();
+        let _num = fields.next();
+        matches!(
+            (fields.next(), fields.next(), fields.next()),
+            (Some("FLOCK"), Some(_), Some("WRITE"))
+        )
+    }))
 }
 
 /// `__SO_ACCEPTCON` in a `/proc/net/unix` row's flags: the socket is listening.
@@ -1277,16 +1287,22 @@ pub fn sha256_hex(d: &[u8; 32]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn sync_dir(dir: &Path) -> Result<(), UpdateError> {
+    let d = File::open(dir).map_err(io_err(format!("open {}", dir.display())))?;
+    d.sync_all().map_err(io_err(format!("sync {}", dir.display())))?;
+    Ok(())
+}
+
 /// Puts the held `.bak` back at the name `exe`, so a later restart runs what the rollback
 /// runs. The `.bak` stays: a link of it is made at a temporary name, checked to be the held
-/// inode, and renamed over `exe`; the directory is synced. A re-run is a no-op.
+/// inode, and renamed over `exe`; the directory is synced. A re-run still syncs the directory.
 pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), UpdateError> {
     let (dir, name) = split_exe(exe)?;
     if FileId::of_path(bak)? != held.id {
         return Err(UpdateError::NotHeld(bak.to_path_buf()));
     }
     if FileId::of_path(exe).ok() == Some(held.id) {
-        return Ok(());
+        return sync_dir(dir);
     }
     let tmp = tmp_path(dir, name, "rollback");
     match fs::remove_file(&tmp) {
@@ -1309,9 +1325,7 @@ pub fn restore_name(held: &HeldBinary, bak: &Path, exe: &Path) -> Result<(), Upd
     if FileId::of_path(exe).ok() != Some(held.id) {
         return Err(UpdateError::InstalledMismatch(exe.to_path_buf()));
     }
-    let d = File::open(dir).map_err(io_err(format!("open {}", dir.display())))?;
-    d.sync_all().map_err(io_err(format!("sync {}", dir.display())))?;
-    Ok(())
+    sync_dir(dir)
 }
 
 /// Whether a process with this effective uid and gid can exec a file with this metadata, by the

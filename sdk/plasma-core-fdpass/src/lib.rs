@@ -184,7 +184,7 @@ pub fn check_kind(var: &'static str, fd: RawFd, kind: Kind) -> Result<(), AdoptE
                 .map_err(|err| AdoptError::Io { var, err })?
                 .file_type()
                 .is_file()
-                && info.lines().any(|l| l.starts_with("lock:"))
+                && info.lines().any(is_exclusive_flock)
         }
         Kind::Memfd => {
             use std::os::unix::ffi::OsStrExt as _;
@@ -198,8 +198,22 @@ pub fn check_kind(var: &'static str, fd: RawFd, kind: Kind) -> Result<(), AdoptE
     if ok { Ok(()) } else { Err(wrong()) }
 }
 
+/// Whether a `/proc/self/fdinfo` `lock:` line describes an exclusive `FLOCK` lock
+/// (`lock:\t<n>: FLOCK  ADVISORY  WRITE ...`).
+fn is_exclusive_flock(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("lock:") else {
+        return false;
+    };
+    let mut fields = rest.split_whitespace();
+    let _num = fields.next();
+    matches!(
+        (fields.next(), fields.next(), fields.next()),
+        (Some("FLOCK"), Some(_), Some("WRITE"))
+    )
+}
+
 /// `O_CLOEXEC` as `/proc/self/fdinfo` prints it in `flags:` (octal).
-const O_CLOEXEC: u32 = 0o2000000;
+const O_CLOEXEC: u32 = rustix::fs::OFlags::CLOEXEC.bits();
 
 /// Whether `fd` has `CLOEXEC` clear, as a handed-over fd does, read from its fdinfo.
 pub fn is_inherited(var: &'static str, fd: RawFd) -> Result<bool, AdoptError> {
