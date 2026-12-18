@@ -172,6 +172,7 @@ fn usage() -> ! {
          plasma-core-smoke registry-count --url URL --identities FILE [--subjects NAME[,NAME..]] [--names] [--kids FILE]\n\
          plasma-core-smoke admin-read --url URL --identities FILE --out DIR [--admins FILE]\n\
          plasma-core-smoke audit-first --url URL --identities FILE\n\
+         plasma-core-smoke audit-enrol --url URL --identities FILE --admins FILE --dir DIR [--enrol-admin0] [--dry-run]\n\
          S1NAME is s1-qa, s1-agent, s1-outsider or audit-reader (audit-reader alone in its file)\n\
          --admins FILE: the admin masters file of `bootstrap --split-admins`, for a verb that signs an admin\n\
          record (enrol, service, space, group, freeze, inbox); run, checkpoint, call, options, deliver, step,\n\
@@ -3400,6 +3401,177 @@ fn admin_read_step(args: &[String]) {
     println!("chain         verified from bootstrap_pin; witnessed finality not checked");
 }
 
+/// `audit-enrol` (A-283 live enrol, steps 2 and 3): turns the files `plasma-core-audit-mint
+/// --gen-master` wrote (`DIR/pk.cose`, `DIR/blob_d.cbor`, `DIR/master.pk.hex`) into a pinned
+/// deployment auditor key. It verifies the admins chain from the pin, builds the `audit_key`
+/// entry from the files, signs it with both admin masters, posts it (`admin`), stores `blob_d`
+/// (`audit_key_put`, which the bus takes only from a current admin's identity) and reads the
+/// chain back. `audit_key_put` needs the caller named like a current admin; `--enrol-admin0`
+/// enrols that name as an identity (same key as the admin master) when the bus has none, and
+/// without the flag a bus that has none is refused. `--dry-run` signs and posts nothing. Prints
+/// public values only. It does not set `audit_mode`.
+fn audit_enrol_step(args: &[String]) {
+    let url = need(args, "--url");
+    let dir = std::path::PathBuf::from(need(args, "--dir"));
+    let dry_run = args.iter().any(|a| a == "--dry-run");
+    let enrol_admin0 = args.iter().any(|a| a == "--enrol-admin0");
+    let ids = load(&need(args, "--identities"));
+    let c = cast(&ids, args);
+    let mut bus_call = Caller::new(&url, &ids.bus_id);
+    println!("plasma-core-smoke audit-enrol against {url} (bus {})", ids.bus_id);
+
+    let step = "the minted files";
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap_or_else(|e| fail(step, format!("{name}: {e}")));
+    let pk_cose = read("pk.cose");
+    let blob_d = read("blob_d.cbor");
+    let master_pk = hex::decode(
+        String::from_utf8(read("master.pk.hex"))
+            .unwrap_or_else(|_| fail(step, "master.pk.hex is not text"))
+            .trim(),
+    )
+    .unwrap_or_else(|_| fail(step, "master.pk.hex is not hex"));
+    let akid = kid_of(&pk_cose);
+    let blob_hash = plasma_core_crypto::sha256(&blob_d);
+    let auditor_master = kid_of(&cose_key_xwing(&master_pk));
+    ok(
+        step,
+        format!(
+            "akid {}, blob_hash {}, auditor_master {}",
+            hex::encode(akid),
+            hex::encode(blob_hash),
+            hex::encode(auditor_master)
+        ),
+    );
+
+    let step = "the admin chain verifies under the pin";
+    let pin = plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
+    let entries = fetch_entries(&mut bus_call, &c.sender, registry::SUBJECT_ADMINS).unwrap_or_else(|e| fail(step, e));
+    let chain = registry::verify_admins_chain_full(&entries, &pin, &ids.bus_id).unwrap_or_else(|e| fail(step, e));
+    ok(step, format!("{} entries", entries.len()));
+    let sets = admin_sets(&mut bus_call, &c, &ids);
+    let Some(last) = entries.last() else {
+        fail(step, "the admins chain is empty")
+    };
+    let last_ts = registry::parse_entry(last)
+        .map(|(_, e)| e.ts)
+        .unwrap_or_else(|e| fail(step, e));
+
+    let step = "no auditor key is pinned yet";
+    let already = chain.audit.as_ref().map(|a| a.current.akid == akid);
+    if let Some(a) = &chain.audit {
+        if a.current.akid != akid {
+            fail(
+                step,
+                "the chain pins a different auditor key; a rotation is not this verb",
+            );
+        }
+        ok(step, "this key is already pinned; the entry step is skipped");
+    }
+
+    let step = "admin0 is an identity that can call the bus";
+    let admin = c.a0();
+    let admin_chain = fetch_entries(&mut bus_call, &c.sender, &admin.name).unwrap_or_else(|e| fail(step, e));
+    let active = !admin_chain.is_empty()
+        && registry::verify_subject_chain(&admin.name, &admin_chain, &sets, &ids.bus_id)
+            .map(|st| st.status == IdentityStatus::Active)
+            .unwrap_or(false);
+    if active {
+        ok(step, "already enrolled");
+    } else if !enrol_admin0 {
+        fail(
+            step,
+            format!(
+                "{} is not an enrolled identity, and audit_key_put takes only a current admin's name; \
+                 give --enrol-admin0 to enrol it",
+                admin.name
+            ),
+        );
+    } else if !admin_chain.is_empty() {
+        fail(
+            step,
+            "the name has a chain that is not Active; not this verb's to repair",
+        );
+    } else {
+        println!("  plan {step}: enrol {} with its own admin key", admin.name);
+    }
+
+    let ts = now().max(last_ts);
+    let entry = if already.is_some() {
+        None
+    } else {
+        let e = RegEntry {
+            op: RegOp::AuditKey,
+            subject: registry::SUBJECT_ADMINS.into(),
+            body: Body::AuditKey(registry::AuditKeyBody {
+                pk: pk_cose.clone(),
+                blob_hash,
+                auditor_master,
+                retiring: None,
+            }),
+            prev: Some(entry_hash(last)),
+            ts,
+            by: vec![c.a0().name.clone(), c.a1().name.clone()],
+        };
+        Some(e)
+    };
+    if dry_run {
+        println!(
+            "  plan audit_key entry: akid {}, prev {}",
+            hex::encode(akid),
+            hex::encode(entry_hash(last))
+        );
+        println!("  plan audit_key_put: blob_d {} bytes as {}", blob_d.len(), admin.name);
+        println!("\nDRY RUN: nothing was signed and nothing was posted. Re-run without --dry-run to apply it.");
+        return;
+    }
+
+    if !active {
+        let step = "enrol the admin name";
+        let e = enrol_entry(&ids.bus_id, c.a0(), c.a1(), admin, now()).unwrap_or_else(|e| fail(step, e));
+        bus_call
+            .ok_call(&c.sender, "enrol", Args::Enrol { entry: e })
+            .unwrap_or_else(|e| fail(step, e));
+        ok(step, format!("{} is enrolled", admin.name));
+    }
+    if let Some(e) = entry {
+        let step = "sign and post the audit_key entry";
+        let signed = sign_entry(&e, &ids.bus_id, &[(&c.a0().sk, c.a0().kid), (&c.a1().sk, c.a1().kid)])
+            .unwrap_or_else(|e| fail(step, e));
+        bus_call
+            .ok_call(&c.sender, "admin", Args::Admin { entry: signed })
+            .unwrap_or_else(|e| fail(step, e));
+        ok(step, "accepted");
+    }
+    let step = "audit_key_put";
+    match bus_call.ok_call(
+        admin,
+        "audit_key_put",
+        Args::AuditKeyPut {
+            akid,
+            wrapped: blob_d.clone(),
+        },
+    ) {
+        Ok(_) => ok(step, "stored"),
+        Err(e) if e.contains("conflict") => ok(step, "already stored"),
+        Err(e) => fail(step, e),
+    }
+
+    let step = "read back";
+    let entries = fetch_entries(&mut bus_call, &c.auditor, registry::SUBJECT_ADMINS).unwrap_or_else(|e| fail(step, e));
+    let chain = registry::verify_admins_chain_full(&entries, &pin, &ids.bus_id).unwrap_or_else(|e| fail(step, e));
+    let Some(audit) = chain.audit else {
+        fail(step, "the admins chain holds no audit_key entry")
+    };
+    if audit.current.akid != akid || audit.current.blob_hash != blob_hash {
+        fail(step, "the pinned key is not the one just enrolled");
+    }
+    println!("bus_id        {}", ids.bus_id);
+    println!("akid          {}", hex::encode(audit.current.akid));
+    println!("pk_hash       {}", hex::encode(audit.current.pk_hash));
+    println!("blob_hash     {}", hex::encode(audit.current.blob_hash));
+    println!("\nAUDIT ENROL PASS (audit_mode is not changed by this verb)");
+}
+
 /// `audit-first` (A-283 1b): the bus import cutoff is the ts of the first audited send. One
 /// `audit_window` read as the auditor (since 0, max 1; the bus ledgers the read first). Prints a
 /// unix-seconds ts and the row id only; no body, no write beyond that ledger entry. Needs the
@@ -3562,6 +3734,7 @@ fn main() {
         Some("registry-count") => registry_count_step(&args),
         Some("admin-read") => admin_read_step(&args),
         Some("audit-first") => audit_first_step(&args),
+        Some("audit-enrol") => audit_enrol_step(&args),
         Some("space") => space_step(&args),
         Some("group") => group_step(&args),
         Some("freeze") => one_record_step(&args, "freeze"),
