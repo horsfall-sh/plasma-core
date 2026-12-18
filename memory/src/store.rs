@@ -547,6 +547,21 @@ async fn discard(conn: &Connection) {
     let _ = conn.execute("DISCARD", vec![]).await;
 }
 
+/// W-14 LOW-1: drop every WATCH this connection holds (best effort), so a key a
+/// skipped or refused call watched cannot abort a later call's EXEC on the same connection.
+async fn unwatch(conn: &Connection) {
+    let _ = conn.execute("UNWATCH", vec![]).await;
+}
+
+/// W-14 MED-1: a tombstone keeps `kind=candidate`, so a lifecycle write must refuse it by
+/// `deleted_at`, or it brings a deleted record back to life.
+fn refuse_tombstone(deleted_at: &str, key: &str) -> Result<()> {
+    if is_deleted(deleted_at) {
+        return Err(anyhow!("candidate deleted (tombstone) key={key}"));
+    }
+    Ok(())
+}
+
 /// W-10 M5: an EXEC aborted by WATCH answers nil (no replies). An empty or Nil
 /// reply means NOTHING was written, so it is an error, never success.
 const EXEC_ABORTED: &str = "EXEC aborted (WATCHed key changed); nothing written";
@@ -1239,11 +1254,30 @@ pub async fn promote(
     now: i64,
     who: Option<&Provenance>,
 ) -> Result<PromoteOutcome> {
+    let out = promote_watched(conn, scope, key, run_id, gate, merge_df, now, who).await;
+    if out.is_err() {
+        // W-14 LOW-1: an early refusal leaves its WATCH on the connection.
+        unwatch(conn).await;
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn promote_watched(
+    conn: &Connection,
+    scope: &str,
+    key: &str,
+    run_id: &str,
+    gate: &str,
+    merge_df: &[String],
+    now: i64,
+    who: Option<&Provenance>,
+) -> Result<PromoteOutcome> {
     watch(conn, &[key]).await?;
     let f = conn
         .execute(
             "HMGET",
-            vec![p(key), p("kind"), p("resolution"), p("entity_type"), p("subject"), p("relation"), p("derived_from"), p("created_at")],
+            vec![p(key), p("kind"), p("resolution"), p("entity_type"), p("subject"), p("relation"), p("derived_from"), p("created_at"), p("deleted_at")],
         )
         .await
         .map_err(|e| anyhow!("HMGET(promote): {e:?}"))?;
@@ -1252,6 +1286,7 @@ pub async fn promote(
     if kind != "candidate" {
         return Err(anyhow!("not a candidate (kind='{kind}') key={key}"));
     }
+    refuse_tombstone(&field_str(&f, 7), key)?;
     if crate::ontology::TERMINAL_RESOLUTIONS.contains(&resolution.as_str()) {
         return Err(anyhow!("candidate already resolved ({resolution}) key={key}"));
     }
@@ -1343,13 +1378,35 @@ pub async fn resolve_candidate(
     now: i64,
     who: Option<&Provenance>,
 ) -> Result<()> {
+    // W-14 LOW-2: WATCH before the read, refuse a tombstone, write in MULTI/EXEC.
+    watch(conn, &[key]).await?;
+    let out = resolve_watched(conn, scope, key, run_id, resolution, reason, duplicate_of, now, who).await;
+    if out.is_err() {
+        unwatch(conn).await;
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_watched(
+    conn: &Connection,
+    scope: &str,
+    key: &str,
+    run_id: &str,
+    resolution: &str,
+    reason: &str,
+    duplicate_of: Option<&str>,
+    now: i64,
+    who: Option<&Provenance>,
+) -> Result<()> {
     let f = conn
-        .execute("HMGET", vec![p(key), p("kind"), p("resolution")])
+        .execute("HMGET", vec![p(key), p("kind"), p("resolution"), p("deleted_at")])
         .await
         .map_err(|e| anyhow!("HMGET(resolve): {e:?}"))?;
     if field_str(&f, 0) != "candidate" {
         return Err(anyhow!("not a candidate key={key}"));
     }
+    refuse_tombstone(&field_str(&f, 2), key)?;
     let cur = field_str(&f, 1);
     if crate::ontology::TERMINAL_RESOLUTIONS.contains(&cur.as_str()) {
         return Err(anyhow!("candidate already resolved ({cur}) key={key}"));
@@ -1364,7 +1421,17 @@ pub async fn resolve_candidate(
         args.push(p(d));
     }
     args.extend(lifecycle_stamp(who, "resolved_by"));
-    conn.execute("HSET", args).await.map_err(|e| anyhow!("HSET(resolve): {e:?}"))?;
+    conn.execute("MULTI", vec![]).await.map_err(|e| anyhow!("MULTI: {e:?}"))?;
+    let txn: Result<()> = async {
+        conn.execute("HSET", args).await.map_err(|e| anyhow!("HSET(resolve) queue: {e:?}"))?;
+        let res = conn.execute("EXEC", vec![]).await.map_err(|e| anyhow!("EXEC: {e:?}"))?;
+        exec_ok(&res)
+    }
+    .await;
+    if let Err(e) = txn {
+        discard(conn).await;
+        return Err(e);
+    }
     let _ = audit(conn, scope, &with_by(&[("run", run_id), ("action", resolution), ("key", key), ("reason", reason), ("target", duplicate_of.unwrap_or("")), ("ts", &now_s)], who)).await;
     Ok(())
 }
@@ -1432,18 +1499,26 @@ pub async fn rollback(
         let (res, active, prun) = (field_str(&f, 0), field_str(&f, 1), field_str(&f, 2));
         if res != "promoted" {
             rep.skipped.push((pk, format!("not promoted (resolution='{res}')")));
+            unwatch(conn).await;
             continue;
         }
         if is_deleted(&field_str(&f, 3)) {
             rep.skipped.push((pk, "deleted since promotion; it stays a tombstone and nothing is restored".into()));
+            unwatch(conn).await;
             continue;
         }
         if active == "0" {
             rep.skipped.push((pk, "superseded since promotion; roll back the later change first".into()));
+            unwatch(conn).await;
             continue;
         }
         let mut priors = Vec::new();
-        for prior in search_keys(conn, &stamped_by_query(scope, &pk, &prun), 64).await? {
+        // W-14 MED-2: watch every candidate prior BEFORE its deleted_at is read, so a delete
+        // between the check and EXEC aborts the EXEC instead of being overwritten.
+        let found = search_keys(conn, &stamped_by_query(scope, &pk, &prun), 64).await?;
+        let fk: Vec<&str> = found.iter().map(|s| s.as_str()).collect();
+        watch(conn, &fk).await?;
+        for prior in found {
             let d = conn
                 .execute("HMGET", vec![p(&prior), p("deleted_at")])
                 .await
@@ -1459,10 +1534,7 @@ pub async fn rollback(
             p("rolled_back_at"), p(&now_s), p("rollback_reason"), p(reason), p("updated_at"), p(&now_s),
         ];
         demoted.extend(lifecycle_stamp(who, "rolled_back_by"));
-        // W-10 M5: watch the record and every prior the check read.
-        let mut wk: Vec<&str> = priors.iter().map(|s| s.as_str()).collect();
-        wk.push(&pk);
-        watch(conn, &wk).await?;
+        // W-10 M5 / W-14 MED-2: the record and every prior are already watched above.
         conn.execute("MULTI", vec![]).await.map_err(|e| anyhow!("MULTI: {e:?}"))?;
         let txn: Result<()> = async {
             conn.execute("HSET", demoted).await.map_err(|e| anyhow!("HSET(rollback) queue: {e:?}"))?;
@@ -1970,6 +2042,16 @@ mod tests {
         assert!(exec_ok(&[RedisResult::Nil]).is_err());
         assert!(exec_ok(&[RedisResult::Int64(1), RedisResult::Int64(1)]).is_ok());
         assert!(exec_ok(&[RedisResult::Status("OK".into())]).is_ok());
+    }
+
+    /// W-14 MED-1/LOW-2: a tombstone keeps kind=candidate; only deleted_at tells it apart.
+    #[test]
+    fn tombstoned_candidate_is_refused() {
+        assert!(refuse_tombstone("1700000000", "k").is_err());
+        assert!(refuse_tombstone("0", "k").is_ok());
+        assert!(refuse_tombstone("", "k").is_ok());
+        let e = refuse_tombstone("5", "mem:k").unwrap_err().to_string();
+        assert!(e.contains("tombstone") && e.contains("mem:k"));
     }
 
     #[test]
