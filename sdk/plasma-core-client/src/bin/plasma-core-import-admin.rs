@@ -226,7 +226,7 @@ mod tests {
 
     fn row(seq: u64) -> ImportRow {
         ImportRow {
-            import_id: [seq as u8 + 1; 32],
+            import_id: plasma_core_proto::import::import_id(&format!("m{seq}")),
             source_file: "a.jsonl".into(),
             source_line: seq + 1,
             source_sha256: [9; 32],
