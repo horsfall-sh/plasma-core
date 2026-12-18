@@ -55,6 +55,7 @@ func run(ctx context.Context, args []string) error {
 	helper := flags.String("quiesce-helper", "", "program that makes the signed quiesce calls")
 	storeURL := flags.String("store-url", "", "store server, for the flip back of a dead new slot")
 	tokenFile := flags.String("flipback-token-file", "", "file holding the driver store token")
+	infoTokenFile := flags.String("info-token-file", "", "file holding the bus info_token; sent as a Bearer on the /v1/info reads")
 	rehearsal := flags.Bool("shadow", false, "this apply is the shadow rehearsal; the namespace name must contain shadow")
 	inject := flags.Bool("fail-after-old-gone", false, "with apply --shadow only: fail once the old slot is deleted, to rehearse the flip back")
 	positional := []string{}
@@ -87,6 +88,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	d := &Driver{Run: rf, Exec: Run, Get: HTTPGet, Sleep: time.Sleep, Now: time.Now,
 		Log: func(r Result) { fmt.Println(r) }}
+	if *infoTokenFile != "" {
+		d.Get = HTTPGetBearer(*infoTokenFile)
+	}
 	if (*storeURL == "") != (*tokenFile == "") {
 		return fmt.Errorf("--store-url and --flipback-token-file go together")
 	}

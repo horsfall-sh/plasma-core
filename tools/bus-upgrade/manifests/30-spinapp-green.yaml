@@ -64,3 +64,8 @@ spec:
     - name: ledger_key
       valueFrom:
         secretKeyRef: { name: plasma-core-ledger-key, key: key }
+    # A-200: /v1/info fails closed without this Bearer. The Secret is created in-cluster
+    # at apply (never in git); it must exist before the slot is created.
+    - name: info_token
+      valueFrom:
+        secretKeyRef: { name: plasma-core-info-token, key: token }
