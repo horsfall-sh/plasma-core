@@ -46,6 +46,7 @@ pub const VARS: &[&str] = &[
     "hold_enabled",
     "audit_canary",
     "slot",
+    "info_token",
 ];
 
 /// §15 `config_invalid`: the deployment config is invalid or unreadable. Never retryable, so it
@@ -107,6 +108,8 @@ pub struct Deployment {
     /// A-139 S1/S2: which backend this is, `blue` or `green`; `None` when unset. The swap
     /// driver refuses to swap a backend whose slot is unset.
     pub slot: Option<String>,
+    /// Bearer token required on `/v1/info`. `None` when unset or empty, which fails closed.
+    pub info_token: Option<zeroize::Zeroizing<String>>,
 }
 
 /// Read every variable in [`VARS`] through `read` and build the bus config. Unset optional
@@ -117,6 +120,9 @@ where
     Fut: Future<Output = Result<String, VarError>>,
 {
     let bus_id = required("bus_id", read("bus_id").await)?.trim().to_string();
+    if bus_id.is_empty() {
+        return Err(config_invalid("bus_id", "empty"));
+    }
     let pin = key32(
         "bootstrap_pin",
         &required("bootstrap_pin", read("bootstrap_pin").await)?,
@@ -212,6 +218,17 @@ where
         other => return Err(config_invalid("slot", format!("{other:?} is not blue or green"))),
     };
     cfg.slot = slot.as_deref().and_then(crate::quiesce::Slot::parse);
+    // C1: `/v1/info` bearer token; unset or empty fails closed (no unauthenticated caller passes)
+    let raw_info_token = optional("info_token", read("info_token").await)?;
+    let trimmed_info_token = raw_info_token.trim();
+    let info_token = if trimmed_info_token.is_empty() {
+        None
+    } else {
+        if trimmed_info_token.bytes().any(|b| b.is_ascii_whitespace()) {
+            return Err(config_invalid("info_token", "contains whitespace"));
+        }
+        Some(zeroize::Zeroizing::new(trimmed_info_token.to_string()))
+    };
     Ok(Deployment {
         cfg,
         seed,
@@ -219,7 +236,34 @@ where
         checkpoint_key,
         witness_keys,
         slot,
+        info_token,
     })
+}
+
+/// Validate `Content-Length` before reading a request body: refuse duplicate headers (`400`) and
+/// unreadable or over-ceiling lengths (`413`).
+pub fn check_content_length(
+    headers: &http::HeaderMap,
+    ceiling: u64,
+) -> Result<Option<u64>, (http::StatusCode, Response)> {
+    let mut iter = headers.get_all(http::header::CONTENT_LENGTH).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err((
+            http::StatusCode::BAD_REQUEST,
+            Response::error("bad_header", "content-length", None),
+        ));
+    }
+    let n = first.to_str().ok().and_then(|v| v.trim().parse::<u64>().ok());
+    match n {
+        Some(n) if n <= ceiling => Ok(Some(n)),
+        _ => Err((
+            http::StatusCode::PAYLOAD_TOO_LARGE,
+            Response::error("body_too_large", "request", None),
+        )),
+    }
 }
 
 /// §13: the HTTP status for a response. Only 429 and 503 carry `retry_after`.
@@ -281,6 +325,7 @@ mod tests {
         ("hold_enabled", "true"),
         ("audit_canary", "erin, frank"),
         ("slot", "blue"),
+        ("info_token", "info-secret-token\n"),
     ];
 
     /// A fake variable reader over `set`: `broken` names fail as a provider error, the rest are
@@ -354,6 +399,7 @@ mod tests {
             c.audit_canary.iter().map(String::as_str).collect::<Vec<_>>(),
             ["erin", "frank"]
         );
+        assert_eq!(d.info_token.as_deref().map(String::as_str), Some("info-secret-token"));
     }
 
     /// Unset optionals take the defaults of [`Config::new`].
@@ -376,6 +422,7 @@ mod tests {
             (want.tick_period_s, want.ack_timer_s, want.read_timer_s)
         );
         assert!(matches!(c.audit_mode, AuditMode::Off));
+        assert!(d.info_token.is_none(), "unset info_token fails closed");
     }
 
     /// A-139 S1: `slot` is blue, green or unset; anything else refuses (500) rather than guess.
@@ -422,6 +469,7 @@ mod tests {
     #[test]
     fn malformed_values_refuse() {
         for (name, bad) in [
+            ("bus_id", "   \n"),
             ("bootstrap_pin", "11"),
             ("ledger_key", "zz"),
             ("bootstrap_entries", "a1, zz"),
@@ -432,6 +480,7 @@ mod tests {
             ("tick_period_s", "x"),
             ("audit_readers", "erin"),
             ("audit_mode", "of"),
+            ("info_token", "has space"),
         ] {
             let set: Vec<_> = ALL.iter().map(|&(k, v)| (k, if k == name { bad } else { v })).collect();
             let seen = RefCell::new(vec![]);
@@ -450,5 +499,31 @@ mod tests {
         assert_eq!(status_for(&Response::error("store_unavailable", "x", Some(1))), 503);
         assert_eq!(status_for(&Response::error("rate_limited", "x", Some(1))), 429);
         assert_eq!(status_for(&Response::error("body_too_large", "x", None)), 413);
+    }
+
+    #[test]
+    fn content_length_rejects_duplicates_unreadable_and_oversized() {
+        let mut h = http::HeaderMap::new();
+        assert_eq!(check_content_length(&h, 64).unwrap(), None);
+
+        h.insert(http::header::CONTENT_LENGTH, "64".parse().unwrap());
+        assert_eq!(check_content_length(&h, 64).unwrap(), Some(64));
+
+        h.insert(http::header::CONTENT_LENGTH, "65".parse().unwrap());
+        let (status, r) = check_content_length(&h, 64).unwrap_err();
+        assert_eq!(status, http::StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(r.code().as_deref(), Some("body_too_large"));
+
+        h.insert(http::header::CONTENT_LENGTH, "not-a-number".parse().unwrap());
+        let (status, r) = check_content_length(&h, 64).unwrap_err();
+        assert_eq!(status, http::StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(r.code().as_deref(), Some("body_too_large"));
+
+        let mut dup = http::HeaderMap::new();
+        dup.append(http::header::CONTENT_LENGTH, "10".parse().unwrap());
+        dup.append(http::header::CONTENT_LENGTH, "10".parse().unwrap());
+        let (status, r) = check_content_length(&dup, 64).unwrap_err();
+        assert_eq!(status, http::StatusCode::BAD_REQUEST);
+        assert_eq!(r.code().as_deref(), Some("bad_header"));
     }
 }

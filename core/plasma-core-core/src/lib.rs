@@ -34,7 +34,7 @@ pub use plasma_core_proto::topic;
 mod component {
     use crate::bus::{Bus, Response};
     use crate::call::{Answer, Forward, Outgoing};
-    use crate::http_map::{Deployment, VarError, config_invalid, load_config, status_for};
+    use crate::http_map::{Deployment, VarError, check_content_length, config_invalid, load_config, status_for};
     use crate::spin_store::SpinStores;
     use ed25519_dalek::SigningKey;
     use spin_sdk::http::body::IncomingBodyExt;
@@ -151,19 +151,35 @@ mod component {
                 &Response::error("bad_header", "POST /v1/<op>", None),
             ));
         };
-        // A-139 S2: info is unsigned and read-only. It answers after the config loads and the store
-        // opens (with its schema gate), so 200 means a real request would get a store, and before
-        // the body read, Bus::new, any counter, nonce or bus write. GET answers JSON for the swap
-        // driver; POST answers CBOR like every other op.
-        if op == "info" && (parts.method == http::Method::GET || parts.method == http::Method::POST) {
+        // A-139 S2 / ADR 0023: info is read-only and gated by `info_token` (fail-closed when unset
+        // or empty). Unauthenticated or malformed callers are refused before the store opens or any
+        // internal metadata is assembled: no Bus::new, counter, nonce or bus write. GET answers JSON
+        // for the swap driver; POST answers CBOR like every other op.
+        if op == "info" {
             let Deployment {
                 cfg,
                 slot,
                 seed,
                 checkpoint_key,
                 witness_keys,
+                info_token,
                 ..
             } = load_config(var).await?;
+            if let Err((status, r)) = crate::info::authorize_request(
+                &parts.method,
+                parts.uri.query(),
+                &parts.headers,
+                info_token.as_deref().map(String::as_str),
+            ) {
+                return Ok(cbor_response(status, &r));
+            }
+            let bytes = body.bytes().await.map_err(|e| {
+                eprintln!("bad_cbor: body: {}", e.to_string().escape_debug());
+                Response::error("bad_cbor", "body", None)
+            })?;
+            if let Err((status, r)) = crate::info::validate_body(&parts.method, &bytes) {
+                return Ok(cbor_response(status, &r));
+            }
             let t = now();
             let stores = SpinStores::open(t).await.map_err(|e| unavailable("store", e, 1))?;
             // read-only: this slot's quiesce row. One that does not decode is a refusal
@@ -191,21 +207,23 @@ mod component {
             }
             // a pinned key that does not parse is a refusal here as on POST /v1/<op>: answering 200
             // with the key dropped would let a blue/green probe cut over to a broken slot
-            for (what, list) in [("checkpoint_key", &checkpoint_key), ("witness_keys", &witness_keys)] {
-                for k in list.iter() {
-                    parse_verifier_key(k).map_err(|e| config_invalid(what, e))?;
-                }
-            }
+            let parse_keys = |what: &str, list: &[String]| -> Result<Vec<Known>, Response> {
+                list.iter()
+                    .map(|k| parse_verifier_key(k).map_err(|e| config_invalid(what, e)))
+                    .collect()
+            };
+            let parsed_checkpoint = parse_keys("checkpoint_key", &checkpoint_key)?;
+            let parsed_witness = parse_keys("witness_keys", &witness_keys)?;
             // public values only, from what this process loaded and the chain as it is now
-            let fp = |k: &String| parse_verifier_key(k).ok().map(|k| crate::info::fingerprint(&k.pubkey));
             let ledger_public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
             info.trust.ledger_key_fp = Some(crate::info::fingerprint(&ledger_public));
-            info.trust.checkpoint_key_fp = checkpoint_key.first().and_then(fp);
-            // all witness keys or none: a partial list would compare as a different set
-            if let Some(mut fps) = witness_keys.iter().map(fp).collect::<Option<Vec<_>>>() {
-                fps.sort();
-                info.trust.witness_key_fps = fps;
-            }
+            info.trust.checkpoint_key_fp = parsed_checkpoint.first().map(|k| crate::info::fingerprint(&k.pubkey));
+            let mut witness_fps: Vec<_> = parsed_witness
+                .iter()
+                .map(|k| crate::info::fingerprint(&k.pubkey))
+                .collect();
+            witness_fps.sort();
+            info.trust.witness_key_fps = witness_fps;
             let chain: Vec<Vec<u8>> = stores
                 .registry
                 .entries(plasma_core_proto::registry::SUBJECT_ADMINS)
@@ -214,7 +232,8 @@ mod component {
                 .into_iter()
                 .map(|(_, bytes)| bytes)
                 .collect();
-            info.trust.admins = crate::info::AdminInfo::from_chain(&chain, &cfg.bootstrap_pin, &cfg.bus_id);
+            info.trust.admins = crate::info::AdminInfo::from_chain_checked(&chain, &cfg.bootstrap_pin, &cfg.bus_id)
+                .map_err(|e| unavailable("store", e, 1))?;
             return Ok(if parts.method == http::Method::GET {
                 http::Response::builder()
                     .status(StatusCode::OK)
@@ -246,15 +265,8 @@ mod component {
         // the exact cap is the check after the read. A body sent without a length is still read
         // whole; bounding that read is the residual.
         const READ_CEILING: u64 = 1 << 20;
-        if parts.headers.get(http::header::CONTENT_LENGTH).is_some_and(|v| {
-            // an unreadable length is refused too: it says nothing we can bound
-            let n = v.to_str().ok().and_then(|v| v.trim().parse::<u64>().ok());
-            n.is_none_or(|n| n > READ_CEILING)
-        }) {
-            return Ok(cbor_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                &Response::error("body_too_large", "request", None),
-            ));
+        if let Err((status, r)) = check_content_length(&parts.headers, READ_CEILING) {
+            return Ok(cbor_response(status, &r));
         }
         let bytes = body.bytes().await.map_err(|e| {
             eprintln!("bad_cbor: body: {}", e.to_string().escape_debug());

@@ -2,15 +2,16 @@
 
 //! A-139 S2: `/v1/info`, the backend says what it is.
 //!
-//! The op is unsigned and read-only. The component answers it before the request body is read
-//! and before any bus state is touched: no nonce, no counter row, no flush, no timer. So a
-//! readiness probe can call it, and so can the swap driver during a quiesce. Health is the HTTP
-//! status: the component answers only after the deployment config has loaded and the store has
-//! opened and passed its schema gate, so 200 means "a real request would get a store"; a fault
-//! before that is the usual fixed-label refusal (Q3-12). The answer is never gated by a quiesce.
+//! The op is read-only and gated by a bearer token (`info_token` Spin variable, fail-closed when
+//! unset or empty). Unauthenticated or malformed callers are refused with a fixed-label error
+//! before the store is opened or any internal metadata is assembled: no nonce, no counter row, no
+//! flush, no timer. Health is the HTTP status: an authenticated request answers only after the
+//! deployment config has loaded and the store has opened and passed its schema gate, so 200 means
+//! "a real request would get a store"; a fault before that is the usual fixed-label refusal
+//! (Q3-12). The answer is never gated by a quiesce.
 //!
 //! POST answers CBOR like every other op. GET (info only) answers JSON with the same keys: the
-//! swap driver is Go stdlib only, and a read-only unsigned answer loses nothing as JSON. Keys:
+//! swap driver is Go stdlib only, and a read-only answer loses nothing as JSON. Keys:
 //!
 //! | key | value |
 //! |---|---|
@@ -48,6 +49,126 @@ use plasma_core_proto::registry;
 /// POST, and a Spin pod has no exec probe.
 pub const GET_OPS: &[&str] = &["info"];
 
+/// Maximum body size accepted on `POST /v1/info` (empty body or `{}` CBOR map).
+pub const MAX_INFO_BODY: usize = 64;
+
+/// Constant-time equality over SHA-256 digests so neither token bytes nor length leak via timing.
+fn ct_token_eq(presented: &str, expected: &str) -> bool {
+    let a = plasma_core_crypto::hash::sha256(presented.as_bytes());
+    let b = plasma_core_crypto::hash::sha256(expected.as_bytes());
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+fn unauthorized() -> (http::StatusCode, Response) {
+    (
+        http::StatusCode::UNAUTHORIZED,
+        Response::error("acl_denied", "info", None),
+    )
+}
+
+/// Gate a `/v1/info` request before touching the store or exposing any internal metadata.
+///
+/// Fails closed:
+/// - Non-GET/POST methods return `405 Method Not Allowed`.
+/// - Missing/empty configured `expected_token` or missing/duplicate/malformed/mismatched
+///   `Authorization: Bearer <token>` header returns `401 Unauthorized` (`acl_denied`).
+/// - Any query string returns `400 Bad Request` (`bad_header`).
+/// - `GET` with `Transfer-Encoding` or non-zero/malformed/duplicate `Content-Length` returns
+///   `400 Bad Request` (`bad_header`).
+/// - `POST` with duplicate `Content-Length` returns `400`, and unreadable or over-ceiling
+///   `Content-Length` returns `413 Payload Too Large` (`body_too_large`).
+pub fn authorize_request(
+    method: &http::Method,
+    query: Option<&str>,
+    headers: &http::HeaderMap,
+    expected_token: Option<&str>,
+) -> Result<(), (http::StatusCode, Response)> {
+    if *method != http::Method::GET && *method != http::Method::POST {
+        return Err((
+            http::StatusCode::METHOD_NOT_ALLOWED,
+            Response::error("bad_header", "GET or POST only", None),
+        ));
+    }
+    let mut auth = headers.get_all(http::header::AUTHORIZATION).iter();
+    let Some(first) = auth.next() else {
+        return Err(unauthorized());
+    };
+    if auth.next().is_some() {
+        return Err(unauthorized());
+    }
+    let Ok(raw) = first.to_str() else {
+        return Err(unauthorized());
+    };
+    let Some(presented) = raw.strip_prefix("Bearer ") else {
+        return Err(unauthorized());
+    };
+    if presented.is_empty() || presented.bytes().any(|b| b.is_ascii_whitespace()) {
+        return Err(unauthorized());
+    }
+    let Some(expected) = expected_token.filter(|t| !t.is_empty()) else {
+        return Err(unauthorized());
+    };
+    if !ct_token_eq(presented, expected) {
+        return Err(unauthorized());
+    }
+    if query.is_some() {
+        return Err((
+            http::StatusCode::BAD_REQUEST,
+            Response::error("bad_header", "query", None),
+        ));
+    }
+    if *method == http::Method::GET {
+        if headers.contains_key(http::header::TRANSFER_ENCODING) {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                Response::error("bad_header", "body", None),
+            ));
+        }
+        let mut cl = headers.get_all(http::header::CONTENT_LENGTH).iter();
+        if let Some(first) = cl.next()
+            && (cl.next().is_some() || first.to_str().ok().and_then(|v| v.trim().parse::<u64>().ok()) != Some(0))
+        {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                Response::error("bad_header", "body", None),
+            ));
+        }
+    } else {
+        crate::http_map::check_content_length(headers, MAX_INFO_BODY as u64)?;
+    }
+    Ok(())
+}
+
+/// Validate the body bytes of an authenticated `/v1/info` request.
+///
+/// `GET` must carry an empty body. `POST` accepts an empty body or the canonical empty CBOR map
+/// (`0xa0`) up to [`MAX_INFO_BODY`] bytes; any other payload is refused.
+pub fn validate_body(method: &http::Method, body: &[u8]) -> Result<(), (http::StatusCode, Response)> {
+    if *method == http::Method::GET {
+        if !body.is_empty() {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                Response::error("bad_header", "body", None),
+            ));
+        }
+        return Ok(());
+    }
+    if body.len() > MAX_INFO_BODY {
+        return Err((
+            http::StatusCode::PAYLOAD_TOO_LARGE,
+            Response::error("body_too_large", "request", None),
+        ));
+    }
+    if !body.is_empty() && body != [0xa0] {
+        return Err((http::StatusCode::BAD_REQUEST, Response::error("bad_cbor", "body", None)));
+    }
+    Ok(())
+}
+
 /// The build id, when the build set `PLASMA_CORE_BUILD`.
 pub const BUILD: Option<&str> = option_env!("PLASMA_CORE_BUILD");
 
@@ -78,6 +199,22 @@ impl AdminInfo {
             seq: entries.len() as u64,
             head: hex::encode(registry::entry_hash(entries.last()?)),
         })
+    }
+
+    /// Like [`Self::from_chain`], but distinguishes an empty (unbootstrapped) chain (`Ok(None)`)
+    /// from a non-empty chain that fails verification (`Err`), so `/v1/info` fails closed on a
+    /// tampered or corrupted `admins` chain instead of answering 200 with admin fields omitted.
+    pub fn from_chain_checked(
+        entries: &[Vec<u8>],
+        pin: &[u8; 32],
+        bus_id: &str,
+    ) -> Result<Option<AdminInfo>, &'static str> {
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        Self::from_chain(entries, pin, bus_id)
+            .map(Some)
+            .ok_or("admins chain does not verify")
     }
 }
 
@@ -184,10 +321,13 @@ impl Info {
             "quiesce_until": self.quiesce_until,
             "build": BUILD,
         });
-        // these values are only text, text lists and unsigned integers
+        // these values are text, text lists, and integers (signed timestamps or unsigned counts)
         let plain = |v: &Value| match v {
             Value::Text(s) => serde_json::json!(s),
-            Value::Integer(i) => serde_json::json!(u64::try_from(*i).ok()),
+            Value::Integer(i) => i64::try_from(*i)
+                .map(|n| serde_json::json!(n))
+                .or_else(|_| u64::try_from(*i).map(|n| serde_json::json!(n)))
+                .unwrap_or(serde_json::Value::Null),
             Value::Array(l) => serde_json::json!(l.iter().filter_map(Value::as_text).collect::<Vec<_>>()),
             _ => serde_json::Value::Null,
         };
@@ -343,5 +483,168 @@ mod tests {
     #[test]
     fn only_info_answers_get() {
         assert_eq!(GET_OPS, &["info"]);
+    }
+
+    fn bearer_headers(tok: &str) -> http::HeaderMap {
+        let mut h = http::HeaderMap::new();
+        h.insert(http::header::AUTHORIZATION, format!("Bearer {tok}").parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn info_fails_closed_when_token_unset_or_empty() {
+        let empty = http::HeaderMap::new();
+        let with_auth = bearer_headers("anything");
+        for expected in [None, Some("")] {
+            for headers in [&empty, &with_auth] {
+                let (status, r) = authorize_request(&http::Method::GET, None, headers, expected).unwrap_err();
+                assert_eq!(status, http::StatusCode::UNAUTHORIZED);
+                assert_eq!(r.code().as_deref(), Some("acl_denied"));
+            }
+        }
+    }
+
+    #[test]
+    fn info_refuses_unauthenticated_and_malformed_auth_headers() {
+        let cases: Vec<http::HeaderMap> = vec![
+            http::HeaderMap::new(),
+            {
+                let mut h = http::HeaderMap::new();
+                h.insert(http::header::AUTHORIZATION, "Basic dXNlcjpwYXNz".parse().unwrap());
+                h
+            },
+            {
+                let mut h = http::HeaderMap::new();
+                h.insert(http::header::AUTHORIZATION, "bearer secret".parse().unwrap());
+                h
+            },
+            {
+                let mut h = http::HeaderMap::new();
+                h.insert(http::header::AUTHORIZATION, "Bearer ".parse().unwrap());
+                h
+            },
+            {
+                let mut h = http::HeaderMap::new();
+                h.insert(http::header::AUTHORIZATION, "Bearer secret extra".parse().unwrap());
+                h
+            },
+            bearer_headers("wrong"),
+            {
+                let mut h = http::HeaderMap::new();
+                h.append(http::header::AUTHORIZATION, "Bearer secret".parse().unwrap());
+                h.append(http::header::AUTHORIZATION, "Bearer secret".parse().unwrap());
+                h
+            },
+            {
+                let mut h = http::HeaderMap::new();
+                h.insert(
+                    http::header::AUTHORIZATION,
+                    http::HeaderValue::from_bytes(b"Bearer \xff\xfe").unwrap(),
+                );
+                h
+            },
+        ];
+        for headers in cases {
+            let (status, r) = authorize_request(&http::Method::GET, None, &headers, Some("secret")).unwrap_err();
+            assert_eq!(status, http::StatusCode::UNAUTHORIZED);
+            assert_eq!(r.code().as_deref(), Some("acl_denied"));
+        }
+    }
+
+    #[test]
+    fn info_refuses_malformed_requests_even_when_authenticated() {
+        let auth = bearer_headers("secret");
+
+        let (status, r) = authorize_request(&http::Method::PUT, None, &auth, Some("secret")).unwrap_err();
+        assert_eq!(status, http::StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(r.code().as_deref(), Some("bad_header"));
+
+        for q in [Some(""), Some("a=1")] {
+            let (status, r) = authorize_request(&http::Method::GET, q, &auth, Some("secret")).unwrap_err();
+            assert_eq!(status, http::StatusCode::BAD_REQUEST);
+            assert_eq!(r.code().as_deref(), Some("bad_header"));
+        }
+
+        let mut get_te = auth.clone();
+        get_te.insert(http::header::TRANSFER_ENCODING, "chunked".parse().unwrap());
+        let (status, _) = authorize_request(&http::Method::GET, None, &get_te, Some("secret")).unwrap_err();
+        assert_eq!(status, http::StatusCode::BAD_REQUEST);
+
+        for bad_cl in ["1", "abc"] {
+            let mut get_cl = auth.clone();
+            get_cl.insert(http::header::CONTENT_LENGTH, bad_cl.parse().unwrap());
+            let (status, _) = authorize_request(&http::Method::GET, None, &get_cl, Some("secret")).unwrap_err();
+            assert_eq!(status, http::StatusCode::BAD_REQUEST);
+        }
+
+        let mut get_dup_cl = auth.clone();
+        get_dup_cl.append(http::header::CONTENT_LENGTH, "0".parse().unwrap());
+        get_dup_cl.append(http::header::CONTENT_LENGTH, "0".parse().unwrap());
+        let (status, _) = authorize_request(&http::Method::GET, None, &get_dup_cl, Some("secret")).unwrap_err();
+        assert_eq!(status, http::StatusCode::BAD_REQUEST);
+
+        let mut post_big = auth.clone();
+        post_big.insert(
+            http::header::CONTENT_LENGTH,
+            (MAX_INFO_BODY + 1).to_string().parse().unwrap(),
+        );
+        let (status, r) = authorize_request(&http::Method::POST, None, &post_big, Some("secret")).unwrap_err();
+        assert_eq!(status, http::StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(r.code().as_deref(), Some("body_too_large"));
+    }
+
+    #[test]
+    fn info_validates_request_body_for_get_and_post() {
+        assert!(validate_body(&http::Method::GET, b"").is_ok());
+        assert_eq!(
+            validate_body(&http::Method::GET, b"x").unwrap_err().0,
+            http::StatusCode::BAD_REQUEST
+        );
+
+        assert!(validate_body(&http::Method::POST, b"").is_ok());
+        assert!(validate_body(&http::Method::POST, &[0xa0]).is_ok());
+        let (status, r) = validate_body(&http::Method::POST, b"garbage").unwrap_err();
+        assert_eq!(status, http::StatusCode::BAD_REQUEST);
+        assert_eq!(r.code().as_deref(), Some("bad_cbor"));
+
+        let oversized = vec![0u8; MAX_INFO_BODY + 1];
+        let (status, r) = validate_body(&http::Method::POST, &oversized).unwrap_err();
+        assert_eq!(status, http::StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(r.code().as_deref(), Some("body_too_large"));
+    }
+
+    #[test]
+    fn info_accepts_valid_bearer_get_and_post() {
+        let auth = bearer_headers("secret-token-123");
+        assert!(authorize_request(&http::Method::GET, None, &auth, Some("secret-token-123")).is_ok());
+        assert!(authorize_request(&http::Method::POST, None, &auth, Some("secret-token-123")).is_ok());
+
+        let mut get_zero = auth.clone();
+        get_zero.insert(http::header::CONTENT_LENGTH, "0".parse().unwrap());
+        assert!(authorize_request(&http::Method::GET, None, &get_zero, Some("secret-token-123")).is_ok());
+
+        let mut post_one = auth;
+        post_one.insert(http::header::CONTENT_LENGTH, "1".parse().unwrap());
+        assert!(authorize_request(&http::Method::POST, None, &post_one, Some("secret-token-123")).is_ok());
+    }
+
+    #[test]
+    fn admins_chain_checked_fails_closed_on_tampered_chain() {
+        let adm = crate::testkit::admins("b", 1);
+        let chain = vec![adm.bootstrap.clone()];
+        let pin = registry::entry_hash(&adm.bootstrap);
+        assert_eq!(AdminInfo::from_chain_checked(&[], &pin, "b"), Ok(None));
+        assert!(AdminInfo::from_chain_checked(&chain, &pin, "b").unwrap().is_some());
+        assert!(AdminInfo::from_chain_checked(&chain, &[0; 32], "b").is_err());
+    }
+
+    #[test]
+    fn json_preserves_signed_and_large_unsigned_integers() {
+        let mut info = Info::new("b", Some("blue"), None, 0);
+        info.fence = Some(("blue".to_string(), u64::MAX));
+        info.fence_flipback_at = Some(-5);
+        let j: serde_json::Value = serde_json::from_slice(&info.json()).unwrap();
+        assert_eq!(j["fence_epoch"], serde_json::json!(u64::MAX));
+        assert_eq!(j["fence_flipback_at"], serde_json::json!(-5));
     }
 }
