@@ -171,6 +171,7 @@ fn usage() -> ! {
          plasma-core-smoke ledger --url URL --identities FILE [--json FILE]\n  \
          plasma-core-smoke registry-count --url URL --identities FILE [--subjects NAME[,NAME..]] [--names] [--kids FILE]\n\
          plasma-core-smoke admin-read --url URL --identities FILE --out DIR [--admins FILE]\n\
+         plasma-core-smoke audit-first --url URL --identities FILE\n\
          S1NAME is s1-qa, s1-agent, s1-outsider or audit-reader (audit-reader alone in its file)\n\
          --admins FILE: the admin masters file of `bootstrap --split-admins`, for a verb that signs an admin\n\
          record (enrol, service, space, group, freeze, inbox); run, checkpoint, call, options, deliver, step,\n\
@@ -3399,6 +3400,49 @@ fn admin_read_step(args: &[String]) {
     println!("chain         verified from bootstrap_pin; witnessed finality not checked");
 }
 
+/// `audit-first` (A-283 1b): the bus import cutoff is the ts of the first audited send. One
+/// `audit_window` read as the auditor (since 0, max 1; the bus ledgers the read first). Prints a
+/// unix-seconds ts and the row id only; no body, no write beyond that ledger entry. Needs the
+/// auditor to be in `audit_readers`; a refusal fails the run with the bus's reason.
+fn audit_first_step(args: &[String]) {
+    let url = need(args, "--url");
+    let ids = load(&need(args, "--identities"));
+    let c = cast(&ids, args);
+    let mut bus_call = Caller::new(&url, &ids.bus_id);
+    println!("plasma-core-smoke audit-first against {url} (bus {})", ids.bus_id);
+    let step = "audit_window since 0 max 1";
+    let body = bus_call
+        .ok_call(
+            &c.auditor,
+            "audit_window",
+            Args::AuditWindow {
+                since: 0,
+                until: u64::MAX / 2,
+                max: 1,
+                reason: "A-283 import cutoff: first audited send".to_string(),
+            },
+        )
+        .unwrap_or_else(|e| fail(step, e));
+    let Value::Map(m) = &body else {
+        fail(step, "the reply is not a map")
+    };
+    let rows = match bus::field(m, 1) {
+        Some(Value::Array(a)) => a.clone(),
+        _ => fail(step, "the reply has no rows array"),
+    };
+    let truncated = matches!(bus::field(m, 2), Some(Value::Bool(true)));
+    let Some(Value::Map(row)) = rows.first() else {
+        println!("first_audited_ts  none (no audited send in the ledger)");
+        return;
+    };
+    let ts = bus::field(row, 6)
+        .and_then(|v| v.as_integer())
+        .and_then(|i| u64::try_from(i128::from(i)).ok())
+        .unwrap_or_else(|| fail(step, "the first row has no ts"));
+    println!("first_audited_ts  {ts}");
+    println!("more_rows         {truncated}");
+}
+
 /// `registry-count`: the size of this bus's registry, from reads only (see `count.rs`). It
 /// makes `ledger_get` and `registry_get` calls as the auditor and nothing else: no registry
 /// entry is built, signed or posted. It prints counts, and subject names only with `--names`;
@@ -3517,6 +3561,7 @@ fn main() {
         Some("ledger") => ledger_step(&args),
         Some("registry-count") => registry_count_step(&args),
         Some("admin-read") => admin_read_step(&args),
+        Some("audit-first") => audit_first_step(&args),
         Some("space") => space_step(&args),
         Some("group") => group_step(&args),
         Some("freeze") => one_record_step(&args, "freeze"),
