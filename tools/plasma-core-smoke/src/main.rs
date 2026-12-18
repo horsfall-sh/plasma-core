@@ -170,6 +170,7 @@ fn usage() -> ! {
          plasma-core-smoke step --url URL --identities FILE\n  \
          plasma-core-smoke ledger --url URL --identities FILE [--json FILE]\n  \
          plasma-core-smoke registry-count --url URL --identities FILE [--subjects NAME[,NAME..]] [--names] [--kids FILE]\n\
+         plasma-core-smoke admin-read --url URL --identities FILE --out DIR [--admins FILE]\n\
          S1NAME is s1-qa, s1-agent, s1-outsider or audit-reader (audit-reader alone in its file)\n\
          --admins FILE: the admin masters file of `bootstrap --split-admins`, for a verb that signs an admin\n\
          record (enrol, service, space, group, freeze, inbox); run, checkpoint, call, options, deliver, step,\n\
@@ -3363,6 +3364,41 @@ fn ledger_step(args: &[String]) {
     println!("\nLEDGER PASS ({} entries)", page.size);
 }
 
+/// `admin-read` (A-283): a read-only admin read. Prints the auditor key id and hash from the
+/// admins chain verified under the pin, writes the auditor's public key to `DIR/pk.cose`, and
+/// Public values only; no write, no admin call.
+fn admin_read_step(args: &[String]) {
+    let url = need(args, "--url");
+    let out = std::path::PathBuf::from(need(args, "--out"));
+    let ids = load(&need(args, "--identities"));
+    let c = cast(&ids, args);
+    let mut bus_call = Caller::new(&url, &ids.bus_id);
+    println!("plasma-core-smoke admin-read against {url} (bus {})", ids.bus_id);
+
+    let step = "the admin chain verifies under the pin";
+    let pin = plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
+    let entries = fetch_entries(&mut bus_call, &c.auditor, registry::SUBJECT_ADMINS).unwrap_or_else(|e| fail(step, e));
+    let chain = registry::verify_admins_chain_full(&entries, &pin, &ids.bus_id).unwrap_or_else(|e| fail(step, e));
+    let Some(audit) = chain.audit else {
+        fail(step, "the admins chain holds no audit_key entry")
+    };
+    let key = audit.current;
+
+    let step = "pk.cose";
+    let file = out.join("pk.cose");
+    if file.exists() {
+        fail(step, "DIR/pk.cose already exists; refusing to overwrite");
+    }
+    std::fs::create_dir_all(&out).unwrap_or_else(|e| fail(step, e));
+    let pk_cose = cose_key_xwing(&key.pk);
+    std::fs::write(&file, &pk_cose).unwrap_or_else(|e| fail(step, e));
+    println!("bus_id        {}", ids.bus_id);
+    println!("akid          {}", hex::encode(key.akid));
+    println!("pk_hash       {}", hex::encode(key.pk_hash));
+    println!("pk_cose       {} ({} bytes)", file.display(), pk_cose.len());
+    println!("chain         verified from bootstrap_pin; witnessed finality not checked");
+}
+
 /// `registry-count`: the size of this bus's registry, from reads only (see `count.rs`). It
 /// makes `ledger_get` and `registry_get` calls as the auditor and nothing else: no registry
 /// entry is built, signed or posted. It prints counts, and subject names only with `--names`;
@@ -3480,6 +3516,7 @@ fn main() {
         Some("options") => options_step(&args),
         Some("ledger") => ledger_step(&args),
         Some("registry-count") => registry_count_step(&args),
+        Some("admin-read") => admin_read_step(&args),
         Some("space") => space_step(&args),
         Some("group") => group_step(&args),
         Some("freeze") => one_record_step(&args, "freeze"),
