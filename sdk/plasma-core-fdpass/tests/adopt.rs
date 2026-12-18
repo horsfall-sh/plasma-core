@@ -145,6 +145,17 @@ fn main() {
     assert_eq!(s2.as_raw_fd(), sock2);
     drop(adopt("PLASMA_CORE_LOCK_FD", os(&plain_v), Kind::Memfd)); // leaves it unclaimed and open
 
+    case("a shared flock is refused as LockHolder and not claimed");
+    let sharedf = File::create(d.0.join("shared.lock")).unwrap();
+    sharedf.try_lock_shared().unwrap();
+    let (shared, shared_v) = hand_over(sharedf.into());
+    match adopt("PLASMA_CORE_LOCK_FD", os(&shared_v), Kind::LockHolder) {
+        Err(AdoptError::WrongKind {
+            want: Kind::LockHolder, ..
+        }) => {}
+        r => panic!("shared lock {shared}: {r:?}"),
+    }
+
     case("a different inode under the handed-over number is refused and not claimed");
     let (sock5, sock5_v) = hand_over(UnixListener::bind(d.0.join("sock5")).unwrap().into());
     let mut parts = sock5_v.split(':').map(|p| p.parse::<u64>().unwrap());
