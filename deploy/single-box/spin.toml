@@ -19,6 +19,8 @@ audit_mode = { default = "off" }
 audit_canary = { default = "" }
 audit_readers = { default = "" }
 slot = { default = "" }   # A-139 S1: blue or green; unset on a single box
+# A-200: Bearer for GET /v1/info. Empty or unset = /v1/info answers 401 to everyone (fail closed).
+info_token = { default = "", secret = true }
 
 [[trigger.http]]
 route = "/v1/..."
@@ -42,6 +44,7 @@ audit_mode = "{{ audit_mode }}"
 audit_canary = "{{ audit_canary }}"
 audit_readers = "{{ audit_readers }}"
 slot = "{{ slot }}"
+info_token = "{{ info_token }}"
 
 [component.bus.build]
 command = "cargo build -p plasma-core-core --target wasm32-wasip2 --release"
