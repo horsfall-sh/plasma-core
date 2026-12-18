@@ -11,6 +11,12 @@
 //! with a verifier key, `DIR/blob_v.cbor`; refuses to overwrite any of them. Prints only public
 //! values. The seed comes from the OS, is never written anywhere and is zeroized before exit.
 //!
+//! `--gen-master` (A-283 live enrol) replaces `--master-pk` and `--expect-master`: the master
+//! X-Wing key is generated here, in the same process, and its 32-byte seed is written to
+//! `DIR/master.seed.hex` (mode 0600, for a sealed Secret and nowhere else) with the public key in
+//! `DIR/master.pk.hex`. The seed of the auditor key itself is still never written. The master's
+//! kid is derived from the key just made, so there is no custody kid to check it against.
+//!
 //! `KID` is 32 hex digits from the custody record, never from a previous run's printout: each
 //! input key must have that kid, checked before any randomness is drawn.
 //!
@@ -20,6 +26,8 @@
 use std::io::Write;
 use std::path::Path;
 use plasma_core_audit_mint::{Expect, check_inputs, mint};
+use plasma_core_crypto::kem::{Default as Kem, HybridKem};
+use plasma_core_proto::registry::{cose_key_xwing, kid_of};
 use zeroize::Zeroize;
 
 fn fail(why: &str) -> ! {
@@ -44,8 +52,26 @@ fn write_new(dir: &Path, name: &str, bytes: &[u8]) {
         .unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
 }
 
+/// A new file of mode 0600 that never replaces an existing one.
+fn write_private(dir: &Path, name: &str, bytes: &[u8]) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let p = dir.join(name);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&p)
+        .unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+    f.write_all(bytes)
+        .and_then(|_| f.sync_all())
+        .unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let gen_master = args.iter().any(|a| a == "--gen-master");
+    args.retain(|a| a != "--gen-master");
+    let mut args = args.into_iter();
     let (mut bus_id, mut master, mut verifier, mut out) = (None, None, None, None);
     let (mut expect_master, mut expect_verifier) = (None, None);
     while let Some(a) = args.next() {
@@ -64,7 +90,30 @@ fn main() {
         *slot = Some(args.next().unwrap_or_else(|| fail(&format!("{a} needs a value"))));
     }
     let bus_id = bus_id.unwrap_or_else(|| fail("--bus-id is required"));
-    let master = read_pk(&master.unwrap_or_else(|| fail("--master-pk is required")));
+    let out_dir = out.clone().unwrap_or_else(|| fail("--out is required"));
+    if gen_master && (master.is_some() || expect_master.is_some() || verifier.is_some()) {
+        fail("--gen-master takes no --master-pk, --expect-master or --verifier-pk");
+    }
+    let mut master_seed = [0u8; 32];
+    let master = if gen_master {
+        if !Path::new(&out_dir).is_dir() {
+            fail(&format!("{out_dir}: not a directory"));
+        }
+        getrandom::fill(&mut master_seed).unwrap_or_else(|e| fail(&format!("rng: {e}")));
+        let (mut dk, raw) = Kem::keygen_derand(&master_seed);
+        dk.zeroize();
+        expect_master = Some(hex::encode(kid_of(&cose_key_xwing(&raw))));
+        write_private(
+            Path::new(&out_dir),
+            "master.seed.hex",
+            hex::encode(master_seed).as_bytes(),
+        );
+        write_new(Path::new(&out_dir), "master.pk.hex", hex::encode(&raw).as_bytes());
+        master_seed.zeroize();
+        raw.to_vec()
+    } else {
+        read_pk(&master.unwrap_or_else(|| fail("--master-pk is required")))
+    };
     let verifier = verifier.map(|p| read_pk(&p));
     let out = out.unwrap_or_else(|| fail("--out is required"));
     let out = Path::new(&out);
@@ -110,6 +159,9 @@ fn main() {
     write_new(out, "pk.cose", &m.pk);
     if let Some((b, _)) = &m.blob_v {
         write_new(out, "blob_v.cbor", b);
+    }
+    if gen_master {
+        println!("master_written master.seed.hex (0600), master.pk.hex");
     }
     println!("akid           {}", hex::encode(m.akid));
     println!("pk_hash        {}", hex::encode(m.pk_hash));
