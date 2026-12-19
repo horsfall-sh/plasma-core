@@ -2,7 +2,6 @@
 
 **Template, pending legal review. Not yet in force. Do not rely on it as legal advice.**
 
-
 "You" is the individual who signs below. "Maintainer" is James Horsfall, the copyright holder of plasma-core.
 "Contribution" is any work you intentionally submit to the project, including code, documentation and designs.
 
