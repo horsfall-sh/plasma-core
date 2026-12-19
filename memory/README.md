@@ -1,0 +1,148 @@
+# memory: the agent memory server
+
+A small [Spin](https://developer.fermyon.com/spin) component (Rust, `wasm32-wasip2`)
+that gives a fleet of agents one shared, searchable memory over MCP. Agents
+write short notes ("memories"), recall them by meaning, and read a compact
+context pack at the start of a session.
+
+- **Server:** `claude-memory` v1.5.0, a Spin HTTP component speaking MCP.
+- **Store:** Redis Stack (RediSearch with HNSW vector index).
+- **Embeddings:** Ollama with the `embeddinggemma` model (768 dimensions).
+- **Licence:** AGPL-3.0-only, like the rest of plasma-core.
+
+## What you need
+
+| Piece | Purpose | Notes |
+|---|---|---|
+| Spin 4.x | runs the wasm component | the e2e rig downloads v4.2.6 |
+| Redis Stack | storage and vector search | 7.4.x; plain Redis lacks RediSearch and will not work |
+| Ollama | embeddings | `ollama pull embeddinggemma` |
+| Rust + `wasm32-wasip2` target | build | `rustup target add wasm32-wasip2` |
+| bash, curl, jq, python3 | e2e scripts | only for tests |
+
+## Build
+
+    cd memory
+    cargo build --target wasm32-wasip2 --release
+    # output: target/wasm32-wasip2/release/claude_memory.wasm
+
+## Configure
+
+Settings are Spin variables in `spin.toml`. Secrets come from your Spin
+variable provider (environment, Kubernetes secret, vault); never commit them.
+
+| Variable | Secret | Default | Meaning |
+|---|---|---|---|
+| `bearer_token` | yes | none | legacy shared token (see Auth) |
+| `bearer_token_sha256` | yes | none | alternative: SHA-256 of the token, 64 lower-case hex digits. Set only one of the two |
+| `relay_token` | yes | none | token for the relay door; must differ from the legacy token |
+| `ollama_url` | no | `http://ollama.claude-memory.svc.cluster.local:11434` | embedder endpoint |
+| `redis_address` | no | `redis://redis.claude-memory.svc.cluster.local:6379` | store endpoint |
+| `embed_model` | no | `embeddinggemma` | embedding model |
+| `embed_dim` | no | `768` | vector size; must match the model |
+| `query_prefix` | no | `task: search result \| query: ` | prepended to queries before embedding |
+| `doc_prefix` | no | empty | prepended to stored text; changing it needs a full re-embed |
+| `caller_headers` | no | `off` | `off` or `required` (see Auth) |
+| `bus_url` | no | `http://not-configured.invalid` | optional message-bus endpoint; never set it to an empty string |
+| `bus_token` | yes | none | token for the bus, if used |
+| `index_shared_by` | no | none | label recorded on shared index entries |
+
+`spin.toml` restricts outbound traffic to `ollama_url`, `redis_address` and
+`bus_url`; if you change those hosts, `allowed_outbound_hosts` follows them.
+
+## Auth: two doors
+
+1. **Legacy door.** One shared bearer token (`bearer_token`, or its hash in
+   `bearer_token_sha256`). Caller identity headers are ignored here, and writes
+   made through it are marked *unverified*.
+2. **Relay door.** A separate `relay_token`, meant for a trusted relay in front
+   of the server. Through it the headers `x-verified-identity`,
+   `x-ledger-entry` and `x-caller-squire` are believed and stored with writes.
+
+Set `caller_headers = "required"` to shut the legacy door entirely once every
+agent connects through a relay. The hash form is plain unsalted SHA-256, so use
+it only with a random token of 32 bytes or more.
+
+## Run it
+
+Kubernetes manifests are in `deploy/` (`base/` has the SpinApp, services,
+Redis, Ollama, volume claims, network policy and disruption budgets;
+`autolearn/`, `distiller/` and `metrics/` are optional add-ons). They carry
+placeholder values only: image `registry.example.com/claude-memory/claude-memory:1.5.0`,
+documentation-range addresses (`192.0.2.x`) and a `token` key read from a
+Kubernetes secret. Replace the registry, the load-balancer address and the
+storage class with your own, and create the secret yourself:
+
+    kubectl create namespace claude-memory
+    kubectl -n claude-memory create secret generic claude-memory-auth \
+      --from-literal=token="$(openssl rand -hex 32)"
+
+(The SpinApp manifest reads key `token` from the secret `claude-memory-auth`.) For a
+non-Kubernetes run, start Redis Stack and Ollama, then `spin up` with the
+variables above set as `SPIN_VARIABLE_*` environment variables.
+
+## Connect one agent
+
+The server speaks MCP over HTTP. Point your MCP client at the service URL with
+the bearer token as an `Authorization: Bearer ...` header. Tools exposed:
+
+`memory_remember`, `memory_recall`, `memory_nn`, `memory_delete`,
+`memory_stats`, `memory_by_ledger`, `memory_episodes_since`,
+`memory_ingest_episode`, `memory_session_brief`, `context_pack`,
+`knowledge_route`, `artifact_index_put`, `artifact_search`,
+`memory_candidates`, `memory_distill_candidate`, `memory_resolve_candidate`,
+`memory_promote`, `memory_rollback_promotion`.
+
+Memories live in a scope: `project-a`, `project-b`, `project-c`, `project-d`,
+`site` or `team`. These are neutral placeholders; rename them in
+`src/ontology.rs` for your own projects. `project-b` ships disabled
+(`is_enabled`) as an example of a scope held back until you decide otherwise.
+`seed/corpus.jsonl` holds a few neutral example entries for the first load.
+
+## Run the tests
+
+Unit tests (no services needed):
+
+    cd memory && cargo test
+
+End-to-end (needs network access to fetch Spin and Redis Stack, and a prior
+wasm build):
+
+    cd memory
+    e2e/up.sh        # throwaway Redis Stack on :16379, Spin on :3999, stub embedder on :11434
+    e2e/e2e.sh
+    e2e/e2e-callers.sh
+    e2e/e2e-doors.sh
+    e2e/e2e-settings.sh
+
+`E2E_HOME` (default `~/.local-e2e`) is where the rig keeps its downloads. The
+rig uses fixed throwaway tokens and a stub embedder, so it checks behaviour,
+not embedding quality.
+
+## Known limits
+
+Read these before relying on it.
+
+- **Recall can return stale entries.** An entry is only superseded when it
+  carries a subject and relation that match a newer one. Entries without them
+  are never superseded, and nothing expires: there is no TTL. Superseded
+  entries are hidden by default and shown only with `include_history`.
+- **The legacy door is a shared secret.** One token for every caller, writes
+  through it are unverified, and the optional hash is unsalted SHA-256. Use
+  `caller_headers = "required"` with a relay for anything beyond a trusted
+  network.
+- **Manifests are a starting point, not a hardened deployment.** Images are
+  unpinned (`:latest` for Redis and Ollama), no resource limits, single
+  replicas, a TCP-only Redis readiness probe, and a dependence on node
+  placement for volumes.
+- **Some docs under `deploy/` link to design documents that are not shipped
+  here.** Treat those links as dead.
+- **The e2e rig downloads binaries** (Spin, Redis Stack) from the internet, so
+  it will not run in a sealed CI.
+- **Scope names were generalized.** A store written with other scope names
+  needs migration before this build can read it.
+- **Changing `embed_model`, `embed_dim` or `doc_prefix` needs a full re-embed**
+  of the store.
+- **This tree has been rewritten and anonymized for publication.** The result
+  was checked by scan and review; confirm a build and the tests on your side
+  before trusting it.
