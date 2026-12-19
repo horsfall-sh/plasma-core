@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Install as a bare repository's hooks/pre-receive, with leak-lint beside it and the hook that was there
+# before (if any) as pre-receive.inner. A push with any hit is refused; so is every push while the private
+# term list is missing or empty. The inner hook then judges the same input.
+set -eu
+d=$(cd "$(dirname "$0")" && pwd)
+in=$(mktemp)
+trap 'rm -f "$in"' EXIT
+cat >"$in"
+LEAK_LINT_PRIVATE=${LEAK_LINT_PRIVATE:-/leak-private/private.txt}
+export LEAK_LINT_PRIVATE
+if ! python3 -I "$d/leak-lint" --pre-receive --require-private <"$in" >&2; then
+  echo "leak-gate: push refused" >&2
+  exit 1
+fi
+if [ -x "$d/pre-receive.inner" ]; then
+  "$d/pre-receive.inner" "$@" <"$in"
+fi

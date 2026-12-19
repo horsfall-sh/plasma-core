@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# The git gate: every new commit must be SSH-signed by a registered key, refs are never deleted,
+# and a build result (refs/build/res/<row>/<sha>/<n>) must be a NEW commit, signed by the key named
+# "builder", whose subject names the same row and sha as the ref (so an old result cannot be replayed).
+set -euo pipefail
+zero=0000000000000000000000000000000000000000
+while read -r _old new ref; do
+  [ "$new" != "$zero" ] || { echo "gate: deleting $ref is not allowed" >&2; exit 1; }
+  commits="$(git rev-list "$new" --not --all)"
+  for c in $commits; do
+    [ "$(git log -1 --format=%G? "$c")" = G ] || { echo "gate: $c is not signed by a registered key" >&2; exit 1; }
+  done
+  case "$ref" in
+    refs/build/res/*)
+      [ "$(git log -1 --format='%G? %GS' "$new")" = "G builder" ] \
+        || { echo "gate: only the build service writes $ref" >&2; exit 1; }
+      [ -n "$commits" ] || { echo "gate: $ref needs a new result, not an existing commit" >&2; exit 1; }
+      IFS=/ read -r _ _ _ row sha _ <<<"$ref"
+      [[ "$(git log -1 --format=%s "$new")" == "row=$row sha=$sha "* ]] \
+        || { echo "gate: the result does not name the row and sha of $ref" >&2; exit 1; } ;;
+  esac
+done

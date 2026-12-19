@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# The agents' git hooks (core.hooksPath), installed under each hook name. pre-commit runs leak-lint;
+# every name then runs the repository's own hook of that name, which core.hooksPath would otherwise hide.
+set -euo pipefail
+name="${0##*/}"
+if [ "$name" = pre-commit ]; then
+  leak-lint --staged >&2 || { echo "pre-commit: refused by leak-lint" >&2; exit 1; }
+fi
+own="$(git rev-parse --git-common-dir)/hooks/$name"
+if [ -x "$own" ]; then exec "$own" "$@"; fi
