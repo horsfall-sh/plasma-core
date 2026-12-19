@@ -12,9 +12,8 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ### Changed
 
-- Relicensed from AGPL-3.0-only to AGPL-3.0-only (licence, NOTICE, manifests, SPDX headers, CLA
-  template, licence gates). Releases up to and including 1.3.0 stay under AGPL-3.0-only. No code
-  behaviour change.
+- Licence is AGPL-3.0-only (LICENSE, NOTICE, manifests, SPDX headers, CLA template, licence
+  gates). No code behaviour change.
 
 ## [1.3.0] - 2026-12-14
 

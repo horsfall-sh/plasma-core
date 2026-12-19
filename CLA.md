@@ -22,8 +22,7 @@
 4. **Relicensing grant.** In addition to sections 1 and 2, you grant the Maintainer the right to license your
    Contributions, as part of the project or separately, under any terms the Maintainer chooses, including
    proprietary and commercial terms, and to change the licence of the project at any time. Your Contributions
-   will always also remain available under the licence the project used when you made them (AGPL-3.0-only for
-   contributions made from v1.3.1).
+   will always also remain available under the licence the project used when you made them (AGPL-3.0-only).
 5. **No warranty.** You provide Contributions as is, without warranties of any kind, except those in section 3.
    You are not required to provide support.
 6. **Notice.** You will tell the Maintainer if you become aware of anything that makes section 3 inaccurate.
