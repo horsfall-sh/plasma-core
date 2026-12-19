@@ -115,8 +115,7 @@ The pre-release history below, 0.1.0, was never tagged; it is kept for its detai
 ## [0.1.0] (untagged)
 
 The first public release. Early software: not independently audited, and the formats may still
-change. See [NAMING.md](NAMING.md) for why crates, binaries and variables still carry the working
-name `plasma-mcp`.
+change. See [NAMING.md](NAMING.md) for how the project name maps to crates, binaries and variables.
 
 ### Added
 

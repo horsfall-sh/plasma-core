@@ -14,8 +14,7 @@ It summarises two longer documents, which take precedence where they differ from
 plasma-core is at version 0.1.0. It has not had an independent security audit. How to report a
 vulnerability is in [`SECURITY.md`](../SECURITY.md).
 
-A note on names: the code was written under an earlier working name, so crates, binaries and
-wire-format labels are spelled `plasma-core-*`, `plasma-core/1/...` and `bus_*`. This page uses those
+A note on names: crates, binaries and wire-format labels are spelled `plasma-core-*`, `plasma-core/1/...` and `bus_*`. This page uses those
 spellings when it names code.
 
 ## In short

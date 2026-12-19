@@ -5,8 +5,7 @@ plasma-mcp is the signer sidecar of plasma-core (source: `sdk/plasma-core-sideca
 verifies and opens every incoming one, and keeps a local journal. It exposes this to an
 agent as an MCP server. The agent never holds a key and never sees ciphertext.
 
-In v0.1.0 the server registers as `plasma-mcp` and the tools are named `bus_*`. These are the
-real names in the code, and this page uses them.
+The server registers as `plasma-mcp` and the tools are named `bus_*`. This page uses those names.
 
 - Transport: MCP over stdio, newline-delimited JSON-RPC 2.0, protocol version `2025-06-18`.
   Lines are capped at 4 MiB.

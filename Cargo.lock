@@ -866,8 +866,8 @@ dependencies = [
  "ciborium",
  "ed25519-dalek",
  "hex",
- "serde_json",
  "plasma-core-crypto",
+ "serde_json",
 ]
 
 [[package]]
@@ -1962,6 +1962,259 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "plasma-core-audit-mint"
+version = "1.3.0"
+dependencies = [
+ "ciborium",
+ "getrandom 0.3.4",
+ "hex",
+ "plasma-core-crypto",
+ "plasma-core-proto",
+ "zeroize",
+]
+
+[[package]]
+name = "plasma-core-checkpoint"
+version = "1.3.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hex",
+ "plasma-core-client",
+ "plasma-core-core",
+ "plasma-core-crypto",
+ "plasma-core-proto",
+ "plasma-core-store",
+]
+
+[[package]]
+name = "plasma-core-client"
+version = "1.3.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hex",
+ "plasma-core-client",
+ "plasma-core-core",
+ "plasma-core-crypto",
+ "plasma-core-proto",
+ "plasma-core-store",
+ "rusqlite",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "ureq",
+ "zeroize",
+]
+
+[[package]]
+name = "plasma-core-console"
+version = "1.3.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "hex",
+ "plasma-core-client",
+ "plasma-core-console-verify",
+ "plasma-core-crypto",
+ "plasma-core-proto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "plasma-core-console-verify"
+version = "1.3.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "hex",
+ "plasma-core-crypto",
+ "plasma-core-proto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "plasma-core-core"
+version = "1.3.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "ciborium",
+ "ed25519-dalek",
+ "hex",
+ "http",
+ "http-body-util",
+ "plasma-core-crypto",
+ "plasma-core-proto",
+ "plasma-core-store",
+ "serde_json",
+ "sha2",
+ "spin-sdk",
+ "zeroize",
+]
+
+[[package]]
+name = "plasma-core-crypto"
+version = "1.3.0"
+dependencies = [
+ "chacha20poly1305",
+ "ciborium",
+ "curve25519-dalek",
+ "ed25519-dalek",
+ "hex",
+ "hkdf",
+ "hmac",
+ "hpke",
+ "hybrid-array",
+ "libcrux-kem",
+ "libcrux-ml-kem",
+ "ml-kem",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shake",
+ "subtle",
+ "thiserror",
+ "x-wing",
+ "zeroize",
+]
+
+[[package]]
+name = "plasma-core-fdpass"
+version = "1.3.0"
+dependencies = [
+ "rustix 1.1.6",
+]
+
+[[package]]
+name = "plasma-core-import"
+version = "1.3.0"
+dependencies = [
+ "ciborium",
+ "getrandom 0.3.4",
+ "hex",
+ "plasma-core-crypto",
+ "plasma-core-proto",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "plasma-core-proto"
+version = "1.3.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "hex",
+ "plasma-core-crypto",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "plasma-core-recall"
+version = "1.3.0"
+
+[[package]]
+name = "plasma-core-sidecar"
+version = "1.3.0"
+dependencies = [
+ "anyhow",
+ "ciborium",
+ "ed25519-dalek",
+ "hex",
+ "plasma-core-client",
+ "plasma-core-core",
+ "plasma-core-crypto",
+ "plasma-core-fdpass",
+ "plasma-core-proto",
+ "plasma-core-store",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "plasma-core-smoke"
+version = "1.3.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hex",
+ "plasma-core-client",
+ "plasma-core-crypto",
+ "plasma-core-proto",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "ureq",
+ "zeroize",
+]
+
+[[package]]
+name = "plasma-core-store"
+version = "1.3.0"
+dependencies = [
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "plasma-core-store-server"
+version = "1.3.0"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hex",
+ "libc",
+ "plasma-core-store",
+ "plasma-core-store-turso",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "turso",
+ "turso_parser",
+ "zeroize",
+]
+
+[[package]]
+name = "plasma-core-store-turso"
+version = "1.3.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "hex",
+ "libc",
+ "plasma-core-proto",
+ "plasma-core-store",
+ "serde",
+ "serde_json",
+ "sha2",
+ "turso",
+ "zeroize",
+]
+
+[[package]]
+name = "plasma-core-witness"
+version = "1.3.0"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hex",
+ "plasma-core-crypto",
+ "plasma-core-proto",
+]
 
 [[package]]
 name = "polling"
@@ -3292,259 +3545,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "plasma-core-audit-mint"
-version = "1.3.0"
-dependencies = [
- "ciborium",
- "getrandom 0.3.4",
- "hex",
- "plasma-core-crypto",
- "plasma-core-proto",
- "zeroize",
-]
-
-[[package]]
-name = "plasma-core-checkpoint"
-version = "1.3.0"
-dependencies = [
- "ciborium",
- "ed25519-dalek",
- "getrandom 0.3.4",
- "hex",
- "plasma-core-client",
- "plasma-core-core",
- "plasma-core-crypto",
- "plasma-core-proto",
- "plasma-core-store",
-]
-
-[[package]]
-name = "plasma-core-client"
-version = "1.3.0"
-dependencies = [
- "ciborium",
- "ed25519-dalek",
- "getrandom 0.3.4",
- "hex",
- "rusqlite",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "thiserror",
- "ureq",
- "plasma-core-client",
- "plasma-core-core",
- "plasma-core-crypto",
- "plasma-core-proto",
- "plasma-core-store",
- "zeroize",
-]
-
-[[package]]
-name = "plasma-core-console"
-version = "1.3.0"
-dependencies = [
- "ciborium",
- "ed25519-dalek",
- "hex",
- "serde",
- "serde_json",
- "plasma-core-client",
- "plasma-core-console-verify",
- "plasma-core-crypto",
- "plasma-core-proto",
-]
-
-[[package]]
-name = "plasma-core-console-verify"
-version = "1.3.0"
-dependencies = [
- "ciborium",
- "ed25519-dalek",
- "hex",
- "serde",
- "serde_json",
- "plasma-core-crypto",
- "plasma-core-proto",
-]
-
-[[package]]
-name = "plasma-core-core"
-version = "1.3.0"
-dependencies = [
- "anyhow",
- "bytes",
- "ciborium",
- "ed25519-dalek",
- "hex",
- "http",
- "http-body-util",
- "serde_json",
- "sha2",
- "spin-sdk",
- "plasma-core-crypto",
- "plasma-core-proto",
- "plasma-core-store",
- "zeroize",
-]
-
-[[package]]
-name = "plasma-core-crypto"
-version = "1.3.0"
-dependencies = [
- "chacha20poly1305",
- "ciborium",
- "curve25519-dalek",
- "ed25519-dalek",
- "hex",
- "hkdf",
- "hmac",
- "hpke",
- "hybrid-array",
- "libcrux-kem",
- "libcrux-ml-kem",
- "ml-kem",
- "serde",
- "serde_json",
- "sha2",
- "shake",
- "subtle",
- "thiserror",
- "x-wing",
- "zeroize",
-]
-
-[[package]]
-name = "plasma-core-fdpass"
-version = "1.3.0"
-dependencies = [
- "rustix 1.1.6",
-]
-
-[[package]]
-name = "plasma-core-import"
-version = "1.3.0"
-dependencies = [
- "ciborium",
- "getrandom 0.3.4",
- "hex",
- "serde_json",
- "plasma-core-crypto",
- "plasma-core-proto",
- "zeroize",
-]
-
-[[package]]
-name = "plasma-core-proto"
-version = "1.3.0"
-dependencies = [
- "ciborium",
- "ed25519-dalek",
- "hex",
- "serde",
- "serde_json",
- "thiserror",
- "plasma-core-crypto",
-]
-
-[[package]]
-name = "plasma-core-recall"
-version = "1.3.0"
-
-[[package]]
-name = "plasma-core-sidecar"
-version = "1.3.0"
-dependencies = [
- "anyhow",
- "ciborium",
- "ed25519-dalek",
- "hex",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "sha2",
- "plasma-core-client",
- "plasma-core-core",
- "plasma-core-crypto",
- "plasma-core-fdpass",
- "plasma-core-proto",
- "plasma-core-store",
-]
-
-[[package]]
-name = "plasma-core-smoke"
-version = "1.3.0"
-dependencies = [
- "ciborium",
- "ed25519-dalek",
- "getrandom 0.3.4",
- "hex",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "ureq",
- "plasma-core-client",
- "plasma-core-crypto",
- "plasma-core-proto",
- "zeroize",
-]
-
-[[package]]
-name = "plasma-core-store"
-version = "1.3.0"
-dependencies = [
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "plasma-core-store-server"
-version = "1.3.0"
-dependencies = [
- "base64 0.23.1",
- "ed25519-dalek",
- "getrandom 0.3.4",
- "hex",
- "libc",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "turso",
- "turso_parser",
- "plasma-core-store",
- "plasma-core-store-turso",
- "zeroize",
-]
-
-[[package]]
-name = "plasma-core-store-turso"
-version = "1.3.0"
-dependencies = [
- "getrandom 0.3.4",
- "hex",
- "libc",
- "serde",
- "serde_json",
- "sha2",
- "turso",
- "plasma-core-proto",
- "plasma-core-store",
- "zeroize",
-]
-
-[[package]]
-name = "plasma-core-witness"
-version = "1.3.0"
-dependencies = [
- "ed25519-dalek",
- "getrandom 0.3.4",
- "hex",
- "plasma-core-crypto",
- "plasma-core-proto",
-]
 
 [[package]]
 name = "wasi"

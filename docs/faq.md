@@ -98,7 +98,7 @@ sidecar's Unix socket, which speaks the same JSON-RPC, or the Rust client librar
 
 ### Why are the names `plasma-mcp` and `bus_*`?
 
-They are the names in the v0.1.0 code: the MCP server registers as `plasma-mcp` and the tools are
+The MCP server registers as `plasma-mcp` and the tools are
 `bus_whoami`, `bus_send` and so on. The public product names are plasma-core for the bus and
 plasma-mcp for the sidecar. Use the real names in client configuration.
 
