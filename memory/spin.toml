@@ -1,0 +1,91 @@
+#:schema https://schemas.spinframework.dev/spin/manifest-v2/latest.json
+
+spin_manifest_version = 2
+
+[application]
+name = "claude-memory"
+version = "1.5.0"
+authors = ["plasma-core authors"]
+description = "Pure-Wasm agent memory MCP service on Spin/SpinKube"
+
+# Capability fence (the air-gap control): the guest can physically reach
+# ONLY these hosts — the embedder, Redis and the bus bridge. Anything else is
+# unreachable regardless of NetworkPolicy.
+[variables]
+# The legacy door: the token every direct client shares. Relay headers on it are
+# ignored, and what it writes is marked unverified. Give the token itself, or
+# (bearer_token_sha256) only its SHA-256 as 64 lower-case hex digits, so that
+# the server holds no value that opens the door. Both given is a settings error
+# and every request is refused. Neither given = the legacy door is shut.
+#
+# The hash is one plain SHA-256, with no salt and no stretching. That is safe
+# only for a token nobody can guess: use the hash form only when the token is
+# at least 32 bytes from a random source. Whoever reads the hash of a shorter
+# or a chosen token can search for the token offline, so the hash is marked
+# secret as well (F-022).
+bearer_token = { default = "", secret = true }
+bearer_token_sha256 = { default = "", secret = true }
+# The relay's door: the relay's own token, never given to a client. Its
+# headers name the verified caller. EMPTY = no relay is accepted. It must not
+# also open the legacy door, or every request is refused.
+relay_token = { default = "", secret = true }
+ollama_url = { default = "http://ollama.claude-memory.svc.cluster.local:11434" }
+redis_address = { default = "redis://redis.claude-memory.svc.cluster.local:6379" }
+embed_model = { default = "embeddinggemma" }
+embed_dim = { default = "768" }
+# Recall-query task prompt for EmbeddingGemma (EMBEDDING-EVAL.md). "" disables.
+query_prefix = { default = "task: search result | query: " }
+# Document-side prompt (EMBEDDING-EVAL.md §3). OFF by default: flipping it requires a full re-embed.
+doc_prefix = { default = "" }
+# Verified callers: "off" keeps the legacy door open beside the relay's.
+# "required" shuts the legacy door: only the relay's token is served.
+caller_headers = { default = "off" }
+# W-1: the agent-bus bridge, for context_pack's bus lane. The default names no
+# bridge: the pack then says "bus: unavailable (not configured)" and is otherwise
+# complete. To have no bridge, leave this setting UNSET. NEVER set it to "": it is
+# also an entry of allowed_outbound_hosts below, an empty entry is not a host, and
+# the runtime then refuses the whole list, so the server reaches neither Redis nor
+# the embedder (seen in shadow on rev 5, whose default was "").
+bus_url = { default = "http://not-configured.invalid" }
+bus_token = { default = "", secret = true }
+# Verified callers that may index a row for agent "shared" (F-069): ids separated
+# by commas; a repeated id counts once. Each must be an index agent name
+# ([a-z][a-z0-9-]{0,31}). Empty (the default) is no one: every verified caller
+# indexes only under its own name. A value that is not such a list refuses those
+# calls.
+index_shared_by = { default = "" }
+
+[[trigger.http]]
+route = "/..."
+component = "claude-memory"
+
+[component.claude-memory]
+source = "target/wasm32-wasip2/release/claude_memory.wasm"
+# The embedder and Redis follow their settings, so an instance pointed at another
+# store can reach that store and no other. The defaults are the live hosts.
+allowed_outbound_hosts = [
+  "{{ ollama_url }}",
+  "{{ redis_address }}",
+  # W-1: read-only GET /v1/pack on the bridge that `bus_url` names (context_pack).
+  # The default is a name that can never resolve (.invalid is reserved for that), so
+  # an instance reaches a bridge only when its own settings name one. Every entry
+  # here must be a host under every setting, the defaults included.
+  "{{ bus_url }}",
+]
+[component.claude-memory.variables]
+bearer_token = "{{ bearer_token }}"
+bearer_token_sha256 = "{{ bearer_token_sha256 }}"
+relay_token = "{{ relay_token }}"
+ollama_url = "{{ ollama_url }}"
+redis_address = "{{ redis_address }}"
+embed_model = "{{ embed_model }}"
+embed_dim = "{{ embed_dim }}"
+query_prefix = "{{ query_prefix }}"
+doc_prefix = "{{ doc_prefix }}"
+caller_headers = "{{ caller_headers }}"
+bus_url = "{{ bus_url }}"
+bus_token = "{{ bus_token }}"
+index_shared_by = "{{ index_shared_by }}"
+[component.claude-memory.build]
+command = "cargo build --target wasm32-wasip2 --release"
+watch = ["src/**/*.rs", "Cargo.toml"]

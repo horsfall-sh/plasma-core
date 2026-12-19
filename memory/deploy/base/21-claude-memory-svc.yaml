@@ -1,0 +1,22 @@
+# Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
+# See docs/pm/specs/memory-team-hardening.md
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    core.spinkube.dev/app-name: claude-memory
+  name: claude-memory
+  namespace: claude-memory
+spec:
+  internalTrafficPolicy: Cluster
+  ipFamilies:
+  - IPv4
+  ipFamilyPolicy: SingleStack
+  ports:
+  - port: 80
+    protocol: TCP
+    targetPort: http-app
+  selector:
+    core.spinkube.dev/app.claude-memory.status: ready
+  sessionAffinity: None
+  type: ClusterIP

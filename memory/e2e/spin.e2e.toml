@@ -1,0 +1,38 @@
+spin_manifest_version = 2
+[application]
+name = "claude-memory-e2e"
+version = "0.0.0"
+[variables]
+bearer_token = { default = "e2e-token" }
+bearer_token_sha256 = { default = "" }
+relay_token = { default = "e2e-relay-token" }
+ollama_url = { default = "http://127.0.0.1:11434" }
+redis_address = { default = "redis://127.0.0.1:16379" }
+embed_model = { default = "stub" }
+embed_dim = { default = "768" }
+query_prefix = { default = "task: search result | query: " }
+doc_prefix = { default = "" }
+caller_headers = { default = "off" }
+bus_url = { default = "http://not-configured.invalid" }
+bus_token = { default = "" }
+index_shared_by = { default = "" }
+[[trigger.http]]
+route = "/..."
+component = "m"
+[component.m]
+source = "@WASM@"
+allowed_outbound_hosts = ["{{ ollama_url }}", "{{ redis_address }}", "{{ bus_url }}"]
+[component.m.variables]
+bearer_token = "{{ bearer_token }}"
+bearer_token_sha256 = "{{ bearer_token_sha256 }}"
+relay_token = "{{ relay_token }}"
+ollama_url = "{{ ollama_url }}"
+redis_address = "{{ redis_address }}"
+embed_model = "{{ embed_model }}"
+embed_dim = "{{ embed_dim }}"
+query_prefix = "{{ query_prefix }}"
+doc_prefix = "{{ doc_prefix }}"
+caller_headers = "{{ caller_headers }}"
+bus_url = "{{ bus_url }}"
+bus_token = "{{ bus_token }}"
+index_shared_by = "{{ index_shared_by }}"

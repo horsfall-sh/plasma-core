@@ -1,0 +1,7 @@
+{"scope":"site","entity_type":"invariant","text":"The spec is the single source of truth: desired state lives in the specs directory and the running record reflects what actually exists.","source":"example"}
+{"scope":"site","entity_type":"invariant","text":"Fail closed on uncertainty: a plan (desired-vs-actual diff) precedes any apply, and destructive operations require explicit confirmation.","source":"example"}
+{"scope":"site","entity_type":"decision","text":"The cluster runs k3s as its runtime.","rationale":"A lightweight single-binary Kubernetes is enough for a small site.","source":"example"}
+{"scope":"site","entity_type":"gotcha","text":"Pods created before the CNI is ready can crash-loop when they cannot reach the API ClusterIP.","root_cause":"They started before the network plugin was programmed.","source":"example"}
+{"scope":"site","entity_type":"current_state","text":"Example cluster: two nodes, one server and one agent, running k3s.","source":"example"}
+{"scope":"project-a","entity_type":"invariant","text":"Only the writer service may insert into the main table; this is enforced by database role grants, not by convention.","source":"example"}
+{"scope":"project-a","entity_type":"gotcha","text":"A write role granted INSERT only fails when a service uses INSERT ... ON CONFLICT, which also needs UPDATE.","root_cause":"Idempotent upserts require UPDATE permission on the conflict target.","source":"example"}

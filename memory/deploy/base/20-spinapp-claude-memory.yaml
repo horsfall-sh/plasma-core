@@ -1,0 +1,46 @@
+# Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
+# See docs/pm/specs/memory-team-hardening.md
+# STAGE A (2026-11-01): replicas 1 -> 2, then 3 once node-3 became spin-capable.
+#  - Stateless: all state is in Redis, so replicating is free.
+#  - Was capped at 2 by the spin 2-node ceiling; node-3 was made spin-capable
+#    on 2026-11-01 (shim via the RCM Shim resource, then labelled spin=true
+#    LAST), so 3 is now schedulable. Historical note on the ceiling:
+#  - the `wasmtime-spin-v2` RuntimeClass carries
+#    `nodeSelector: {spin: "true"}` and ONLY node-1 + node-b have that
+#    label, so a 3rd replica is unschedulable BY CONSTRUCTION. Raising this
+#    above 2 requires making another node spin-capable first (shim install +
+#    label) — see the spec's "2-node ceiling" section.
+#  - `resources: {}` was the root cause of arbitrary co-location — a pod with
+#    no request is invisible to the scheduler and unprotected by the kubelet.
+#  - ephemeral-storage bounds the pod after the 2026-11-01 node evictions.
+#  - NOTE: SpinApp v1alpha1 exposes NO affinity/nodeSelector/topologySpread
+#    field, so the pod anti-affinity lives on the GENERATED Deployment and is
+#    re-asserted by scripts/pm/assert-spinapp-antiaffinity.sh. See the spec.
+apiVersion: core.spinkube.dev/v1alpha1
+kind: SpinApp
+metadata:
+  name: claude-memory
+  namespace: claude-memory
+spec:
+  checks: {}
+  enableAutoscaling: false
+  executor: containerd-shim-spin
+  image: registry.example.com/claude-memory/claude-memory:1.5.0
+  replicas: 3
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+      ephemeral-storage: 256Mi
+    limits:
+      memory: 256Mi
+      ephemeral-storage: 1Gi
+  runtimeConfig: {}
+  variables:
+  - name: doc_prefix
+    value: 'title: none | text: '
+  - name: bearer_token
+    valueFrom:
+      secretKeyRef:
+        key: token
+        name: claude-memory-auth
