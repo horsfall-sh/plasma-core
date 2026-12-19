@@ -91,8 +91,10 @@ was will be asked to update it.
 - One logical change per pull request, with a description of what and why.
 - `./ci.sh` green, or say which gate you could not run and why.
 - New behaviour comes with a test that fails without the change.
-- By submitting a contribution you agree that it is licensed under the
-  [AGPL-3.0-only](LICENSE), as section 5 of that licence says.
+- Before a contribution can be merged, the contributor signs the individual Contributor Licence
+  Agreement in [CLA.md](CLA.md) (a template, pending legal review) and says so in the pull
+  request. It keeps your copyright, licenses your work to the project under AGPL-3.0-only, and
+  lets the copyright holder relicense contributions, including under commercial terms.
 
 ## The release gate
 

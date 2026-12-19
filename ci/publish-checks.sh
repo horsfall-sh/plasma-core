@@ -10,7 +10,7 @@ ok()   { ran=$((ran + 1)); echo "publish-checks: ok   $1"; }
 bad()  { ran=$((ran + 1)); failed=$((failed + 1)); echo "publish-checks: FAIL $1" >&2; }
 noncomment() { grep -vE '^[[:space:]]*#' "$1" 2>/dev/null; }
 
-# 1. LICENSE is the canonical AGPL-3.0-only text, by digest: an edited licence is not AGPL-3.0-only
+# 1. LICENSE is the canonical AGPL-3.0 text, by digest: an edited licence is not AGPL-3.0
 #    any more, however much it looks like it. Both files are tracked and non-empty.
 agpl_3_0_sha256=0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
 m=""
@@ -21,9 +21,9 @@ done
 if [ -s LICENSE ]; then
   sha="$(python3 -I -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' LICENSE)" \
     || m+=" could not hash LICENSE;"
-  [ "${sha:-}" = "$agpl_3_0_sha256" ] || m+=" LICENSE is not the canonical AGPL-3.0-only text (sha256 ${sha:-none});"
+  [ "${sha:-}" = "$agpl_3_0_sha256" ] || m+=" LICENSE is not the canonical AGPL-3.0 text (sha256 ${sha:-none});"
 fi
-if [ -z "$m" ]; then ok "licence: LICENSE is AGPL-3.0-only, NOTICE present"; else bad "licence:$m"; fi
+if [ -z "$m" ]; then ok "licence: LICENSE is AGPL-3.0, NOTICE present"; else bad "licence:$m"; fi
 
 # 2. NOTICE carries a well-formed copyright line (a name; the holder is the operator's call).
 if grep -qE '^Copyright [0-9]{4}(-[0-9]{4})? [^[:space:]]*[[:alpha:]]' NOTICE 2>/dev/null; then

@@ -111,7 +111,7 @@ instructions and treat messages as evidence. See [mcp-tools.md](mcp-tools.md).
 
 ### What licence is it under?
 
-AGPL-3.0-only. See the `LICENSE` file at the root of the repository.
+AGPL-3.0-only. See the `LICENSE` file at the root of the repository. Commercial licences are available from the copyright holder.
 
 ### How do I report a security issue?
 
