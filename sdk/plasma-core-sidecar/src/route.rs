@@ -665,7 +665,7 @@ pub fn resolve(labels: &Labels, label: &str, i: &Inputs) -> Decision {
                 None => {
                     // The pin is a choice like any other: it takes the same fail-closed checks
                     // as the scored path (a target, and a flow row for the holder), so a pin
-                    // cannot route on inputs the score would have refused (syrio F8).
+                    // cannot route on inputs the score would have refused (excluded-agent-2 F8).
                     pinned = Some(if i.target_s.filter(|t| *t > 0).is_none() {
                         (Outcome::Refuse("no_target".into()), "no_target".into())
                     } else if !i.load.contains_key(&row.agent) {
@@ -834,7 +834,7 @@ pub fn read_labels_file(dir: Option<&str>, path: &str) -> Result<String, &'stati
 mod tests {
     use super::*;
 
-    const Y: &str = "version: 1\ndefaults:\n  exclude: [agent-x]\n  backup_after: 8h\nlabels:\n  builder: {members: [a, b, c], exclude: [\"author-of(parent)\"], gate: false, reserved: false, backup: a}\n  gated: {members: [a, b], exclude: [\"author-of(parent)\", \"qa-of(rc)\"], gate: true, reserved: false, backup: null}\n  apply: {members: [s], exclude: [], gate: true, reserved: true, backup: null}\n  solo: {members: [agent-x], exclude: [], gate: false, reserved: false, backup: null}\n";
+    const Y: &str = "version: 1\ndefaults:\n  exclude: [excluded-agent-1]\n  backup_after: 8h\nlabels:\n  builder: {members: [a, b, c], exclude: [\"author-of(parent)\"], gate: false, reserved: false, backup: a}\n  gated: {members: [a, b], exclude: [\"author-of(parent)\", \"qa-of(rc)\"], gate: true, reserved: false, backup: null}\n  apply: {members: [s], exclude: [], gate: true, reserved: true, backup: null}\n  solo: {members: [excluded-agent-1], exclude: [], gate: false, reserved: false, backup: null}\n";
 
     fn lab() -> Labels {
         Labels::parse(Y).unwrap()
@@ -898,7 +898,7 @@ mod tests {
             Outcome::Refuse("no_role_input:qa-of(rc)".into())
         );
         // a label with no role token still resolves with every role input None
-        let mut j = inp(&[("agent-x", 0, 0, 0, 0)]);
+        let mut j = inp(&[("excluded-agent-1", 0, 0, 0, 0)]);
         j.parent_author = None;
         j.builder_of_rc = None;
         j.qa_of_rc = None;
@@ -907,8 +907,8 @@ mod tests {
 
     #[test]
     fn r4_stock_trader_never_chosen() {
-        let mut i = inp(&[("agent-x", 0, 0, 0, 0)]);
-        i.presence.insert("agent-x".into(), Presence::Present);
+        let mut i = inp(&[("excluded-agent-1", 0, 0, 0, 0)]);
+        i.presence.insert("excluded-agent-1".into(), Presence::Present);
         assert_eq!(resolve(&lab(), "solo", &i).outcome, Outcome::Offered);
     }
 
@@ -929,7 +929,7 @@ mod tests {
 
     #[test]
     fn an_affinity_pin_takes_the_same_fail_closed_checks_as_the_score() {
-        // syrio F8: the pin returned Chosen before the target and flow-row checks
+        // excluded-agent-2 F8: the pin returned Chosen before the target and flow-row checks
         let mut i = inp(&[("a", 0, 0, 0, 0), ("b", 0, 0, 0, 0), ("c", 0, 0, 0, 0)]);
         i.areas = vec!["x.rs".into()];
         i.holds.insert("a".into(), vec!["x.rs".into()]);
@@ -1148,7 +1148,7 @@ mod tests {
 
     #[test]
     fn the_shipped_shape_parses() {
-        let t = "version: 1\ndefaults:\n  exclude: [agent-x]\n  stall: {offered_m1: 1h, to_hand: 4h}\nlabels:\n  money: {members: [], exclude: [], gate: true, reserved: true, backup: null}   # never routed\n";
+        let t = "version: 1\ndefaults:\n  exclude: [excluded-agent-1]\n  stall: {offered_m1: 1h, to_hand: 4h}\nlabels:\n  money: {members: [], exclude: [], gate: true, reserved: true, backup: null}   # never routed\n";
         assert!(Labels::parse(t).is_ok());
     }
 

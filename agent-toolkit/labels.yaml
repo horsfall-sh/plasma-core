@@ -19,4 +19,4 @@ labels:
   data-checker:       {members: [goldcloaks, ravens, knights-watch], exclude: ["author-of(parent)"], gate: false, reserved: false, backup: ravens}
   fleet-approver:     {members: [goldcloaks, kingsguard], exclude: ["author-of(parent)"], gate: true, reserved: false, backup: null}
   money:              {members: [], exclude: [], gate: true, reserved: true, backup: null}   # never routed: the lead/the operator
-# the lead rulings 63f16172f592: syrio = review.adversarial only, excluded from all build/gate labels (quota-blocked to 12-14); presence UNKNOWN: refuse when gate:true, allow otherwise with logged note "presence unknown".
+# An agent can be excluded from gate labels by listing it under defaults.exclude.

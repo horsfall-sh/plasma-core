@@ -1,4 +1,4 @@
-# STAGE A (2026-11-01) — PodDisruptionBudgets.
+# PodDisruptionBudgets.
 #
 # Before this there were ZERO PDBs in claude-memory and team, so a node
 # drain never waited for any of them: `kubectl drain` would evict the single

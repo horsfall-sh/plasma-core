@@ -352,7 +352,7 @@ fn a_panicking_call_gives_its_busy_count_back_so_a_drain_does_not_wait_for_it() 
     assert!(t.elapsed() < Duration::from_millis(1000), "drained at once");
 }
 
-/// syrio U2-a: the error path of a held `Flight` must not free the slot before the flight drops.
+/// excluded-agent-2 U2-a: the error path of a held `Flight` must not free the slot before the flight drops.
 #[test]
 fn a_second_enter_cannot_slip_in_while_a_flight_is_held_on_the_error_paths() {
     let gate = Gate::new(None);

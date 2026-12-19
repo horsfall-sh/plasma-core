@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run-autolearn — the nightly AUTOLEARN pipeline (spec AUTOLEARN.md §2, ADR 0020).
+# run-autolearn — the nightly AUTOLEARN pipeline.
 # Stages run in order; each is idempotent; a failed stage never blocks the
 # deterministic ones after it, and every stage reports ok|skipped:<why>|failed:<why>.
 #
@@ -10,7 +10,7 @@
 #   4 report   : run JSON on the state PVC + memory (episodic history + 1 keyed line)
 #
 # Env: MEMORY_URL, MEMORY_TOKEN, AUTOLEARN_MODE=shadow|apply (default shadow),
-#      AUTOLEARN_STATE (PVC mount), AUTOLEARN_SCOPES, CLAUDE_ENGINE (exec:knights-watch),
+#      AUTOLEARN_STATE (PVC mount), AUTOLEARN_SCOPES, CLAUDE_ENGINE (exec:example-agent),
 #      REPO (ops-repo checkout), EVAL_TOLERANCE (0.02), DRIFT_PUSH=1 to push the branch.
 set -uo pipefail
 MODE="${AUTOLEARN_MODE:-shadow}"
@@ -18,7 +18,7 @@ STATE="${AUTOLEARN_STATE:-/state}"; export AUTOLEARN_STATE="$STATE"
 SCOPES="${AUTOLEARN_SCOPES:-site team project-a}"
 REPO="${REPO:-/work/ops-repo}"
 TOL="${EVAL_TOLERANCE:-0.02}"
-export CLAUDE_ENGINE="${CLAUDE_ENGINE:-exec:knights-watch}"
+export CLAUDE_ENGINE="${CLAUDE_ENGINE:-exec:example-agent}"
 RUN="${RUN_ID:-$(date -u +%Y%m%dT%H%MZ)}"
 RUNDIR="$STATE/runs/$RUN"; mkdir -p "$RUNDIR" "$STATE/bin"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,11 +46,11 @@ export GOTOOLCHAIN=auto GOMODCACHE="$STATE/gomod" GOCACHE="$STATE/gocache"
 ( cd "$REPO" && go build -o "$STATE/bin/memory-autolearn" ./cmd/memory-autolearn && go build -o "$STATE/bin/memory-eval" ./cmd/memory-eval ) \
   || { log "FATAL: tool build failed"; exit 1; }
 AL="$STATE/bin/memory-autolearn"; EV="$STATE/bin/memory-eval"
-GOLD="$REPO/docs/pm/specs/claude-memory/gold-set"
+GOLD="${GOLD_SET:-$REPO/memory/gold-set}"   # your own gold set; none is shipped
 
 # --- 1 distill ---
 if engine_ok; then
-  if bash "$REPO/deploy/claude-memory/distiller/distill.sh" --from-store > "$RUNDIR/distill.log" 2>&1; then ST[distill]=ok
+  if bash "$REPO/memory/deploy/distiller/distill.sh" --from-store > "$RUNDIR/distill.log" 2>&1; then ST[distill]=ok
   else ST[distill]="failed:rc=$?"; fi
 else ST[distill]="skipped:engine-unavailable($CLAUDE_ENGINE)"; AUTOLEARN_JUDGE_CMD=""; fi
 log "distill: ${ST[distill]}"

@@ -1,5 +1,4 @@
 # mcp-proxy — counting reverse proxy in front of the claude-memory SpinApp.
-# Spec: docs/pm/specs/claude-memory/OBSERVABILITY.md (Phase 2).
 #
 # Stock OpenResty + ConfigMap lua: derives tool (JSON-RPC params.name / method)
 # and scope (params.arguments.scope) per request, then increments hour-bucket
@@ -70,7 +69,7 @@ data:
               -- ClusterIP of svc redis/claude-memory (cosockets bypass
               -- /etc/resolv.conf; stable IP, same default as the team
               -- exporter). Keep in sync if the Service is ever recreated.
-              local c, cerr = red:connect("198.51.100.50", 6379)
+              local c, cerr = red:connect("192.0.2.50", 6379)
               if not c then
                 ngx.log(ngx.WARN, "mcpstats redis connect: ", cerr)
                 return
@@ -103,8 +102,8 @@ metadata:
   namespace: claude-memory
   labels: { app: mcp-proxy }
 spec:
-  # STAGE A (2026-11-01): 1 -> 2. This is the .240 front door for the memory
-  # MCP; a single replica meant a node-1 reboot blanked it.
+  # Two replicas: this is the front door for the memory MCP; a single replica
+  # meant a node reboot blanked it.
   replicas: 2
   selector:
     matchLabels: { app: mcp-proxy }
@@ -133,7 +132,7 @@ spec:
             tcpSocket: { port: 80 }
             initialDelaySeconds: 5
           resources:
-            # ephemeral-storage added 2026-11-01 after node evictions from
+            # ephemeral-storage limit added after node evictions from
             # disk pressure: an unbounded pod can take the whole node down.
             requests: { cpu: 25m, memory: 32Mi, ephemeral-storage: 128Mi }
             limits:   { memory: 128Mi, ephemeral-storage: 512Mi }

@@ -13,7 +13,7 @@
 //!    a rollback; then hard-link the `.bak` and keep the last two;
 //! 4. quiesce (5.1 MCP quiet, 5.2 drain, 5.3 journal idle);
 //! 5. only once quiet, install atomically over the name, so a deferred update leaves the name
-//!    as it was (syrio PC-1; this swaps the spec's steps 4 and 5);
+//!    as it was (excluded-agent-2 PC-1; this swaps the spec's steps 4 and 5);
 //! 6. seal the stdin carry in a memfd, build the handover and exec the verified bytes with the
 //!    **original** argv.
 //!

@@ -1,17 +1,16 @@
 # claude-memory metrics (observability)
 
-MCP usage + memory-store stats + node load in Grafana. Spec:
-`docs/pm/specs/claude-memory/OBSERVABILITY.md`. Companion to
-`../../team/metrics/` (same exporter pattern, same TimescaleDB, same
-Grafana).
+MCP usage + memory-store stats + node load in Grafana. Optional add-on; every
+host, namespace, secret and address below is a placeholder to replace with your
+own (the proxy's ClusterIP in particular must be your Redis Service's).
 
 | Repo file | Live location |
 |---|---|
 | `10-mcp-proxy.yaml` | ns `claude-memory` (Deployment/ConfigMap/Service `mcp-proxy`) |
-| `memory-metrics-exporter.py` | `~/workspace/memory-metrics-exporter.py` (node-1) |
-| `memory-metrics-exporter.service` | `/etc/systemd/system/memory-metrics-exporter.service` (node-1) |
-| `schema.sql` | applied to DB `claude_memory` on `db-0` (ns `project-a`) |
-| `../../iot/dashboard-claude-memory-mcp.json` | Grafana dashboard uid `claude-memory-mcp` (provisioned via `31-grafana-dashboards.yaml`) |
+| `memory-metrics-exporter.py` | `/opt/memory-metrics/memory-metrics-exporter.py` (your metrics host) |
+| `memory-metrics-exporter.service` | `/etc/systemd/system/memory-metrics-exporter.service` (your metrics host) |
+| `schema.sql` | applied to DB `claude_memory` on `timescaledb-0` (ns `metrics`) |
+| Grafana dashboard | not shipped; build one on the three tables the exporter writes |
 
 ## Data flow
 
@@ -22,7 +21,7 @@ MCP clients ── LB 192.0.2.202 ─┐
                                 │      ▼
                                 │    Redis  ←── mem:* (the store itself)
                                 │      │
-              memory-metrics-exporter.py (node-1, systemd, 300 s):
+              memory-metrics-exporter.py (metrics host, systemd, 300 s):
                 FT.AGGREGATE mem_idx        → memory_snapshots
                 HGETALL mcpstats:*          → mcp_calls (GREATEST upsert)
                 kubectl top nodes           → node_stats
@@ -38,10 +37,10 @@ The ClusterIP Service `claude-memory` is **owned by the SpinApp CR** — the
 spin-operator reconciles it, so it cannot be repointed at the proxy. Counting
 therefore happens only on paths that traverse `mcp-proxy`:
 
-- `http://192.0.2.202/mcp` (Cilium LB) — **selector points at mcp-proxy**;
+- `http://192.0.2.202/mcp` (a load-balancer address of your own) — **selector points at mcp-proxy**;
   used by host sessions + the harvester cron. Counted.
 - `http://mcp-proxy.claude-memory.svc.cluster.local/mcp` — in-cluster clients;
-  the example-agent pod's `~/.claude.json` was repointed here (2026-07-09).
+  point agents here to have their calls counted.
   Counted.
 - `http://claude-memory.claude-memory.svc.cluster.local/mcp` — direct to the
   SpinApp, **bypasses counting**. Don't configure new clients against it.
@@ -55,7 +54,7 @@ kubectl patch svc claude-memory-lb -n claude-memory --type=json \
 
 ## Gotchas
 
-- The proxy reaches Redis by ClusterIP `198.51.100.50` (lua cosockets bypass
+- The proxy reaches Redis by ClusterIP `192.0.2.50` (lua cosockets bypass
   /etc/resolv.conf). If the redis Service is ever recreated, update
   `mcp-proxy-config` and bump the Deployment's `checksum/config` annotation.
 - systemd unit files copied via /tmp need `restorecon` on Rocky (SELinux

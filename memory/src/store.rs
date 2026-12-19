@@ -32,7 +32,7 @@ fn pb(b: Vec<u8>) -> RedisParameter {
 /// 2. **Collapse** internal whitespace runs to a single ASCII space.
 ///
 /// It folds only *cosmetic* case/whitespace variants — it does **NOT** strip
-/// hyphens/underscores/dots, so `node-1` and `node-1` do **not** fold (the
+/// hyphens/underscores/dots, so `node-1` and `node1` do **not** fold (the
 /// controlled vocab is the real guard; a fuzzy fold would false-merge distinct
 /// subjects). Structural delimiters (`:` namespaces, `-`) are preserved verbatim.
 pub fn normalize(s: &str) -> String {
@@ -2116,10 +2116,10 @@ mod tests {
 
     #[test]
     fn normalize_does_not_fold_hyphen_variants() {
-        // PM decision: conservative — `node-1` and `node-1` are DISTINCT
+        // PM decision: conservative — `node-1` and `node1` are DISTINCT
         // (controlled vocab is the guard; no fuzzy separator strip that would
         // false-merge distinct subjects like `read-only` vs `readonly`).
-        assert_ne!(normalize("node-1"), normalize("node-1"));
+        assert_ne!(normalize("node-1"), normalize("node1"));
         assert_ne!(normalize("read-only"), normalize("readonly"));
         assert_eq!(normalize("node-1"), "node-1");
     }
@@ -2215,7 +2215,7 @@ mod tests {
     }
 
     #[test]
-    fn episodes_since_query_always_excludes_project-b_and_is_no_embed() {
+    fn episodes_since_query_always_excludes_isolated_and_is_no_embed() {
         for scope in ["site", "project-a", "team", "project-c", "project-d"] {
             let q = episodes_since_query(scope, 1_700_000_000);
             // project-b is filtered at the SOURCE in every scope's query.

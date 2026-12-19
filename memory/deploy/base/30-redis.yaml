@@ -1,7 +1,6 @@
-# Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
-# See docs/pm/specs/memory-team-hardening.md
+# Example manifest.
 #
-# STAGE B (2026-11-01, operator-approved): limits, digest pin, a readiness probe
+# Limits, digest pin, a readiness probe
 # that means something, and anti-affinity from Ollama.
 #
 # READINESS - the important fix. This was `tcpSocket: 6379`, which passes as
@@ -22,10 +21,9 @@
 # readiness (stop sending traffic) is the correct response here; killing the
 # only copy is not.
 #
-# ANTI-AFFINITY from Ollama: before this, redis and ollama shared node-b, so one
-# reboot took out all memory state AND every embedding at once. Ollama is now
-# pinned to node-b (Stage B1), so this required rule pushes Redis onto a
-# different node - which is the whole point of the pairing fix.
+# ANTI-AFFINITY from Ollama: if Redis and Ollama share a node, one reboot takes
+# out all memory state AND every embedding at once. Ollama is pinned to one node,
+# so this required rule pushes Redis onto a different node.
 #
 # LIMITS: measured 55 MiB RSS with 846 keys / 9.1 MB on disk, so 1Gi request /
 # 4Gi limit is generous headroom, not a guess. The request is what stops the

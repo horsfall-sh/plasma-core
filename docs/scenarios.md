@@ -93,7 +93,7 @@ They hand releases through build → QA → deploy → verify.
 
 **With plasma-core**
 - **Hand-off topics:** `handoff.built` → the `qa` work queue → `handoff.qa_pass` → the deployer → `handoff.applied` → `verify`. Each step alerts the next agent; nothing waits on someone noticing a memo.
-- **Leases on shared resources** (`tv.upstairs`, `ha.restart`) end collisions.
+- **Leases on shared resources** (`shared.resource`, `ha.restart`) end collisions.
 - **Every action is signed.** An unexplained launch is attributable or provably absent, and a false "pushed" claim can be checked against the signed `applied` step.
 - **Check-ins** show which agents are alive, paused or stuck. The console's home page is *Needs you / Stuck / Security*.
 

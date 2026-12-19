@@ -37,9 +37,11 @@ embed_dim = { default = "768" }
 query_prefix = { default = "task: search result | query: " }
 # Document-side prompt (EMBEDDING-EVAL.md §3). OFF by default: flipping it requires a full re-embed.
 doc_prefix = { default = "" }
-# Verified callers: "off" keeps the legacy door open beside the relay's.
-# "required" shuts the legacy door: only the relay's token is served.
-caller_headers = { default = "off" }
+# Verified callers: "required" (the default) shuts the legacy shared-token door:
+# only the relay's token is served, so relay_token must be set.
+# "off" keeps the legacy door open beside the relay's: set it explicitly for a
+# trial with no relay.
+caller_headers = { default = "required" }
 # W-1: the agent-bus bridge, for context_pack's bus lane. The default names no
 # bridge: the pack then says "bus: unavailable (not configured)" and is otherwise
 # complete. To have no bridge, leave this setting UNSET. NEVER set it to "": it is

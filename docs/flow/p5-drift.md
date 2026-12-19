@@ -13,7 +13,7 @@ Ports Hand's Mac tool. Content-free only (names, counts, ages, never a body). Re
 the ledger: no new access, no wire change.
 
 ## Excluded agents
-agent-x, api-test-agent, local-test-agent, syrio, and `smoke-*` (already excluded).
+excluded-agent-1, api-test-agent, local-test-agent, excluded-agent-2, and `smoke-*` (already excluded).
 One const list; excluded agents appear in no metric and no count.
 
 ## Metrics

@@ -1,14 +1,14 @@
-# memory-autolearn — the nightly AUTOLEARN pipeline (spec:
-# docs/pm/specs/claude-memory/AUTOLEARN.md, ADR 0020). Deployed by Sauron
-# per docs/runbooks/memory-autolearn-deploy.md — do not apply ad hoc.
+# memory-autolearn: the nightly AUTOLEARN pipeline. Apply it deliberately, not ad hoc.
 #
-# Replaces the node-1 host crontab (`# bb1-distiller`, `harvest.sh --all`):
-# declared in git, survives losing node-1, history visible via `kubectl get jobs`.
+# Placeholders to replace: REPO_URL (the git repository the pipeline reads, in
+# the init container and the main container), the namespace, the images, the
+# ConfigMap `git-identity` and the Secrets `git-deploy-key` and
+# `claude-memory-token` (names only: create the Secrets yourself, with a
+# read-only deploy key and your memory token).
 #
-# Engine: CLAUDE_ENGINE=exec:knights-watch runs `claude -p` INSIDE the
-# knights-watch pod with that pod's own credential (no shared OAuth token —
-# see the 2026-11-01 shared-credential incident). The cron pod itself mounts no
-# Claude credential. Engine sessions run in /tmp/autolearn-engine, which the
+# Engine: CLAUDE_ENGINE=exec:<agent> runs `claude -p` inside one agent's pod with
+# that pod's own credential (no shared OAuth token). The cron pod itself mounts
+# no Claude credential. Engine sessions run in /tmp/autolearn-engine, which the
 # harvester never ingests.
 #
 # AUTOLEARN_MODE=shadow decides + audits everything and promotes NOTHING. Flip
@@ -21,7 +21,7 @@ metadata:
   labels: { app: memory-autolearn }
 spec:
   accessModes: ["ReadWriteOnce"]
-  storageClassName: longhorn
+  storageClassName: standard
   resources: { requests: { storage: 2Gi } }   # watermarks, run reports, judge cache, Go module/build cache
 ---
 apiVersion: batch/v1
@@ -45,7 +45,7 @@ spec:
         metadata:
           labels: { app: memory-autolearn }
         spec:
-          serviceAccountName: example-agent    # needs: exec into knights-watch, read pods/nodes
+          serviceAccountName: example-agent    # needs: exec into the engine agent pod, read pods/nodes
           restartPolicy: Never
           securityContext:
             runAsNonRoot: true
@@ -62,39 +62,23 @@ spec:
               args:
                 - |
                   set -eu
-                  mkdir -p ~/.ssh && chmod 700 ~/.ssh
-                  install -m 600 /secrets/git/id_ed25519 ~/.ssh/id_ed25519
-                  # GitHub's host key is PINNED, not scanned.
-                  #
-                  # Two failed runs on 2026-11-01 showed why. `ssh-keyscan -t ed25519
-                  # github.com > known_hosts 2>/dev/null` wrote NOTHING usable: the
-                  # "# github.com:22 SSH-2.0-..." banner goes to stderr and the key to
-                  # stdout, and here only the banner appeared - the key never arrived.
-                  # ssh-keyscan still exited 0, so `set -e` did not fire, known_hosts was
-                  # non-empty but KEYLESS, and git reported "Host key verification
-                  # failed" - which reads like a problem with the deploy key and is not.
-                  #
-                  # Pinning is also strictly better security: a keyscan is trust-on-first-
-                  # use, so it would happily record whatever answered on port 22. This is
-                  # GitHub's published ed25519 key. If GitHub ever rotates it this job
-                  # fails loudly, which is the correct outcome.
-                  cat > ~/.ssh/known_hosts <<'KH'
+                  SSHDIR=/work/.ssh
+                  mkdir -p "$SSHDIR" && chmod 700 "$SSHDIR"
+                  install -m 600 /secrets/git/id_ed25519 "$SSHDIR/id_ed25519"
+                  # The git host key is PINNED, not scanned (a scan is trust-on-first-use).
+                  # Replace the line below with your git host's published key.
+                  cat > "$SSHDIR/known_hosts" <<'KH'
                   github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
                   KH
-                  sed -i 's/^[[:space:]]*//' ~/.ssh/known_hosts
-                  chmod 600 ~/.ssh/known_hosts
-                  # OpenSSH expands ~ from the PASSWD ENTRY (getpwuid), NOT from $HOME.
-                  # This container sets HOME=/tmp/home, so ssh looked in
-                  # /home/user/.ssh and found nothing - every identity file logged
-                  # "type -1" and known_hosts was never read either, so the failure
-                  # surfaced as "Host key verification failed" and looked like a bad
-                  # host key or a bad deploy key. It was neither. Verified 2026-11-01
-                  # with `ssh -v` in a pod replicating this exact spec.
-                  # So: pass both paths ABSOLUTELY and never rely on ~ expansion.
-                  export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/id_ed25519 -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o IdentitiesOnly=yes -o BatchMode=yes"
-                  git clone -q --depth 50 git@git.example.test:org/ops-repo.git /work/ops-repo
-                  cp -r ~/.ssh /work/.ssh
-              env: [{ name: HOME, value: /tmp/home }]
+                  sed -i 's/^[[:space:]]*//' "$SSHDIR/known_hosts"
+                  chmod 600 "$SSHDIR/known_hosts"
+                  # OpenSSH expands ~ from the passwd entry, not $HOME, so pass the
+                  # paths absolutely.
+                  export GIT_SSH_COMMAND="ssh -i $SSHDIR/id_ed25519 -o UserKnownHostsFile=$SSHDIR/known_hosts -o IdentitiesOnly=yes -o BatchMode=yes"
+                  git clone -q --depth 50 "$REPO_URL" /work/ops-repo
+              env:
+                - { name: HOME, value: /tmp/home }
+                - { name: REPO_URL, value: "REPLACE-ME: git@git.example.com:your-org/your-repo.git" }
               volumeMounts:
                 - { name: work, mountPath: /work }
                 - { name: git-key, mountPath: /secrets/git, readOnly: true }
@@ -107,33 +91,32 @@ spec:
               args:
                 - |
                   set -u
-                  mkdir -p "$HOME" && cp -r /work/.ssh "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+                  mkdir -p "$HOME"
                   export MEMORY_TOKEN="$(cat /secrets/memory/token)"
-                  exec bash /work/ops-repo/deploy/claude-memory/autolearn/run-autolearn.sh
+                  exec bash "/work/ops-repo/$RUN_SCRIPT"
               env:
                 - { name: HOME, value: /tmp/home }
                   # Absolute paths for the same reason as the init container: ssh
                   # resolves ~ from the passwd entry, not HOME. Any git operation in
                   # run-autolearn.sh (e.g. the drift branch) needs this.
-                - { name: GIT_SSH_COMMAND, value: "ssh -i /tmp/home/.ssh/id_ed25519 -o UserKnownHostsFile=/tmp/home/.ssh/known_hosts -o IdentitiesOnly=yes -o BatchMode=yes" }
+                - { name: GIT_SSH_COMMAND, value: "ssh -i /work/.ssh/id_ed25519 -o UserKnownHostsFile=/work/.ssh/known_hosts -o IdentitiesOnly=yes -o BatchMode=yes" }
+                - { name: REPO_URL, value: "REPLACE-ME: git@git.example.com:your-org/your-repo.git" }
+                - { name: RUN_SCRIPT, value: "memory/deploy/autolearn/run-autolearn.sh" }   # path inside your repo
                 - { name: AUTOLEARN_MODE, value: "shadow" }
                 - { name: AUTOLEARN_STATE, value: /state }
-                - { name: AUTOLEARN_SCOPES, value: "site team project-a" }
-                - { name: CLAUDE_ENGINE, value: "exec:knights-watch" }
+                - { name: AUTOLEARN_SCOPES, value: "site team project-a" }   # your scope list; see memory/README "Scopes"
+                - { name: CLAUDE_ENGINE, value: "exec:example-agent" }
                 - { name: MEMORY_URL, value: "http://claude-memory.claude-memory.svc.cluster.local/mcp" }
                 - { name: REPO, value: /work/ops-repo }
                 - { name: DISTILL_MAX_SESSIONS, value: "25" }
-                  # W-6 pass 2 (order c9cf281c2cb4). Must be applied BEFORE the
-                  # drift-fix.sh change lands on GitHub main, because that script is
-                  # read from the clone: env-without-script is a no-op, but
-                  # script-without-env fails the job by design.
+                  # Apply this env together with the drift-fix.sh change: env without the
+                  # script is a no-op, but the script without the env fails the job by design.
                 - { name: GIT_IDENTITY_EMAIL, valueFrom: { configMapKeyRef: { name: git-identity, key: user.email } } }
                 - { name: DISTILL_BACKFILL_DAYS, value: "7" }
                 - { name: EVAL_TOLERANCE, value: "0.02" }
-                # 1 = push autolearn/drift-<date> with the deploy key. Enabled 2026-11-01 on
-                # operator approval. NOTE this is a branch push only, no PR token - review
+                # 1 = push autolearn/drift-<date> with the deploy key. NOTE this is a branch push only, no PR token - review
                 # the branch before merging. The GIT_SSH_COMMAND above is what makes it work
-                # at all (ssh resolves ~ from the passwd entry, not HOME).
+                # at all (see the note on absolute paths above).
                 - { name: DRIFT_PUSH, value: "1" }
               resources:
                 requests: { cpu: 100m, memory: 256Mi }

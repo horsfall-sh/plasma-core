@@ -1,7 +1,7 @@
 #!/bin/bash
 # Local e2e for the two doors side by side: the legacy token and the
 # relay's token on one server, as in a parallel run. Start the rig with the
-# default setting (caller_headers off):
+# setting caller_headers off (e2e/spin.e2e.toml):
 #   e2e/up.sh && e2e/e2e-doors.sh
 # Throwaway Redis on :16379; never prod.
 U=http://127.0.0.1:3999/mcp; RC="${E2E_HOME:-$HOME/.local-e2e}/redis-stack-server-7.4.0-v1/bin/redis-cli -p 16379"

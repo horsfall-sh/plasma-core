@@ -1,29 +1,17 @@
 # claude-memory — Ollama deployment
 
-`ollama-deployment.json` is the (previously imperative — `kubectl apply`'d
-with no committed source) Ollama deployment in the `claude-memory`
-namespace, captured to version control on 2026-07-09. Runs on the 64 GB
-node (node-b) — but see the warning below: **nothing enforces that.**
-Serves both the `claude-memory` MCP (embeddings,
-`embeddinggemma`) and the **`local-ai-team`** knowledge router (its
-expert models: `llama3.2:3b`, `llama3.1:8b`, `qwen2.5-coder:7b`).
+`ollama-deployment.json` is an example Ollama deployment in the `claude-memory`
+namespace. It serves the `claude-memory` MCP (embeddings, `embeddinggemma`). It
+also lists a few extra models only as examples; the memory server needs just
+`embeddinggemma`. Prefer `base/40-ollama.yaml`, which pins the image by digest;
+this JSON uses `:latest`.
 
-## WARNING — "runs on node-b" is accidental, not declared
+## WARNING: this Deployment has no node pin
 
-Measured 2026-11-01: this Deployment has **no `nodeSelector` and no node
-affinity**, and `resources: {}` — no request, no limit. It is on node-b
-today by scheduler luck, and the statement above is true only until the
-next reschedule.
-
-That matters because `OLLAMA_KEEP_ALIVE=-1` + `OLLAMA_MAX_LOADED_MODELS=6`
-means loaded models are **never released**: measured 5 740 MiB resident
-with 2 of 7 models loaded, and a worst case near **34 GB**. node-b has
-62 GiB; **every other node has 19 GiB**. If this pod reschedules off
-node-b it OOMs that node and takes its neighbours with it.
-
-Pinning it (and giving it a memory limit) is Stage B1 of
-[`docs/pm/specs/memory-team-hardening.md`](../../docs/pm/specs/memory-team-hardening.md)
-— it needs a pod restart, so it is operator-gated.
+It has no `nodeSelector`, no node affinity and `resources: {}`. With
+`OLLAMA_KEEP_ALIVE=-1` and `OLLAMA_MAX_LOADED_MODELS=6`, loaded models are never
+released and can reach tens of GB. Pin it to a node with enough memory and give
+it a memory limit before use (`base/40-ollama.yaml` does both).
 
 ## The warm-fix env vars (load-bearing — don't drop them)
 
@@ -51,3 +39,11 @@ kubectl apply -f ollama-deployment.json
 
 Image is `ollama/ollama:latest` (as captured; pin a digest if
 reproducibility matters).
+
+## Autolearn secrets and settings (names only)
+
+The optional `autolearn/` CronJob reads two Kubernetes Secrets that you create
+yourself: `git-deploy-key` (key `id_ed25519`, a read-only deploy key for your
+repository) and `claude-memory-token` (key `token`, the memory server token). It
+also reads the ConfigMap `git-identity` (key `user.email`). Set `REPO_URL` to
+the repository it should read. No values are shipped.

@@ -107,7 +107,7 @@ pub struct Health {
     /// [`TASK_EVENT_WINDOW_S`] old.
     pub task_ref: Option<String>,
     pub last_task_event: Option<i64>,
-    /// A-253 (syrio 900f5b7a): an explicit `blocked` or `idle` the agent set through `set_status`.
+    /// A-253 (excluded-agent-2 900f5b7a): an explicit `blocked` or `idle` the agent set through `set_status`.
     /// It holds until the next explicit set or task event, so the next check-in does not overwrite it.
     pub explicit: Option<(Status, String)>,
     /// A-253: the last status row the bus accepted or was sent: state, ref, local time. A row is

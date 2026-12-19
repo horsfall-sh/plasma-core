@@ -1,21 +1,10 @@
-# Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
-# See docs/pm/specs/memory-team-hardening.md
+# Example Ollama deployment for the memory server (embeddings).
 #
-# STAGE B1 (2026-11-01, operator-approved) — the node pin, the memory limit and
-# the bounded keep-alive. Sized from docs/pm/specs/local-ai-stack.md (S2/S3).
-#
-# WHY THE NODE PIN IS NOT OPTIONAL (principle 4: divergence must be DECLARED):
-#   OLLAMA_KEEP_ALIVE=-1 never released a model. Measured 5740 MiB resident with
-#   only 2 of 7 models loaded; six concurrent models reach ~34 GB permanently.
-#   node-b has 62 GiB; node-1/3/4/5 have 19 GiB each. So the worst case fit on
-#   exactly ONE node in the fleet, with `resources: {}` meaning no limit to stop
-#   it and no request to reserve the room. On 2026-11-01 a disk-pressure
-#   eviction moved Ollama onto node-1 (19 GiB) - one qwen3:30b-a3b request from
-#   OOM-killing a CONTROL-PLANE node and taking claude-memory, team,
-#   mcp-proxy and the Istio front door with it. This pin closes that.
-#
-#   This is a DECLARED per-host divergence, not drift: node-b is the only node
-#   that can hold the working set. Revisit if a second 64 GB node appears.
+# NODE PIN: OLLAMA_KEEP_ALIVE=-1 never releases a model, and several loaded
+# models can reach tens of GB. Pin Ollama to a node with enough memory and set a
+# memory limit, or a reschedule can OOM a small node. Change the nodeSelector
+# below (`kubernetes.io/hostname: big-node`) to your own node. Revisit if you
+# add a second large node.
 #
 # KEEP_ALIVE 30m (was -1) + MAX_LOADED_MODELS 4 (was 6): a burst of team runs
 # can no longer pile models into RAM and leave them there. After >30m idle the
@@ -101,4 +90,4 @@ spec:
         persistentVolumeClaim:
           claimName: ollama-models
       nodeSelector:
-        kubernetes.io/hostname: node-b
+        kubernetes.io/hostname: big-node

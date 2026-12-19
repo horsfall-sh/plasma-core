@@ -1,5 +1,4 @@
-# Captured from the LIVE cluster 2026-11-01 (was live-only, absent from git).
-# See docs/pm/specs/memory-team-hardening.md
+# Example manifest.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

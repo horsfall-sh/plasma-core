@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # W-17: SessionStart (all sources, wired once in settings/base.json). Print a short directive, never a file body.
-# usage: ledger-directive.sh FILE...   (default: the agent's LEDGER and ROUTER; a caller that has a context pack passes it)
+# usage: ledger-directive.sh FILE...   (default: the agent's LEDGER, plus ROUTER.md if present; a caller that has a context pack passes it)
 # Output is capped at 1500 bytes. Missing files are named. If the cap would drop files, the last line says how many.
 set -u
 files=("$@")
 if [ ${#files[@]} -eq 0 ]; then
   proj="${CLAUDE_PROJECT_DIR:-$PWD}"
   ag="${LEDGER_AGENT:-$(hostname | awk -F- 'NF>2{OFS="-";NF-=2}1')}"
-  files=("$proj/.claude/memory/agents/$ag/LEDGER.md" "$proj/.claude/memory/ROUTER.md")
+  files=("$proj/.claude/memory/agents/$ag/LEDGER.md")
+  # ROUTER.md is optional: this toolkit does not ship one. List it only if you keep one.
+  [ -f "$proj/.claude/memory/ROUTER.md" ] && files+=("$proj/.claude/memory/ROUTER.md")
 fi
 out=""; shown=0; total=${#files[@]}
 for f in "${files[@]}"; do

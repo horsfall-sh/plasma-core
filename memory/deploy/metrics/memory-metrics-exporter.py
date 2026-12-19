@@ -4,7 +4,7 @@
 Sibling of the team metrics-exporter (same conventions: pure-stdlib RESP
 client, psql with :'var' stdin interpolation, TimescaleDB pod IP + superuser
 password resolved at runtime via kubectl). Spec:
-docs/pm/specs/claude-memory/OBSERVABILITY.md.
+the observability notes in this README.
 
 Every INTERVAL (default 300 s) it snapshots three things into the isolated
 `claude_memory` database:
@@ -30,11 +30,11 @@ import subprocess
 import sys
 import time
 
-REDIS_ADDR = os.environ.get("REDIS_ADDR", "198.51.100.50:6379")
+REDIS_ADDR = os.environ.get("REDIS_ADDR", "192.0.2.50:6379")
 KUBECONFIG = os.environ.get("KUBECONFIG", "/etc/rancher/k3s/k3s.yaml")
-PG_NAMESPACE = os.environ.get("PG_NAMESPACE", "project-a")
-PG_POD = os.environ.get("PG_POD", "db-0")
-PG_SECRET = os.environ.get("PG_SECRET", "db-superuser")
+PG_NAMESPACE = os.environ.get("PG_NAMESPACE", "metrics")
+PG_POD = os.environ.get("PG_POD", "timescaledb-0")
+PG_SECRET = os.environ.get("PG_SECRET", "metrics-db-secret")
 PG_DB = os.environ.get("PG_DB", "claude_memory")
 PG_USER = os.environ.get("PG_USER", "postgres")
 PG_PORT = os.environ.get("PG_PORT", "5432")

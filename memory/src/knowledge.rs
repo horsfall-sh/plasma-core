@@ -942,7 +942,7 @@ mod tests {
         let (_, s) = route("why did we pick local-path for JetStream");
         assert_eq!(s[0].0, Source::Memory);
         assert_eq!(s[1].0, Source::Artifacts);
-        let (_, s) = route("who is holding the tv.upstairs claim");
+        let (_, s) = route("who is holding the shared.resource claim");
         assert_eq!(s[0].0, Source::Bus);
         let (_, s) = route("acceptance criteria for the sampler spec");
         assert_eq!(s[0].0, Source::Specs);
@@ -1023,7 +1023,7 @@ mod tests {
         let v = serde_json::json!({
             "open_requests":[{"thread":"t-1","from":"sauron","deadline":"2026-11-08T01:00:00Z","subject":"review"}],
             "handoffs":[{"ask_id":"W-1","build_id":"abc1234","stage":"built","next_actor":"red-keep"}],
-            "claims":[{"key":"tv.upstairs","holder":"goldcloaks","until":"2026-11-08T00:30:00Z"}]});
+            "claims":[{"key":"shared.resource","holder":"goldcloaks","until":"2026-11-08T00:30:00Z"}]});
         let l = bus_lines(&v);
         assert_eq!(l.len(), 3);
         assert!(l[1].contains("W-1") && l[1].contains("next: red-keep"));

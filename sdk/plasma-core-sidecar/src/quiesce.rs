@@ -306,7 +306,7 @@ impl Gate {
         if !journal_idle() {
             // Reopen the lanes only: the slot belongs to whoever holds the `Flight` (or to
             // `quiesce`, which drops it on `Err`). Clearing it here let a second `enter()` in
-            // before the `Flight` dropped, and the drop then cleared that caller's slot (syrio U2-a).
+            // before the `Flight` dropped, and the drop then cleared that caller's slot (excluded-agent-2 U2-a).
             {
                 let mut g = self.lock();
                 g.reopen();
@@ -329,7 +329,7 @@ impl Gate {
 
     /// Reopen every lane after a [`Gate::quiesce`] (no `Flight` held) whose update did not go
     /// ahead, and release the slot `quiesce` kept. NOT for a caller holding a `Flight`: use
-    /// [`Gate::reopen_lanes`] there, or the slot is cleared twice (syrio U2-a).
+    /// [`Gate::reopen_lanes`] there, or the slot is cleared twice (excluded-agent-2 U2-a).
     pub fn resume(&self) {
         {
             let mut g = self.lock();

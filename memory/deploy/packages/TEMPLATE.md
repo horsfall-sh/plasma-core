@@ -1,11 +1,11 @@
 # claude-memory deploy package: <version>-<sha8>   (TEMPLATE)
 
 Status: DRAFT | READY FOR red-keep DIRECT PASS
-Order: <id> (the lead). Tier 2: red-keep reads it, sauron applies. Author does not apply.
+Order: <id> (the lead). Tier 2: a reviewer reads it, the infra agent applies. Author does not apply.
 
 ## What changes
 One field: `spec.image` of SpinApp `claude-memory` (ns `claude-memory`),
-`deploy/claude-memory/base/20-spinapp-claude-memory.yaml`. Nothing else.
+`memory/deploy/base/20-spinapp-claude-memory.yaml`. Nothing else.
 - From: `<live image ref@digest>`
 - To:   `<new image ref@digest>`
 Source: branch + full sha, cargo-test job line, review PASSes.
@@ -14,7 +14,7 @@ Source: branch + full sha, cargo-test job line, review PASSes.
 1. Digest filled from the spin-build-push job (rc=0) and confirmed by red-keep.
 2. red-keep DIRECT PASS on this package.
 3. **PARITY check passed (below).**
-4. The lead order naming sauron.
+4. The lead order naming the infra agent.
 
 ## PARITY check (runs BEFORE the apply; read-only)
 Why: a source-only PASS compared against main once shipped an image that dropped
@@ -35,7 +35,7 @@ Done-when (PARITY): live count = <n>, candidate count = <m>, diff = <empty | lis
 both lists non-empty; red-keep has read the diff. A name present live and missing
 from the candidate and not listed above FAILS the package; do not apply.
 
-## Apply (sauron, one step)
+## Apply (infra agent, one step)
     kubectl -n claude-memory patch spinapp claude-memory --type merge \
       -p '{"spec":{"image":"<new ref@digest>"}}'
 then `scripts/pm/assert-spinapp-antiaffinity.sh`. Assert kubectl output is non-empty.

@@ -562,7 +562,7 @@ async fn door_settings() -> Result<DoorSettings, String> {
 }
 
 /// Whether the `caller_headers` setting leaves the legacy door open: `""` or
-/// `"off"` (the default) does, `"required"` shuts it. Any other value is a
+/// `"off"` does, `"required"` (the shipped default in spin.toml) shuts it. Any other value is a
 /// settings error (F-068): the request is answered 500 like every other one,
 /// not counted as a refusal, and the value is not repeated to the caller. A
 /// typo must not silently open the legacy door.

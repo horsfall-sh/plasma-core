@@ -576,7 +576,7 @@ fn key_in_scope(scope: Scope, key: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn reject_project-b_and_disabled(scope: Scope) -> Result<(), String> {
+fn reject_isolated_and_disabled(scope: Scope) -> Result<(), String> {
     if matches!(scope, Scope::ProjectB) {
         return Err("scope 'project-b' is excluded from autolearn (fail-closed)".into());
     }
@@ -602,7 +602,7 @@ fn default_candidates_limit() -> usize {
 }
 impl CandidatesArgs {
     pub fn validate(&self) -> Result<(), String> {
-        reject_project-b_and_disabled(self.scope)?;
+        reject_isolated_and_disabled(self.scope)?;
         let r = self.resolution.as_str();
         if r != "open" && r != "all" && !TERMINAL_RESOLUTIONS.contains(&r) {
             return Err(format!("resolution '{r}' must be open|all|{}", TERMINAL_RESOLUTIONS.join("|")));
@@ -626,7 +626,7 @@ pub struct PromoteArgs {
 }
 impl PromoteArgs {
     pub fn validate(&self) -> Result<(), String> {
-        reject_project-b_and_disabled(self.scope)?;
+        reject_isolated_and_disabled(self.scope)?;
         key_in_scope(self.scope, &self.key)?;
         if !valid_token(&self.run_id) {
             return Err("run_id must match [A-Za-z0-9._:-]{1,64}".into());
@@ -653,7 +653,7 @@ pub struct ResolveArgs {
 }
 impl ResolveArgs {
     pub fn validate(&self) -> Result<(), String> {
-        reject_project-b_and_disabled(self.scope)?;
+        reject_isolated_and_disabled(self.scope)?;
         key_in_scope(self.scope, &self.key)?;
         if !valid_token(&self.run_id) {
             return Err("run_id must match [A-Za-z0-9._:-]{1,64}".into());
@@ -685,7 +685,7 @@ pub struct RollbackArgs {
 }
 impl RollbackArgs {
     pub fn validate(&self) -> Result<(), String> {
-        reject_project-b_and_disabled(self.scope)?;
+        reject_isolated_and_disabled(self.scope)?;
         match (&self.key, &self.run_id) {
             (Some(k), None) => key_in_scope(self.scope, k)?,
             (None, Some(r)) if valid_token(r) => {}
@@ -876,7 +876,7 @@ mod tests {
     // --- BB1: memory_episodes_since rejects project-b outright (source exclusion) ---
 
     #[test]
-    fn episodes_since_rejects_project-b() {
+    fn episodes_since_rejects_isolated() {
         let a = EpisodesSinceArgs { scope: Scope::ProjectB, since: 0, limit: 200, include_text: false };
         let e = a.validate().expect_err("project-b must be rejected before any query runs");
         assert!(e.contains("project-b") && e.contains("excluded"));
@@ -911,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn distill_candidate_project-b_rejected() {
+    fn distill_candidate_isolated_rejected() {
         let mut j = base_candidate();
         j["scope"] = serde_json::json!("project-b");
         let a: DistillCandidateArgs = serde_json::from_value(j).unwrap();

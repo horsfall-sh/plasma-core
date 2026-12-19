@@ -1,5 +1,5 @@
--- claude_memory observability schema (spec: docs/pm/specs/claude-memory/OBSERVABILITY.md)
--- Applied to the dedicated `claude_memory` database on db-0 (ns project-a).
+-- claude_memory observability schema
+-- Applied to the dedicated `claude_memory` database on timescaledb-0 (ns metrics).
 -- Idempotent; re-apply freely. Pass -v ro_password=... when (re)creating the ro role.
 
 CREATE TABLE IF NOT EXISTS memory_snapshots (

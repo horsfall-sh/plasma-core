@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BB1 distiller — the harvester's write-back loop (spec: BB1-distillation.md, ADR 0018).
+# BB1 distiller — the harvester's write-back loop.
 #
 # Reads NEW session history since a per-transcript watermark, reconstructs the
 # FULL multi-turn session segment from the raw transcript JSONL (finding a — the
@@ -8,9 +8,9 @@
 # or DROPPED — finding c), dedups each against curated neighbours on the RAW
 # cosine distance (finding b), classifies a Mem0 route, and QUEUES survivors into
 # the kind=candidate quarantine lane via memory_distill_candidate. Nothing is
-# promoted to curated — promotion is HUMAN-ONLY via /pm-sync (ADR 0018 gate).
+# promoted to curated — promotion is HUMAN-ONLY via /pm-sync.
 #
-# Engine  : `claude -p` (NOT a cluster SLM — ADR 0018). Off the CPU path, on the
+# Engine  : `claude -p` (NOT a cluster SLM). Off the CPU path, on the
 #           agent's existing Claude-API egress. No new egress hole.
 # Schedule: nightly off-peak (03:00 local) — see install-distiller-cron.sh.
 # Safety  : project-b is EXCLUDED AT THE SOURCE (fail-closed) — a project-b / indeterminate
@@ -53,10 +53,10 @@ engine() {
 if [[ "$CLAUDE_ENGINE" == local ]]; then command -v claude >/dev/null || die "claude CLI (the distiller engine) not found"; fi
 command -v jq >/dev/null || die "jq not found"
 
-# --- scope assignment: the ONE shared map, services/claude-memory/scripts/
+# --- scope assignment: the ONE shared map, memory/scripts/
 # scope-map.sh. project-b is matched first there; the project-b guard below refuses it. ---
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-for _m in "${SCOPE_MAP:-}" "$SELF_DIR/scope-map.sh" "$SELF_DIR/../../../services/claude-memory/scripts/scope-map.sh"; do
+for _m in "${SCOPE_MAP:-}" "$SELF_DIR/scope-map.sh" "$SELF_DIR/../../scripts/scope-map.sh"; do
   [[ -n "$_m" && -f "$_m" ]] && { . "$_m"; break; }
 done
 declare -F scope_for >/dev/null || die "scope-map.sh not found (set SCOPE_MAP) — refusing to guess scopes"
@@ -185,7 +185,7 @@ distill_file() {
 
   local scope; scope=$(scope_for "$hint")
   # FAIL-CLOSED project-b / indeterminate guard: never read a project-b or project-b-tagged
-  # transcript into a claude -p batch (ADR 0018 source exclusion).
+  # transcript into a claude -p batch.
   if [[ "$scope" == "project-b" || "${hint,,}" == *project-b* || "${file,,}" == *project-b* ]]; then
     log "SKIP (project-b / indeterminate scope, fail-closed): $file"
     return 0

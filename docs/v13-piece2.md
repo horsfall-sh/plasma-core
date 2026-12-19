@@ -1,6 +1,6 @@
 # v1.3 piece 2: hardening items
 
-Status: plan. Source: the v1.3 LOW/MED hardening batch (syrio and red-keep
+Status: plan. Source: the v1.3 LOW/MED hardening batch (excluded-agent-2 and red-keep
 findings relayed by Hand orders for A-200; Governing ADR 0023). Every item is
 cut from the `integration/v1.3` tip at merge time and carries its own
 test. Paths are under `sdk/plasma-core-sidecar/src/`.

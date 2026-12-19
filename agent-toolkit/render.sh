@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # render.sh: render the fleet repo into one agent's user-scope files. Idempotent.
-#   CLAUDE.md = header (fleet sha) + FLEET.md + agents/<me>/IDENTITY.md   (syrio: AGENTS.md)
+#   CLAUDE.md = header (fleet sha) + FLEET.md + agents/<me>/IDENTITY.md
 #   settings.json = settings/base.json deep-merged with agents/<me>/settings.json
 # Usage: render.sh [--shadow] [--agent NAME] [--fleet DIR] [--dest DIR]
 #   --shadow  write to ~/.claude/fleet-rendered/ and print a diff against the live files; live files untouched.
@@ -39,7 +39,6 @@ command -v jq >/dev/null || fail "jq missing"
 
 sha="$(git -C "$fleet" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 docname=CLAUDE.md
-[ "$agent" = syrio ] && docname=AGENTS.md
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

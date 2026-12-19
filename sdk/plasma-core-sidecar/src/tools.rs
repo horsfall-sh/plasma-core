@@ -709,7 +709,7 @@ fn refs_of(m: &serde_json::Map<String, Value>) -> Result<Vec<(String, String)>, 
         if matches!(k.as_str(), "own" | "until" | "re") {
             return Err(RpcError::params(format!("ref.{k}: reserved for ownership moves")));
         }
-        // syrio F9: `due` has one encoding, the argument; a `ref.due` gets the same range check
+        // excluded-agent-2 F9: `due` has one encoding, the argument; a `ref.due` gets the same range check
         // (A-201 rk LOW: a valid `due` skips the 9+ digit lint exactly as `work_refs` does)
         if k == "due" {
             if !due_in_range(v) {
@@ -779,7 +779,7 @@ fn due_in_range(v: &str) -> bool {
             .is_ok_and(|n| (1_600_000_000..=4_100_000_000).contains(&n))
 }
 
-/// syrio F10: a `label` argument reaches the stderr log line verbatim, so it gets the same shape
+/// excluded-agent-2 F10: a `label` argument reaches the stderr log line verbatim, so it gets the same shape
 /// a label named on a DONE line has (lower-case letters, digits, `-`), and a bounded length.
 /// A newline or any other control byte can then never forge a log line.
 fn label_arg(l: &str) -> Result<String, RpcError> {
@@ -1174,7 +1174,7 @@ mod tests {
 
     #[test]
     fn a_route_label_argument_cannot_carry_a_newline_into_the_log() {
-        // syrio F10
+        // excluded-agent-2 F10
         for ok in ["builder", "qa-2", "a"] {
             assert_eq!(label_arg(ok).unwrap(), ok);
         }
@@ -1209,7 +1209,7 @@ mod tests {
         ] {
             assert!(!due_in_range(bad), "{bad}");
         }
-        // syrio F9: the same range holds when `due` comes in as a ref entry
+        // excluded-agent-2 F9: the same range holds when `due` comes in as a ref entry
         for bad in ["12345678", "1", "soon", "1599999999", "4100000001"] {
             assert!(refs_of(&args(json!({"ref": {"due": bad}}))).is_err(), "ref.due {bad}");
         }

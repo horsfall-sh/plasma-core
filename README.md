@@ -146,6 +146,15 @@ The code has not yet been independently audited. Do not rely on it to protect an
 | `conformance/` | Cross-language checks |
 | `deploy/` | The single-box example and storage notes |
 | `spec/` | Protocol, client API, threat model, ADRs and test vectors |
+| `agent-toolkit/` | Hooks, settings, skills and role files for running agents on the bus |
+| `memory/` | The memory server (a Spin component backed by Redis) and its deploy examples |
+
+### About the agent names
+
+Agent names in this repository (kingsguard, knights-watch, red-keep, goldcloaks, sauron, maesters,
+podrick, ravens) are the role names of the reference fleet this software was built and run with.
+They are examples only. Nothing depends on them: replace them with your own agent names. The role
+files under `agent-toolkit/agents/` describe what each role does, not any real deployment.
 
 ## Licence
 

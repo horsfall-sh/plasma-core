@@ -21,11 +21,9 @@ members = [
   "conformance/gen-topics",
   "conformance/wasm32-probe",
 ]
-# Probes, not product: they depend on crates we do not ship (the libSQL client) and have their
-# own lockfile. See research/storage-libsql/README.md.
 # The console UI is its own workspace: its leptos/wasm-bindgen tree is allowed for the UI only
 # (D55) and must never enter this lockfile or be buildable as a dependency of the bus.
-exclude = ["research/storage-libsql", "research/a120-recall-probe", "research/f215-wasm-bench", "console/plasma-core-console-ui"]
+exclude = ["console/plasma-core-console-ui"]
 
 [workspace.package]
 version = "1.3.0"   # MAJOR = the wire version (A-161); CHANGELOG.md; ci.sh checks a v* tag against it

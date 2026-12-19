@@ -651,7 +651,7 @@ fn a_lost_status_counter_is_refused_and_does_not_retry_hot() {
     assert_eq!(w.link.status_sets.get(), before + 1, "one attempt, not a loop");
 }
 
-/// A-253 (syrio 900f5b7a, Hand 52fcc01e434c): an explicit blocked or idle holds across check-ins
+/// A-253 (excluded-agent-2 900f5b7a, Hand 52fcc01e434c): an explicit blocked or idle holds across check-ins
 /// until the next explicit set or task event; it is not overwritten by the derived row.
 #[test]
 fn an_explicit_status_holds_until_the_next_set_or_task_event() {

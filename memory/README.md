@@ -14,13 +14,28 @@ context pack at the start of a session.
 - **Embeddings:** Ollama with the `embeddinggemma` model (768 dimensions).
 - **Licence:** AGPL-3.0-only, like the rest of plasma-core.
 
+## Embedding model (read this first)
+
+We run **EmbeddingGemma**: Ollama tag `embeddinggemma`, about 620 MB, **768
+dimensions**.
+
+- Query prefix: the default `"task: search result | query: "`. Document prefix:
+  **off** (empty).
+- Pull it with `ollama pull embeddinggemma`.
+- The model is not shipped here. It comes under Google's Gemma terms, which you
+  accept when you pull it.
+- Changing the model or the dimension needs a **full re-embed** of the store
+  (the same goes for `doc_prefix`).
+- `spin.toml` comments cite an `EMBEDDING-EVAL.md`; it is not shipped. EmbeddingGemma
+  was chosen as a small model that runs on CPU and gives good recall at 768 dimensions.
+
 ## What you need
 
 | Piece | Purpose | Notes |
 |---|---|---|
 | Spin 4.x | runs the wasm component | the e2e rig downloads v4.2.6 |
 | Redis Stack | storage and vector search | 7.4.x; plain Redis lacks RediSearch and will not work |
-| Ollama | embeddings | `ollama pull embeddinggemma` |
+| Ollama | embeddings | `ollama pull embeddinggemma` (see "Embedding model" above) |
 | Rust + `wasm32-wasip2` target | build | `rustup target add wasm32-wasip2` |
 | bash, curl, jq, python3 | e2e scripts | only for tests |
 
@@ -46,7 +61,7 @@ variable provider (environment, Kubernetes secret, vault); never commit them.
 | `embed_dim` | no | `768` | vector size; must match the model |
 | `query_prefix` | no | `task: search result \| query: ` | prepended to queries before embedding |
 | `doc_prefix` | no | empty | prepended to stored text; changing it needs a full re-embed |
-| `caller_headers` | no | `off` | `off` or `required` (see Auth) |
+| `caller_headers` | no | `required` | `required` or `off` (see Auth) |
 | `bus_url` | no | `http://not-configured.invalid` | optional message-bus endpoint; never set it to an empty string |
 | `bus_token` | yes | none | token for the bus, if used |
 | `index_shared_by` | no | none | label recorded on shared index entries |
@@ -63,16 +78,19 @@ variable provider (environment, Kubernetes secret, vault); never commit them.
    of the server. Through it the headers `x-verified-identity`,
    `x-ledger-entry` and `x-caller-squire` are believed and stored with writes.
 
-Set `caller_headers = "required"` to shut the legacy door entirely once every
-agent connects through a relay. The hash form is plain unsalted SHA-256, so use
+`caller_headers` defaults to `"required"`, which shuts the legacy door: only the
+relay's token is served, so set `relay_token`. For a trial with no relay, set
+`caller_headers = "off"` explicitly to open the legacy door. (An empty value
+also opens it; set `required` or `off` rather than leaving it empty.) The hash form is plain unsalted SHA-256, so use
 it only with a random token of 32 bytes or more.
 
 ## Run it
 
 Kubernetes manifests are in `deploy/` (`base/` has the SpinApp, services,
 Redis, Ollama, volume claims, network policy and disruption budgets;
-`autolearn/`, `distiller/` and `metrics/` are optional add-ons). They carry
-placeholder values only: image `registry.example.com/claude-memory/claude-memory:1.5.0`,
+`autolearn/`, `distiller/` and `metrics/` are optional add-ons). They are
+written with placeholders (see the list below) but are copied from a working
+deployment, so read every value before applying. Placeholders: image `registry.example.com/claude-memory/claude-memory:1.5.0`,
 documentation-range addresses (`192.0.2.x`) and a `token` key read from a
 Kubernetes secret. Replace the registry, the load-balancer address and the
 storage class with your own, and create the secret yourself:
@@ -123,6 +141,28 @@ wasm build):
 rig uses fixed throwaway tokens and a stub embedder, so it checks behaviour,
 not embedding quality.
 
+## Scopes
+
+Memories are filed under a scope: `site` (the default), `team`, and the project scopes
+`project-a`, `project-c` and `project-d`. `project-b` is the **isolated** scope: it is disabled
+on the server, and the distiller and harvester refuse to send it.
+
+Clients pick a scope from the working directory or transcript path with ONE map,
+`scripts/scope-map.sh`, which matches substrings of the path. **The keywords it ships with
+(`project-a`, `project-b`, `project-c`, `project-d`, `team`) are placeholders.** If none of them
+occurs in your directory names, every path is filed as `site`, and the isolated scope fails
+OPEN: its transcripts are sent as ordinary site memories. Before you run the harvester,
+the distiller or the autolearn job:
+
+1. Set the keywords to substrings of your own directory names, either by editing the top of
+   `scripts/scope-map.sh` or with the environment variables `SCOPE_KW_ISOLATED`, `SCOPE_KW_A`,
+   `SCOPE_KW_C`, `SCOPE_KW_D` and `SCOPE_KW_TEAM`.
+2. Set `AUTOLEARN_SCOPES` (cronjob env, distiller default) to the scopes you actually use.
+3. Run `scripts/test-scope-map.sh` and add a case for each of your real paths.
+
+The isolated keyword is matched first, so isolation beats any other keyword in the same path.
+`MEMORY_SCOPE`, when set, overrides the map.
+
 ## Known limits
 
 Read these before relying on it.
@@ -133,12 +173,13 @@ Read these before relying on it.
   entries are hidden by default and shown only with `include_history`.
 - **The legacy door is a shared secret.** One token for every caller, writes
   through it are unverified, and the optional hash is unsalted SHA-256. Use
-  `caller_headers = "required"` with a relay for anything beyond a trusted
-  network.
-- **Manifests are a starting point, not a hardened deployment.** Images are
-  unpinned (`:latest` for Redis and Ollama), no resource limits, single
-  replicas, a TCP-only Redis readiness probe, and a dependence on node
-  placement for volumes.
+  the default `caller_headers = "required"` with a relay for anything beyond a
+  trusted network; `off` is for trials.
+- **Manifests are a starting point, not a hardened deployment.** Redis and Ollama
+  images are digest-pinned in `base/` (only `deploy/ollama-deployment.json`
+  uses `:latest`). Redis has resource limits and a real readiness probe;
+  pod disruption budgets exist (`base/70-pdbs.yaml`), but replicas are single
+  and volumes depend on node placement.
 - **Some docs under `deploy/` link to design documents that are not shipped
   here.** Treat those links as dead.
 - **The e2e rig downloads binaries** (Spin, Redis Stack) from the internet, so

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Install the BB1 distiller as a nightly 03:00 off-peak cron (ADR 0018 schedule).
+# Install the BB1 distiller as a nightly 03:00 off-peak cron.
 # Mirrors the memory-harvester cron install pattern. Idempotent: re-running
 # replaces the distiller crontab line, leaving every other entry untouched.
 #
 # Run on the host that holds the transcripts + the claude CLI + Claude-API egress
-# (today: node-1, alongside the */30 harvester cron).
+# (alongside the harvester cron).
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
