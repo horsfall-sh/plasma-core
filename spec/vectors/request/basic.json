@@ -1,6 +1,6 @@
 {
   "file": "request/basic.json",
-  "generator": "plasma-core-proto 1.1.0 examples/gen-proto-vectors",
+  "generator": "plasma-core-proto 1.3.0 examples/gen-proto-vectors",
   "suite": "plasma-core/1",
   "vectors": [
     {
