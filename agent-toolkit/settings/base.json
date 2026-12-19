@@ -1,0 +1,177 @@
+{
+  "env": {
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "133000"
+  },
+  "permissions": {
+    "allow": [
+      "Bash",
+      "Edit",
+      "Write",
+      "Read",
+      "WebFetch",
+      "WebSearch"
+    ],
+    "defaultMode": "acceptEdits",
+    "deny": [
+      "Workflow",
+      "ScheduleWakeup",
+      "SendFeedback",
+      "ReportFindings",
+      "AskUserQuestion",
+      "ListAgents",
+      "ReadNotifications",
+      "Artifact"
+    ]
+  },
+  "model": "claude-sonnet-5-5",
+  "disableClaudeAiConnectors": true,
+  "skillOverrides": {
+    "anthropic-skills:built-in-browser": "off",
+    "anthropic-skills:chrome-browser": "off",
+    "anthropic-skills:computer-use": "off",
+    "anthropic-skills:deep-research": "off",
+    "anthropic-skills:docs": "off",
+    "anthropic-skills:docx": "off",
+    "anthropic-skills:google-workspace": "off",
+    "anthropic-skills:import-memory": "off",
+    "anthropic-skills:morning": "off",
+    "anthropic-skills:pdf": "off",
+    "anthropic-skills:pptx": "off",
+    "anthropic-skills:skill-creator": "off",
+    "anthropic-skills:xlsx": "off"
+  },
+  "disableBundledSkills": true,
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -f $HOME/bus/scripts/doorbell.sh ]; then timeout 8 bash $HOME/bus/scripts/doorbell.sh 2>&1 || true; else echo \"bus: doorbell hook MISSING at $HOME/bus/scripts/doorbell.sh — the bus cannot tell you anything at startup; run scripts/install-agent.sh --verify\"; fi",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 15,
+            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash \"$HOME\"/fleet/hooks/brief-cap.sh bash $HOME/.claude/memory-hooks/session-brief.sh"
+          },
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash $HOME/.claude/memory-hooks/harvest.sh --all --background"
+          }
+        ]
+      },
+      {
+        "matcher": "resume",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 15,
+            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash \"$HOME\"/fleet/hooks/brief-cap.sh bash $HOME/.claude/memory-hooks/session-brief.sh"
+          },
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash $HOME/.claude/memory-hooks/harvest.sh --all --background"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME\"/fleet/hooks/ledger-directive.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash \"$HOME\"/fleet/hooks/session-start.sh",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$HOME\"/fleet/hooks/ledger-stale.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME\"/fleet/hooks/mail-wait.sh",
+            "timeout": 21600,
+            "asyncRewake": true
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 60,
+            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash $HOME/.claude/memory-hooks/harvest.sh"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME\"/fleet/hooks/stop-queue.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 60,
+            "command": "MEMORY_URL=http://memory.example.svc.cluster.local/mcp MEMORY_TOKEN=$(cat $HOME/.claude/memory-token 2>/dev/null) bash $HOME/.claude/memory-hooks/harvest.sh"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME\"/fleet/hooks/build-guard.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -f \"$HOME/.claude/memory-hooks/trust-guard.sh\" ]; then bash \"$HOME/.claude/memory-hooks/trust-guard.sh\" pre-tool-use; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "tui": "fullscreen",
+  "skipDangerousModePermissionPrompt": true,
+  "theme": "dark",
+  "inputNeededNotifEnabled": false,
+  "agentPushNotifEnabled": false,
+  "//": "Seeded to ~/.claude/settings.json on first run. Permissive defaults so the agent works freely (like an interactive session). For FULL autonomy (no prompts), set env CLAUDE_DANGEROUS=1 on the Deployment, or change defaultMode to 'bypassPermissions'.",
+  "autoUpdatesChannel": "stable",
+  "taskCompleteNotifEnabled": false
+}

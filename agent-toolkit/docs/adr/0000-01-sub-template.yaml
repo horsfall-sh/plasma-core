@@ -1,0 +1,23 @@
+# Sub-ADR template. Copy to docs/adr/NNNN-NN-slug.yaml (NN = 01, 02, ... in order, no gaps; NNNN = the parent's number).
+# Use a sub for an adjustment, drift correction, amendment or extension of ONE parent ADR. The effective spec is the parent plus its subs in order.
+# A full replacement is not a sub: write a new parent that supersedes the old one.
+id: ADR-example-0000-01
+title: One line saying what changes in the parent
+status: proposed
+parent: ADR-example-0000-00
+sub: "01"
+change_kind: adjustment
+what_changes: |
+  Which parent MUST lines this adds or alters (quote the parent line or number it).
+why: |
+  The drift, finding or ruling that made the change necessary.
+implementation:
+  status: not-implemented
+  evidence: []
+date: 2026-01-01
+deciders: [operator, the lead]
+sources: [W-1]
+spec:
+  - The component MUST do the added or altered thing, stated in full (not as a diff).
+consequences:
+  - What this changes for builders and testers.

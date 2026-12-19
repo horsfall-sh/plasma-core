@@ -1,0 +1,22 @@
+# labels.yaml: role labels for W-18 P3 routing (Tier 2: red-keep security set, Pass: trailer on merge).
+# A step says "Next: label:<name>"; the resolver (plasma-core-sidecar bus_route) picks ONE named executor. Reserved labels are never routed.
+version: 1
+defaults:
+  exclude: [protected-agent]          # never label-routed
+  backup_after: 8h                   # rings the backup (class README rule 6)
+  stall: {offered_m1: 1h, to_hand: 4h}
+labels:
+  builder:            {members: [kingsguard, knights-watch, ravens, goldcloaks], exclude: ["author-of(parent)"], gate: false, reserved: false, backup: kingsguard}
+  peer-reviewer:      {members: [kingsguard, knights-watch, ravens, goldcloaks], exclude: ["author-of(parent)"], gate: true, reserved: false, backup: ravens}
+  security:           {members: [red-keep], exclude: ["author-of(parent)"], gate: true, reserved: false, backup: null}   # no backup: wait, then the lead
+  qa:                 {members: [goldcloaks], exclude: ["author-of(parent)", "builder-of(rc)"], gate: true, reserved: false, backup: kingsguard}
+  tier1-approver:     {members: [goldcloaks, kingsguard], exclude: ["author-of(parent)"], gate: true, reserved: false, backup: null}
+  tier2-apply:        {members: [sauron], exclude: ["author-of(parent)"], gate: true, reserved: true, backup: null}   # reserved: resolver REFUSES; the lead order names sauron
+  filer:              {members: [maesters], exclude: [], gate: false, reserved: false, backup: null}
+  researcher:         {members: [ravens, goldcloaks], exclude: ["author-of(parent)"], gate: false, reserved: false, backup: ravens}
+  source-checker:     {members: [ravens, goldcloaks], exclude: ["author-of(parent)"], gate: false, reserved: false, backup: goldcloaks}
+  analyst:            {members: [goldcloaks, ravens], exclude: [], gate: false, reserved: false, backup: ravens}
+  data-checker:       {members: [goldcloaks, ravens, knights-watch], exclude: ["author-of(parent)"], gate: false, reserved: false, backup: ravens}
+  fleet-approver:     {members: [goldcloaks, kingsguard], exclude: ["author-of(parent)"], gate: true, reserved: false, backup: null}
+  money:              {members: [], exclude: [], gate: true, reserved: true, backup: null}   # never routed: the lead/the operator
+# the lead rulings 63f16172f592: syrio = review.adversarial only, excluded from all build/gate labels (quota-blocked to 12-14); presence UNKNOWN: refuse when gate:true, allow otherwise with logged note "presence unknown".
