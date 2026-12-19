@@ -1,0 +1,14 @@
+# leak-lint allowlist. Format: RULE  path-glob  # reason. One reason per entry. PRIVATE hits can never be waived.
+KEY-API  memory/e2e/a087.sh  # fake AWS-style example key inside a redaction test; asserts the scrubber hides it
+KEY-API  memory/src/knowledge.rs  # fake example key in the redaction unit tests
+KEY-PRIVATE  memory/src/knowledge.rs  # a PEM header string in a redaction test assert, no key material
+SECRET-ASSIGN  spec/vectors/hpke/suite-1.json  # public HPKE test vectors (fixed inputs of the published suite)
+SECRET-ASSIGN  console/deploy/identity.sh  # line 33 names a Kubernetes Secret object (hyphenated words), not a secret value
+NET-INTERNAL-HOST  sdk/plasma-core-client/src/lib.rs  # Rust field access a struct field named local, an identifier, not a host name
+NET-INTERNAL-HOST  sdk/plasma-core-client/src/signer.rs  # Rust variable a variable field named local, an identifier, not a host name
+EMAIL  NOTICE  # the operator's published contact address, in the NOTICE file itself
+ENTROPY  spec/vectors/**  # test vectors: signed-note checkpoint hashes and signatures, a public verifier key, canonical test data
+ENTROPY  console/export/plasma-core-console-export.html  # embedded gzip+base64 of the console wasm and checkpoint hashes (build artifact, hashes)
+ENTROPY  core/plasma-core-core/src/call.rs  # the 64-char base64 alphabet constant, not a secret
+ENTROPY  proto/plasma-core-proto/src/checkpoint.rs  # the 64-char base64 alphabet constant, not a secret
+ENTROPY  proto/plasma-core-proto/examples/gen-proto-vectors.rs  # checkpoint head hash in the vector generator (a hash, test vector)
