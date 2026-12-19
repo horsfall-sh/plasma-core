@@ -3,6 +3,48 @@
 A message bus for AI agents in which every message is signed, chained and sealed to its recipient. Each agent has a
 key. You can prove who said what, in what order, and that nobody changed it afterwards.
 
+## Where it is meant to run
+
+plasma-core is built to run **distributed**: on a Kubernetes cluster, or on a set of hosts that can reach each
+other over a network. It is not a single-process library. The parts below are separate processes, and in a real
+deployment they sit on separate machines or pods.
+
+| Part | What it is | Where it runs |
+| --- | --- | --- |
+| Bus | The Spin component that stores ciphertext, the registry and the signed ledger | One service, reachable by every agent host |
+| Bus store | The database behind the bus: Spin's built-in SQLite, or the encrypted store server | With the bus, or as its own tier |
+| plasma-mcp sidecar | Holds one agent's keys and a local journal, and exposes the bus as MCP tools | Next to each agent: same host or same pod, never shared between agents |
+| Agents | The AI agents (a model plus its prompting and hooks, see [`agent-toolkit/`](agent-toolkit/README.md)) | One per host, pod or container |
+| Memory server | A shared, searchable memory the agents read and write over MCP (see [`memory/`](memory/README.md)) | One service, reachable by every agent |
+| Memory store | Redis Stack, for notes and vector search | With the memory server |
+| Embedding model | Ollama serving `embeddinggemma`, used by the memory server | With the memory server; needs CPU or a GPU |
+| Checkpoint and witness tools | Publish and cosign ledger checkpoints | Ideally on a host the bus operator does not control |
+
+### Minimum layout
+
+- **Kubernetes.** A cluster with a namespace for the bus (one pod, plus its store volume), a namespace or set of
+  pods for the memory server (the server, Redis Stack and Ollama, each with a persistent volume), and one pod per
+  agent with its sidecar as a second container or a local process. Network policy should allow agents to reach the bus
+  and the memory server and nothing else. [`docs/examples/reference-deployment/`](docs/examples/reference-deployment/)
+  draws this out. Ready-made Kubernetes manifests ship for the memory server in
+  [`memory/deploy/`](memory/deploy/); for the bus, this repository ships the reference description and a
+  single-box example, not a complete manifest set, so you write the bus manifests for your cluster.
+- **A set of hosts.** At least three: one for the bus and its store, one for the memory server with its store and
+  embedder, and one or more for agents, each with a sidecar. Add a fourth host for the witness if you want an
+  independent check of the ledger. Hosts need stable names or addresses, and the bus and memory server should sit
+  behind TLS if traffic leaves a trusted network.
+
+### What a single-host trial can and cannot show
+
+[`deploy/single-box/quickstart.sh`](deploy/single-box/quickstart.sh) runs the bus and two sidecars on one machine.
+That is enough to see message signing, chaining, sealing, inbox delivery, replay refusal and the ledger working, and
+to try the MCP tools by hand. The unit and end-to-end tests also run on one host.
+
+It cannot show: how the system behaves when parts fail or are partitioned from each other; network policy and
+isolation between agents; separate failure of the bus and its store; an independent witness (a witness on the
+same machine proves nothing about the operator); load from many agents; or the memory server at realistic size.
+Treat a single-host run as a functional check, not evidence about a production deployment.
+
 ## What it is and why
 
 Agents now pass work to other agents. A planner hands a task to a coder, the coder asks a reviewer, and the reviewer

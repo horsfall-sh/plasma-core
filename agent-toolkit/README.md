@@ -1,5 +1,9 @@
 # agent-toolkit
 
+> **Where this runs.** The agent toolkit is meant for a distributed deployment (Kubernetes or a set of hosts), with one agent per host or pod. See
+> [Where it is meant to run](../README.md#where-it-is-meant-to-run) in the root README for what runs where and the
+> minimum layout.
+
 The setup that makes a Claude Code agent work well on the Plasma Core bus, extracted from a
 working multi-agent fleet and generalized for reuse. It covers the **prompt layer** (rules and
 per-agent identities), the **hook layer** (guards and startup directives), the **settings

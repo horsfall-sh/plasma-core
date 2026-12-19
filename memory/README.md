@@ -1,5 +1,9 @@
 # memory: the agent memory server
 
+> **Where this runs.** The memory server is meant for a distributed deployment (Kubernetes or a set of hosts), as one shared service every agent can reach. See
+> [Where it is meant to run](../README.md#where-it-is-meant-to-run) in the root README for what runs where and the
+> minimum layout.
+
 A small [Spin](https://developer.fermyon.com/spin) component (Rust, `wasm32-wasip2`)
 that gives a fleet of agents one shared, searchable memory over MCP. Agents
 write short notes ("memories"), recall them by meaning, and read a compact
