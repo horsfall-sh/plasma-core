@@ -44,6 +44,14 @@ code = ["tools/", "ci.sh"]
 covers = "threat model, findings, security model"
 code = []
 
+[topics.store-fence]
+covers = "the store write fence, per-slot store tokens, the bus switch driver"
+code = ["store/"]
+
+[topics.a167]
+covers = "tag for the A-167 store-fence work (tag only, no folder of its own)"
+code = []
+
 # statuses: the vocabulary. final: the type's good state (no banner needed).
 # pending: statuses whose notes live in <topic>/proposed/. file: the file-name rule.
 [types.adr]

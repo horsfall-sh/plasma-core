@@ -32,6 +32,10 @@ when its first note lands.
 
 - [ADR 0002: the hybrid KEM is X-Wing, ML-KEM from libcrux](crypto/adr-0002-kem-crates.md)
 
+## store-fence
+
+- [ADR 0003: each bus slot holds its own store token (proposed)](store-fence/proposed/adr-0003-per-slot-store-token.md)
+
 ## Other topics
 
 - store: storage engines, ledger, store server

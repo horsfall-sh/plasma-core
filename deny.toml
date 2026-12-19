@@ -105,7 +105,6 @@ skip = [
   { crate = "windows-link:0.2.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
   { crate = "windows-result:0.4.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
   { crate = "windows-strings:0.5.1", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
-  { crate = "windows-sys:0.59.0", reason = "duplicate in the lockfile at the Q1-02 fix; only the newest version is unskipped" },
 ]
 wildcards = "deny"
 allow-wildcard-paths = true   # workspace members reference each other by path; nothing is published
