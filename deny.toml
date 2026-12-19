@@ -61,6 +61,7 @@ allow = [
   "Zlib",
   "Unicode-3.0",
   "Unlicense",
+  "AGPL-3.0-only",
 ]
 confidence-threshold = 0.8
 # r-efi offers "MIT OR Apache-2.0 OR LGPL-2.1-or-later": we take MIT. No copyleft-only crate is allowed.

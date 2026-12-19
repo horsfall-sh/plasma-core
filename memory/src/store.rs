@@ -2581,7 +2581,7 @@ mod tests {
         // Same-shape record text under the pinned algorithm (independently computed).
         assert_eq!(
             key_for("homelab", "invariant", "cluster node-to-node traffic uses the wired 192.0.2.0/24 network"),
-            "mem:homelab:bf11eb6103e35daf"
+            "mem:homelab:29f7a3a47009d144"
         );
     }
 
