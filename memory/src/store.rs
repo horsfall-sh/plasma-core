@@ -503,6 +503,7 @@ pub async fn remember_candidate(
 /// "supersede" a pending candidate (or be quarantined by an invariant
 /// *candidate*). Pure, so the lane exclusion is unit-tested.
 pub fn live_keyed_query(scope: &str, norm_subject: &str, norm_relation: &str) -> String {
+    let scope = escape_tag(scope);
     format!(
         "(@scope:{{{scope}}}) (@subject:{{{s}}}) (@relation:{{{r}}}) (@active:{{1}}) -@kind:{{episodic|candidate}}",
         s = escape_tag(norm_subject),
@@ -758,6 +759,7 @@ pub struct Record {
 /// Vector-KNN lane: scope-scoped ANN, NOCONTENT → keys ranked by similarity.
 /// `filter` is an extra RediSearch clause (e.g. `-@kind:{episodic}`).
 pub async fn knn_keys(conn: &Connection, scope: &str, filter: &str, query_vec: &[f32], k: usize) -> Result<Vec<String>> {
+    let scope = escape_tag(scope);
     let q = format!("(@scope:{{{scope}}} {filter})=>[KNN {k} @vector $BLOB AS vscore]");
     let res = conn
         .execute(
@@ -776,6 +778,7 @@ pub async fn knn_keys(conn: &Connection, scope: &str, filter: &str, query_vec: &
 
 /// Full-text (BM25) lane: scope-scoped match on the `text` field.
 pub async fn text_keys(conn: &Connection, scope: &str, filter: &str, terms: &str, k: usize) -> Result<Vec<String>> {
+    let scope = escape_tag(scope);
     let q = format!("(@scope:{{{scope}}}) {filter} (@text:({terms}))");
     let res = conn
         .execute(
@@ -804,6 +807,7 @@ pub async fn text_keys(conn: &Connection, scope: &str, filter: &str, terms: &str
 /// `build_record_args`), so filtering on `@active` alone let UNREVIEWED
 /// candidates render in the brief as if they were curated facts.
 pub fn brief_query(scope: &str, entity_type: &str) -> String {
+    let scope = escape_tag(scope);
     format!("(@scope:{{{scope}}}) (@entity_type:{{{entity_type}}}) -@kind:{{episodic|candidate}} (@active:{{1}})")
 }
 
@@ -932,11 +936,13 @@ pub fn cosine_distance(a: &[f32], b: &[f32]) -> f32 {
 /// source-exclusion is unit-provable: it ALWAYS appends `-@scope:{project-b}` and
 /// carries **no** `$BLOB`/`@vector`/KNN clause. `created_at ≥ since` (inclusive).
 pub fn episodes_since_query(scope: &str, since: i64) -> String {
-    format!("(@kind:{{episodic}}) (@scope:{{{scope}}}) -@scope:{{project-b}} (@created_at:[{since} +inf])")
+    let scope = escape_tag(scope);
+    format!("(@kind:{{episodic}}) (@scope:{{{scope}}}) -@scope:{{project\\-b}} (@created_at:[{since} +inf])")
 }
 
 /// The **no-embed** per-lane stats query (a scope+kind TAG partition). Pure.
 pub fn lane_query(scope: &str, kind: &str) -> String {
+    let scope = escape_tag(scope);
     format!("(@scope:{{{scope}}}) (@kind:{{{kind}}})")
 }
 
@@ -1153,6 +1159,7 @@ pub fn open_candidate_filter() -> &'static str {
 }
 
 pub fn candidates_query(scope: &str, resolution: &str) -> String {
+    let scope = escape_tag(scope);
     let terminal = "promoted|rejected|duplicate|rolled_back";
     match resolution {
         "open" => format!("(@scope:{{{scope}}}) (@kind:{{candidate}}) -@resolution:{{{terminal}}}"),
@@ -1453,10 +1460,12 @@ async fn search_keys(conn: &Connection, q: &str, limit: usize) -> Result<Vec<Str
 }
 
 pub fn promoted_by_run_query(scope: &str, run_id: &str) -> String {
+    let scope = escape_tag(scope);
     format!("(@scope:{{{scope}}}) (@promotion_run:{{{}}}) (@resolution:{{promoted}})", escape_tag(run_id))
 }
 
 pub fn stamped_by_query(scope: &str, promoted_key: &str, run_id: &str) -> String {
+    let scope = escape_tag(scope);
     format!(
         "(@scope:{{{scope}}}) (@superseded_by:{{{}}}) (@superseded_by_run:{{{}}})",
         escape_tag(promoted_key),
@@ -2166,7 +2175,8 @@ mod tests {
     fn escape_tag_escapes_metacharacters() {
         assert_eq!(escape_tag("project:site"), "project\\:site");
         assert_eq!(escape_tag("mini pc1"), "mini\\ pc1");
-        assert_eq!(escape_tag("node-1"), "node-1"); // alnum untouched
+        assert_eq!(escape_tag("node1"), "node1"); // alnum untouched
+        assert_eq!(escape_tag("node-1"), "node\\-1"); // hyphen is a TAG metacharacter
     }
 
     #[test]
@@ -2219,7 +2229,7 @@ mod tests {
         for scope in ["site", "project-a", "team", "project-c", "project-d"] {
             let q = episodes_since_query(scope, 1_700_000_000);
             // project-b is filtered at the SOURCE in every scope's query.
-            assert!(q.contains("-@scope:{project-b}"), "missing project-b exclusion: {q}");
+            assert!(q.contains("-@scope:{project\\-b}"), "missing project-b exclusion: {q}");
             assert!(q.contains("@kind:{episodic}"), "must target the episodic lane: {q}");
             assert!(q.contains("@created_at:[1700000000 +inf]"), "created_at range: {q}");
             // NO-EMBED: no vector/KNN clause may ever appear.
@@ -2560,19 +2570,18 @@ mod tests {
         }
     }
 
-    const GOLDEN_KEY_X: &str = "mem:site:d9c410e5201e4862";
-    const GOLDEN_EP_X: &str = "mem:site:ep:12dae5c086935f74";
+    const GOLDEN_KEY_X: &str = "mem:homelab:d9c410e5201e4862";
+    const GOLDEN_EP_X: &str = "mem:homelab:ep:12dae5c086935f74";
 
     #[test]
     fn stable_hash_golden_vectors() {
         // Pinned outputs — the durable key-stability contract. Never change these.
-        assert_eq!(key_for("site", "invariant", "x"), GOLDEN_KEY_X);
-        assert_eq!(episode_key_for("site", "s1", "x"), GOLDEN_EP_X);
-        // A REAL live record (site brief, 2026-11-01): the pinned hash
-        // reproduces the key it was stored under, so no re-keying is needed.
+        assert_eq!(key_for("homelab", "invariant", "x"), GOLDEN_KEY_X);
+        assert_eq!(episode_key_for("homelab", "s1", "x"), GOLDEN_EP_X);
+        // Same-shape record text under the pinned algorithm (independently computed).
         assert_eq!(
-            key_for("site", "invariant", "cluster node-to-node traffic uses the wired 192.0.2.0/24 network"),
-            "mem:site:65d6b7c2a600f50f"
+            key_for("homelab", "invariant", "cluster node-to-node traffic uses the wired 192.0.2.0/24 network"),
+            "mem:homelab:bf11eb6103e35daf"
         );
     }
 

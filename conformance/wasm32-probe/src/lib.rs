@@ -23,7 +23,11 @@ pub extern "C" fn refused(t_hi: u32, t_lo: u32) -> i32 {
     let e = Entry {
         op: RegOp::Admins,
         subject: SUBJECT_ADMINS.into(),
-        body: Body::Admins { t, members, roster: None },
+        body: Body::Admins {
+            t,
+            members,
+            roster: None,
+        },
         prev: None,
         ts: 1000,
         by: vec!["admin1".into(), "admin2".into()],

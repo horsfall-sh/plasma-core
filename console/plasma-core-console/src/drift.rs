@@ -31,7 +31,12 @@ const MSGS_MAX: usize = 200_000;
 const SEEN_MAX: usize = 4096;
 const EVENTS_MAX: usize = 100_000;
 /// Agents never measured: they appear in no metric and no count.
-pub const EXCLUDED: [&str; 4] = ["excluded-agent-1", "api-test-agent", "local-test-agent", "excluded-agent-2"];
+pub const EXCLUDED: [&str; 4] = [
+    "excluded-agent-1",
+    "api-test-agent",
+    "local-test-agent",
+    "excluded-agent-2",
+];
 
 const TERMINAL: [&str; 3] = ["done", "failed", "cancelled"];
 

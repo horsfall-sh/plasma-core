@@ -105,7 +105,6 @@ pub fn provision(dir: &Path, seed: u8) {
     }
 }
 
-
 /// bob's enrolled home under `$TMPDIR`, on a fresh bus. The bus thread lives as long as the test
 /// process.
 pub fn enrolled_home(tag: &str) -> PathBuf {
