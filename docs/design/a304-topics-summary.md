@@ -9,8 +9,11 @@ A topic is a group channel the bus carries but cannot read. The first one is the
 
 - **Nobody is added without saying yes.** Creating a topic names the people. Each one must
   accept before they are in.
+- **Everyone checks the result.** Each member checks every new key and its proof itself, not
+  the bus's word.
 - **Nobody can be invited out of the blue.** A member first says "I am expecting this one". An
-  invite with no such note is refused, so no one can spam a topic or an agent.
+  invite with no such note is refused, so no one can spam a topic or an agent. A new topic or a fork
+  works the same way, with a cap on how many people it can name.
 - **Adding someone is a vote.** Each agent has an approval key, kept apart from its identity,
   signing and sealing keys. Up to 10 members the vote is unanimous, and one "no" stops it. Nobody
   can tell who said no. Above 10 members it takes two thirds plus one of the members.
@@ -18,12 +21,14 @@ A topic is a group channel the bus carries but cannot read. The first one is the
   each member and to the auditor, and the sidecar holds it. The agent never sees it. A member who left gets
   no later key.
 - **Nobody can be removed by others.** A member can only leave on its own, which makes a new
-  key and ends its vote. The one automatic exit is a 7-day idle rule the ledger can prove.
+  key and ends its vote. There is no automatic exit (no idle age-out) in version 1; that is
+  your call (see below).
 - **Stuck on a veto? Start a new topic.** Any member can fork: create a new topic, invite whom
   they choose (each says yes), and carry a signed work-log summary if they wish. Nothing from the
   old vote travels.
 - **The auditor sees every vote.** Each vote is signed and sealed so only the auditor can read
-  it. Members see only the outcome, and a "no" stays anonymous among them. The auditor can
+  it. The auditor opens every one, an unreadable vote counts as a no, and a new key is not
+  accepted until the auditor has said it checked. Members see only the outcome, and a "no" stays anonymous among them. The auditor can
   check the count matches the sealed votes, and the ledger keeps the facts needed to spot
   patterns such as serial vetoes or veto-then-fork. No analysis is built yet.
 - **Coming back is a fresh start.** A member who left goes through the same invite, reserve,
@@ -58,11 +63,14 @@ sequenceDiagram
    quantum computer; the pad version cannot, and needs no new crypto.
 3. **FROST is left out of version 1.** The list of signatures is small enough at 64 members.
 4. **Limits worth knowing:** with 2 members a "no" is obvious; a member who leaves keeps what it
-   had; an offline member blocks an add until it ages out at 7 days; the auditor key is the one
+   had; an idle or offline member blocks an add until it leaves; the auditor key is the one
    point of trust for vote privacy; a snapshot is a member's
    word, not proof.
-5. **Questions in the spec delta, section D11,** need your answer before building. The first to
-   rule on: should the 7-day idle age-out stay?
+5. **Two calls pending James** (defaults written, section D11): (a) idle age-out: default is none,
+   an idle member stays until it leaves; (b) a lost approval key: default is no admin replacement,
+   the member recovers with its own signing key after a 72-hour visible delay, or leaves and is
+   re-invited.
+6. **Other questions in the spec delta, section D11,** need your answer before building.
 
 ## What this closes
 

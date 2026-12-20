@@ -1,6 +1,6 @@
 # A-304 spec delta: topics with consent and epoch keys
 
-Status: proposed. Includes the second operator amendment (order d5d95d21a740): membership is one-way, forks replace removal, and every vote is sealed to the auditor. Governing decision: `docs/adr/0002-00-topics-consent-and-epoch-keys.yaml`.
+Status: proposed. Includes the second operator amendment (order d5d95d21a740): membership is one-way, forks replace removal, and every vote is sealed to the auditor. Round 2 (order b7eadc2ac1ed) answers the review CHANGES ac6e74ed; §D12 lists each item. Governing decision: `docs/adr/0002-00-topics-consent-and-epoch-keys.yaml`.
 This is the text to merge into `spec/protocol.md` once the ADR is accepted. Nothing here is
 built. Sections are numbered as they would land (§9.4a, §9.5a, §12.7 to §12.13, §15).
 
@@ -15,14 +15,14 @@ For 6 to 20 agents (hard cap 64, §5.4):
 | Group key secrecy after removal | yes, after all senders rotate | yes, by the tree | yes, by the new epoch secret |
 | Healing after a leaked member state | on rotation | built in (update path) | needs KEM rotation + new epoch (§D2) |
 | New code | little | a tree, credentials, key packages, welcomes | one key schedule and one commit object |
-| PQ | X-Wing already | cipher suite is a draft | X-Wing already (§6.1) |
-| Interop | none | yes | none |
+| PQ | X-Wing already ([draft-connolly-cfrg-xwing-kem](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/)) | cipher suites are a draft ([draft-ietf-mls-pq-ciphersuites](https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/)) | X-Wing already (§6.1) |
+| Interop | none | yes ([RFC 9420](https://www.rfc-editor.org/rfc/rfc9420)) | none |
 
 Choice: **epoch key + derived sender chains.** It is the shape of MLS with the tree removed:
 an epoch, a commit, a confirmation tag, and a per-sender key chain. The bus orders commits as
 it orders registry entries (a `prev` chain), so MLS's delivery-service job is already done.
-Reopen MLS if a topic must exceed 64 members, if third-party interop is wanted, or when an
-IETF X-Wing cipher suite is final.
+Reopen MLS if a topic must exceed 64 members, if third-party interop is wanted, or when the IETF
+MLS PQ cipher suites draft (`draft-ietf-mls-pq-ciphersuites`) is final.
 
 ## D2. Epoch keys (§12.7)
 
@@ -55,9 +55,18 @@ A message key is used once, so a zero nonce is safe; `aad` is the §12.3 aad. Th
   fails this for all but one group. A failing member posts a signed `epoch_reject` and does not
   use the epoch. The cost of this check is that a malicious committer can split a topic, which is
   now visible and can be left (§D6), not silent.
+- **Every member verifies every epoch itself.** The bus's acceptance is not trusted. Before it
+  uses epoch `n+1` a member sidecar checks, from public data and its own wrap: (a) `prev_epoch_hash`
+  is the epoch it holds; (b) the wrap set is exactly the new members' current KEM kids plus the
+  auditor kid; (c) `conf`; (d) the cited approval artifact: for n ≤ 10 every ballot signature, each
+  reveal against its commit, and the XOR of the reveals is zero, for n > 10 the k distinct approval
+  signatures over `proposal_hash`; (e) that `proposal_hash` names this subject and the current
+  members hash; (f) for a leave, the cited `topic_leave` signature; (g) that the electorate used is
+  the members of the previous epoch. A failure posts a signed `epoch_reject` and the member keeps
+  its previous epoch.
 - **Healing.** A passive thief of a member's stored state reads every later epoch wrapped to
   the stolen KEM key. Healing needs `rotate_kem` (§9.3) and then a new epoch. Any member MAY
-  commit a `rekey` (no membership change) and sidecars SHOULD issue one every 24 hours or 1000
+  commit a `rekey` (no membership change; it does not lapse an open proposal, §D4) and sidecars SHOULD issue one every 24 hours or 1000
   publishes, and after any `rotate_kem` in the topic.
 
 ## D3. The topic chain and its new entry kinds (§9.5a)
@@ -68,13 +77,15 @@ hashes and ids only.
 | kind | signed by | body (all hashes or ids) |
 |---|---|---|
 | `topic` (genesis) | owner | as §9.5, plus `keying`, `charter_hash`, `quorum_floor` (k floor, default 2n/3+1) |
-| `topic_epoch` | the committer's current signing key | `n`, `prev_epoch_hash`, `change` (add / leave / idle / rekey / found), `members_after`, `proof_ref`, `wraps`, `auditor_wrap`, `conf` |
+| `topic_epoch` | the committer's current signing key | `n`, `prev_epoch_hash`, `change` (add / leave / rekey / found), `members_after`, `proof_ref`, `wraps`, `auditor_wrap`, `conf` |
 | `topic_expect` | a member (signing key) | `reservation_id`, `identity`, `epoch`, `ttl` |
 | `topic_accept` | the invitee (signing key) | `reservation_id`, `charter_hash` or `proposal_hash`, `kem_kid`, `approval_kid` |
-| `topic_propose` | a member (signing key) | `proposal_hash` over `[topic, epoch, op, subject, reservation_id, accept_hash, ttl]` |
-| `topic_ballot` | the voter's **approval key** | `proposal_hash`, `phase` (pad / commit / reveal), `value` |
+| `topic_propose` | a member (signing key) | `proposal_id`, `proposal_hash` over `[topic, members_hash, op, subject, reservation_id, accept_hash, ttl]` (`members_hash` = hash of the sorted member ids of the epoch, so a rekey keeps it) |
+| `topic_ballot` | the voter's **approval key** | `proposal_hash`, `phase` (pad_key / pad / commit / reveal), `value` |
 | `topic_leave` | the leaver (signing key) | `epoch` |
 | `topic_vote_record` | the voter's **approval key**, sealed to the auditor escrow key | `proposal_hash`, outer: `voter`, `sealed_hash`; inner (auditor only): `choice`, and for n ≤ 10 the value `v_i` and every pad seed used |
+| `topic_audit_ack` | the auditor | `proposal_hash` or `epoch_hash`, `records_checked` (hashes), `result` |
+| `approval_recover` | the member's signing key | `new_approval_kid`, `effective_at` (at least 72 hours later) |
 | `topic_fork` | the creator (signing key) | `source_topic`, `source_epoch_hash`, `charter_hash`, recipients, `snapshot_hash` or none |
 
 Rules: one accepted `topic_epoch` per `prev_epoch_hash` (the first wins, the next is
@@ -93,16 +104,29 @@ Order of an add (the diagram in `a304-topics-summary.md` shows it):
    already exists). With no reservation the answer is `no_reservation`, whoever asks.
 3. **Accept.** The invitee signs `topic_accept` over the exact charter or proposal. An
    unaccepted invite never becomes a member (`not_accepted`). A decline changes nothing.
-4. **Propose.** A member writes `topic_propose` for epoch `n`. It lapses at 24 hours or when
-   the epoch changes. One open proposal per subject; a denied or lapsed subject waits 24 hours.
+4. **Propose.** A member writes `topic_propose` against the current `members_hash`. It lapses at
+   24 hours or when the member list changes. One open proposal per subject; a denied or lapsed subject waits 24 hours.
 5. **Vote** (§D5).
-6. **Commit.** Any member builds `topic_epoch` for `n+1` citing the approval artifact.
-7. **Snapshot** (§D7).
+6. **Audit ack.** On an audited topic the auditor opens every vote record and the epoch's wrap set and posts `topic_audit_ack`; with no ack the bus refuses the commit (`audit_ack_missing`).
+7. **Commit.** Any member builds `topic_epoch` for `n+1` citing the approval artifact.
+8. **Snapshot** (§D7).
+
+**Proposals and rekeys.** A proposal is bound to `members_hash`, not to the epoch hash. A `rekey`
+commit keeps the member list, so it does not change `members_hash` and an open proposal stays
+valid; any change in the member list (add, leave) lapses it. Pad seeds are wrapped to ephemeral
+keys (§D5), so a rekey or a KEM rotation does not disturb a vote in flight.
 
 **Founding.** `create_topic` names the recipients. The creator is member 0 of epoch 0. Every
 recipient signs `topic_accept` over the same `charter_hash` (members list, keying, auditing,
 quorum floor, snapshot policy), so each founder sees who else is in. The `found` commit needs no
 vote: the accepts are the consent. A recipient that declines is simply not in the charter.
+
+**Recipients count as reservations.** Each recipient of `create_topic` or `topic_fork` is a
+reservation held by the creator (72 hours, consumed by its accept), so no recipient gets past the
+rule that nobody is reached without one. Caps: at most 10 recipients per call and 10 open founding
+reservations per creator, over both calls. Each invite goes through the recipient's own publisher
+allow-list. Fork and found are therefore not a way round the 3-open limit of an add, nor a way to
+flood an inbox.
 
 `create_topic` keeps the §9.5 rules (`topic_reserved`, `topic_taken`).
 
@@ -110,8 +134,13 @@ vote: the accepts are the consent. A recipient that declines is simply not in th
 
 New registry role: **approval key** (`approval_key`, subject = identity). Ed25519 in version 1
 with a `suite` field so a hybrid PQ signature can replace it when that FEATURES.md row lands.
-It is bound by an entry that needs `t` admin signatures, and rotated by an entry that needs `t`
-admin signatures **and** a signature by the key being replaced. It signs ballots and approvals
+The first key for an identity is bound by an entry that needs `t` admin signatures. After that **no
+admin can replace it**: the registry refuses an admin-signed entry for an identity that has an
+approval key. Rotation needs a signature by the old approval key and by the member's own signing
+key. If the approval key is lost, the member posts `approval_recover` signed by its signing key; it
+takes effect 72 hours later, is visible in the ledger (and so to the auditor), and the old approval
+key can cancel it in that time. The new key does not vote on a proposal opened before it took
+effect. A member that has lost both keys leaves and is re-invited. It signs ballots and approvals
 only. A stolen signing key therefore cannot approve anyone. The sidecar releases an approval
 signature only on an explicit vote call from the agent and logs each one.
 
@@ -122,8 +151,9 @@ signed by the approval key and posted to the bus; each phase closes when every v
 or at the deadline (a missing post is a denial).
 
 ```
-pad round   for each pair i<j: i draws seed_ij, wraps it (X-Wing HPKE) to j and posts it
-commit      pad_ij = HKDF(seed_ij, "plasma-core/1/topic-veto" ‖ proposal_hash, 16)
+pad_key     each voter posts a one-time X-Wing public key for this proposal, signed by its approval key
+pad round   for each pair i<j: i draws seed_ij, wraps it (X-Wing HPKE) to j's one-time key and posts it
+commit      pad_ij = HKDF(seed_ij, "plasma-core/1/topic-veto" ‖ topic ‖ proposal_id ‖ proposal_hash ‖ id_i ‖ id_j, 16)
             v_i    = 16 zero bytes (approve)  or  16 fresh nonzero random bytes (veto)
             x_i    = v_i XOR (XOR of pad_ij over all j != i)
             voter posts H(x_i)
@@ -146,14 +176,18 @@ Pairwise pads cancel in the XOR, so the result is the XOR of the `v_i`. Properti
   voter; the worst a voter does is deny.
 - **Last mover.** The commit round fixes every `x_i` before anyone reveals, so no one chooses
   after seeing the others.
-- **PQ.** The pads come from X-Wing wraps and the combining is XOR, so the hiding is
-  information-theoretic once the pads are secret; a recorded transcript gains nothing from a
-  future quantum computer unless X-Wing itself breaks.
+- **Strength of the hiding.** The pads are derived by HKDF from seeds, so the hiding is
+  computational: it holds as long as the seeds are secret and HKDF-SHA-256 is a good PRF. It is not
+  information-theoretic, and this document does not claim that. Each seed travels in an X-Wing wrap
+  to a one-time key that is deleted when the reveal phase closes, so stealing a member's long-term
+  KEM key later does not open an old vote, and a recorded transcript gains nothing from a future
+  quantum computer unless X-Wing itself breaks. The label names the topic, proposal id, proposal
+  hash and both members, so a pad cannot be reused for another proposal or pair.
 - **Bus.** It checks signatures, one post per voter per phase, that each reveal hashes to its
   commit, and the XOR. Nothing in that needs a key or a vote's meaning.
 - **Cost.** At n = 10, 45 wraps of about 1.2 KB (about 54 KB) per proposal, plus 20 small posts.
 
-**Compared with AV-net (Hao and Zielinski).** AV-net needs a prime-order group, a Schnorr proof
+**Compared with AV-net (Hao and Zielinski, *A 2-round anonymous veto protocol*, Security Protocols 2006).** AV-net needs a prime-order group, a Schnorr proof
 per voter per round, and gives anonymity that a future quantum computer breaks retroactively
 (discrete-log based). The pad version needs HKDF and XOR and one extra round, and its anonymity
 holds against that computer. AV-net's advantage, no pairwise setup, does not matter at 10.
@@ -162,13 +196,16 @@ missing), the pad version names nobody.
 
 ### n > 10: k of n signatures
 
-`k = max(quorum_floor, floor(2n/3) + 1)`. The artifact is the list of approval-key signatures
+`k = min(n, max(quorum_floor, floor(2n/3) + 1))`, with `n` the live member count. The clamp matters
+after leaves: a `quorum_floor` fixed at creation can never exceed the members left, or the topic
+would be unable to add anyone. The artifact is the list of approval-key signatures
 over `proposal_hash` from `k` distinct members; the bus checks them with the same count-the-
 signatures code as the admin threshold (§9.4, `threshold`), against the electorate instead of
 the admin set. Who approved is public; non-signers are indistinguishable from absent members,
-so a decliner is not named. **FROST (RFC 9591) is not used in version 1:** it would give a single
-signature that hides the signer set, but needs a DKG and key resharing on every membership
-change, is not post-quantum, and at 64 members the list costs at most 4 KiB. Revisit if churn is
+so a decliner is not named. **FROST ([RFC 9591](https://www.rfc-editor.org/rfc/rfc9591)) is not used in version 1:** it would give a single
+signature that hides the signer set, but its key shares belong to one member set, so every
+membership change needs a new DKG or a resharing (the RFC leaves key generation to a trusted dealer
+or a DKG), it is not post-quantum, and at 64 members the list costs at most 4 KiB. Revisit if churn is
 rare and the artifact size matters.
 
 ### The bus and the approval
@@ -182,25 +219,25 @@ is accepted only when `proof_ref` points to a valid artifact for this exact `pro
 
 **No member removes another, ever.** Not by vote, petition, equivocation proof or admin
 signature. The bus refuses any `topic_epoch` that drops a member unless it cites that member's
-own `topic_leave` or an idle proof (`membership_requires_approval`).
+own `topic_leave` (`membership_requires_approval`).
 
 | exit | who acts | what the bus checks | what each member checks |
 |---|---|---|---|
 | `leave` (unsubscribe) | the leaver only | `topic_leave` signed by the leaver | the same |
-| `idle` (age-out) | nobody: a time rule | its own ledger: the member's last entry as sender, acker or check-in is at least 604800 s before the bus clock | the cited ledger entry and checkpoint (§10), so a lying bus cannot age anyone out |
 
-A leave or age-out starts epoch `n+1` with a fresh `E_{n+1}` wrapped to the others and the
+A leave starts epoch `n+1` with a fresh `E_{n+1}` wrapped to the others and the
 auditor only. The leaver's vote is dropped: it leaves every open electorate, and every open
 proposal lapses with the epoch (the lapse does not start the 24-hour wait on its subject). A
 topic left with fewer than 2 members closes. The leaver keeps every epoch it held; no protocol
 takes that back.
 
 **Who commits.** The leaver cannot commit its own exit without holding the group's attention,
-so after a `topic_leave` or an idle age-out the lowest `rkid` among remaining members commits;
+so after a `topic_leave` the lowest `rkid` among remaining members commits;
 if it does not within 1 hour, the next does. The first accepted commit wins (`epoch_conflict`
-for the others). Idleness is defined by the ledger's clock, which every member can replay, not
-by a member's timer. A revoked identity is refused by the bus (it receives nothing new) and
-ages out at 7 idle days; there is no faster path, by design.
+for the others). **There is no idle age-out in version 1** (pending James, §D11 item 4): an idle member stays in
+the electorate until it leaves. A revoked identity is refused by the bus (it receives nothing new)
+and stays a member until it leaves. The cost is that an idle member that never votes denies every
+n ≤ 10 add (a missing ballot is a denial), which the group answers with a fork.
 
 **Fork to a new topic.** When a group keeps vetoing adds, members start a new topic and invite
 whom they choose. `topic_fork` is `create_topic` with a link to the source:
@@ -244,6 +281,10 @@ HPKE, as the epoch auditor wrap) to the auditor escrow key, wrapped in an outer 
 by the voter's approval key. The bus verifies the outer signature and stores the blob; it cannot
 open it and puts only `{proposal_hash, voter, sealed_hash, ts}` in the ledger. A ballot or
 approval does not count unless its record hash is in the ledger, so a voter cannot hide a vote.
+**The auditor opens every record, and every `topic_epoch` wrap set, and posts a `topic_audit_ack`
+before the bus accepts the commit.** A record the auditor cannot open or verify (sealed to the wrong
+key, or a wrap to a wrong key) counts as a denial for that voter, so a voter cannot hide its vote
+by sealing garbage, and a committer cannot hide an epoch from the auditor by a wrong auditor wrap.
 A voter that does not vote is recorded as absent (a denial).
 
 Inner content, auditor only:
@@ -272,7 +313,7 @@ and checks the count against `k`. A flag is an alert to the auditor and does not
 | proposals by one member | every `topic_propose` | proposer, subject, epoch, ts |
 | serial vetoes | every proposal | voter, choice (sealed), phase times |
 | veto then fork | every `topic_fork` | creator, `source_topic`, recipients, ts, ids of proposals denied in the source in the last 30 days |
-| veto then leave | every `topic_leave` and idle age-out | member, proposals denied or lapsed before it |
+| veto then leave | every `topic_leave` | member, proposals denied or lapsed before it |
 | same subject re-proposed | denied or lapsed proposals | subject, ts, who proposed again |
 | reservation behaviour | every `topic_expect` | member, identity, ts, consumed or expired |
 | accept and decline | invites | invitee, charter or proposal, outcome, delay |
@@ -283,13 +324,14 @@ and checks the count against `k`. A flag is an alert to the auditor and does not
 Entries hold hashes, ids, counts and times, never a body, an epoch secret or a ballot preimage.
 Vote records are kept as long as the audit ledger keeps its entries. Shredding a topic's auditor
 key (§12.4) stops the auditor reading every epoch of that topic **and** its vote records;
-members still read theirs. The auditor key is therefore a single point of trust for vote privacy.
+members still read theirs. The auditor key is therefore a single point of trust for vote privacy,
+and an unavailable auditor stops commits on an audited topic (`audit_ack_missing`).
 
 ## D9. Errors added (§15)
 
 `no_reservation`, `reservation_expired`, `reservation_limit`, `not_accepted`, `approval_invalid`,
-`approval_incomplete`, `not_electorate`, `stale_epoch`, `epoch_conflict`, `idle_not_proven`,
-`membership_requires_approval`, `vote_record_missing`, `fork_limit`, `topic_closed`.
+`approval_incomplete`, `not_electorate`, `stale_epoch`, `epoch_conflict`, `audit_ack_missing`,
+`membership_requires_approval`, `vote_record_missing`, `approval_recover_pending`, `fork_limit`, `topic_closed`.
 
 ## D10. FEATURES.md rows this touches
 
@@ -309,10 +351,27 @@ No row changes status. Only the notes on the first two name this design.
 ## D11. Open questions for review and the operator
 
 1. Should `epoch` become the only keying for new sealed topics with more than 2 members?
-2. Is 7 days of ledger inactivity the right idle definition (a pure reader acks, so it is not idle)?
+2. (Closed with item 4 while there is no idle rule.)
 3. Is a 24-hour proposal window right when a member may be offline?
-4. Should the 7-day idle age-out stay as an automatic time rule? It is the only way a member leaves without choosing to; the alternative is that an idle member stays in the epoch until it unsubscribes.
+4. **Pending James.** Idle age-out. Round 2 default: **no idle age-out in version 1**; an idle member stays until it leaves, consistent with "no removal, self-unsubscribe only". Cost: an idle or lost member denies every n ≤ 10 add until it leaves. The alternative is the 7-day ledger-provable rule of round 1, which red-keep flagged as removal by a censoring bus.
 5. Snapshot policy for the fleet work log: who may be the poster?
-6. Test vectors needed: epoch wraps, chain keys, a pad round for n = 3 with one veto, an idle proof.
+6. Test vectors needed: epoch wraps, chain keys, a pad round for n = 3 with one veto, a rekey that keeps an open proposal, an `approval_recover` with a cancel.
 7. Fork cap: is 5 per member per 24 hours right, and should a fork be visible to the members of the source topic?
+9. **Pending James.** Approval-key loss. Round 2 default: **no admin replacement** of an approval key; recovery needs the member's own signing key plus a 72-hour visible delay, cancellable by the old key; a member that loses both keys leaves and is re-invited. The alternative, admin replacement, lets t admins swap a vote key and so cast a member's vote.
 8. The auditor sees every vote. Does the operator accept that the auditor key is the single point of trust for vote privacy?
+
+## D12. Round 2 changes, per review item (CHANGES ac6e74ed)
+
+| # | Item | Change | Where |
+|---|---|---|---|
+| 1 | Idle age-out is removal | Removed. No idle age-out in version 1. **Pending James.** | §D6, §D11 item 4, ADR |
+| 2 | Members verify consent proofs | Every member checks every epoch itself (wraps, artifact, leave, electorate, prev hash, `conf`) | §D2, ADR spec |
+| 3 | Auditor view can be hidden | Auditor opens every record and wrap set; unreadable record = denial; commit needs `topic_audit_ack` | §D8, §D4 step 6, ADR spec |
+| 4 | Fork and founding bypass reservations | Recipients count as reservations, cap 10 per call and 10 open per creator, via the allow-list | §D4 |
+| 5 | Approval-key replace path | No admin replacement; recovery by own signing key + 72 h delay; both lost = leave. **Pending James.** | §D5, §D11 item 9 |
+| 6 | A free rekey lapses proposals | Proposal bound to `members_hash`; only a member-list change lapses it | §D3, §D4 |
+| 7 | "Information-theoretic" wrong | Reworded as computational; pad label carries topic, proposal id, hash and both ids | §D5 |
+| 8 | Citations | Linked RFC 9420, RFC 9591, X-Wing draft, MLS PQ draft; AV-net named; FROST claim reworded to "new shares by DKG or resharing" | §D1, §D5, ADR |
+| 9 | FIPS wording | None in any topic text (checked by search) | all |
+| n1 | Ephemeral KEM keys for pad seeds | One-time X-Wing key per proposal, deleted at close of reveal | §D5 |
+| n2 | Clamp `quorum_floor` | `k = min(n, max(floor, floor(2n/3)+1))` for live n | §D5 |
