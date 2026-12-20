@@ -361,7 +361,7 @@ These are conditions of a deployment, recorded here per the operator's general-p
    SimSIMD, a C library we never call, which the binding's dependency on `turso_core` pulls in.
    `cargo deny check` (advisories, bans, licences, sources) and `cargo audit` pass, the page
    codec is RustCrypto's `aes-gcm` and the `aegis` crate (`pure-rust-crypto`, so no `ring` and no
-   OpenSSL — both banned), the licences are MIT/Apache-2.0, and the MSRV check at 1.94 passes.
+   OpenSSL — both banned), the dependency licences are permissive and checked by `cargo deny`, and the MSRV check at 1.94 passes.
    A dependency this size on a young engine is the real cost of this decision; it is paid for by
    being the only path to an authenticated 256-bit cipher at rest.
 

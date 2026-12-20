@@ -78,6 +78,12 @@ gate "unsafe sites (ci/unsafe-sites.sh, D87)"
 # changed count fails here until a D row and the lead's ack put it in the list.
 ci/unsafe-sites.sh
 
+gate "licence lint (scripts/lint-licence.sh)"
+# Plasma Core is AGPL-3.0-only: no second licence named outside a dependency allow list, every
+# licence field and SPDX header AGPL. The test plants a fault and shows the lint goes red.
+scripts/lint-licence-test.sh
+scripts/lint-licence.sh
+
 gate "feature map (docs/FEATURES.md)"
 # Every path and test the page names must exist. The unit tests show the checker goes red.
 python3 -I -m unittest discover -s tools/features -t tools/features
