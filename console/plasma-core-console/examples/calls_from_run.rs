@@ -11,9 +11,9 @@
 //! Usage: cargo run -p plasma-core-console --example calls_from_run -- <run.json> [now]
 //! `now` (Unix seconds) decides what counts as stuck; it defaults to the last entry's time.
 
-use serde::Deserialize;
 use plasma_core_console::calls::Calls;
 use plasma_core_console_verify::{VerifyRequest, verify};
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct RunFile {

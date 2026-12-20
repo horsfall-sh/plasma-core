@@ -7,8 +7,8 @@
 
 use crate::{Error, Rcp, id, topic};
 use ciborium::Value;
-use serde::{Deserialize, Serialize};
 use plasma_core_crypto::canonical;
+use serde::{Deserialize, Serialize};
 
 /// Envelope (header + signature) size cap, §5.4.
 pub const MAX_ENVELOPE: usize = 4096;

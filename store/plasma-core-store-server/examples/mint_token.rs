@@ -22,11 +22,11 @@
 //! 90-day maximum: a tool that can mint what the door will not open teaches the operator to
 //! distrust the door.
 use ed25519_dalek::{Signer as _, SigningKey};
+use plasma_core_store_server::auth::MAX_LIFETIME_SECS;
+use plasma_core_store_server::sql::{Allowlist, Grant};
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use plasma_core_store_server::auth::MAX_LIFETIME_SECS;
-use plasma_core_store_server::sql::{Allowlist, Grant};
 use zeroize::Zeroize as _;
 
 fn b64url(bytes: &[u8]) -> String {

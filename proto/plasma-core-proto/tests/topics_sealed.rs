@@ -11,12 +11,12 @@
 //! the vectors to the spec in the meantime.
 
 use ciborium::Value;
-use std::collections::BTreeSet;
-use std::path::PathBuf;
 use plasma_core_crypto::hash::kid;
 use plasma_core_crypto::kem::{Default as XWing, HybridKem};
 use plasma_core_crypto::{canonical, seal, sha256};
 use plasma_core_proto::registry::{Body, entry_hash, parse_entry};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 type J = serde_json::Value;
 

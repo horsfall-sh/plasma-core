@@ -232,7 +232,11 @@ mod tests {
         assert_eq!(Roster::decode(&bytes).unwrap(), r);
         let tagged = [ROSTER_HASH_TAG, bytes.as_slice()].concat();
         assert_eq!(roster_hash(&r).unwrap(), plasma_core_crypto::sha256(&tagged));
-        assert_ne!(roster_hash(&r).unwrap(), plasma_core_crypto::sha256(&bytes), "the tag is in");
+        assert_ne!(
+            roster_hash(&r).unwrap(),
+            plasma_core_crypto::sha256(&bytes),
+            "the tag is in"
+        );
     }
 
     #[test]

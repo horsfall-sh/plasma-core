@@ -19,8 +19,8 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
 use plasma_core_console_verify::EntryView;
+use serde::Serialize;
 
 /// One appended state of a record: `released`, `dropped`, `acked`, `deferred`, `stuck`,
 /// `read_unacked` or `dead`. `at` is absent when the record does not date the state.

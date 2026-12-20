@@ -21,8 +21,8 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
 use plasma_core_console_verify::EntryView;
+use serde::Serialize;
 
 use crate::index::{Ranked, ranked_top};
 

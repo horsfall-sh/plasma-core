@@ -17,9 +17,9 @@
 
 mod rig;
 
+use plasma_core_store_server::http;
 use rig::Arg;
 use std::io::{BufReader, Cursor};
-use plasma_core_store_server::http;
 
 /// The shapes the client really sends, with the batons replaced by one of ours at run time.
 const SEEDS: &[&str] = &[

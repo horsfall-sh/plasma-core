@@ -776,7 +776,9 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             }
             l.push("ph-done".into());
         }
-        let digest = got.as_ref().map(|g| (plasma_core_crypto::sha256(&g.0), g.0.len() as u64));
+        let digest = got
+            .as_ref()
+            .map(|g| (plasma_core_crypto::sha256(&g.0), g.0.len() as u64));
         let peer = path_s.clone();
         let kept = self.keep_request(auth, request).await;
         let index = match kept {
@@ -942,7 +944,6 @@ mod tests {
     use super::*;
     use crate::testkit::{self, Admins, Id};
     use ed25519_dalek::{Signature, SigningKey, Verifier};
-    use std::sync::{Arc, Mutex};
     use plasma_core_proto::ledger;
     use plasma_core_proto::registry::{self, Body, Entry as RegEntry, sign_entry};
     use plasma_core_proto::svc::{GroupBody, GroupMode, RuleBody, SvcTable, Tool};
@@ -952,6 +953,7 @@ mod tests {
         StoreError, TxnHead,
     };
     use plasma_core_store::{LedgerStore, block_on};
+    use std::sync::{Arc, Mutex};
 
     /// F-225: an adaptor key `bad` gets the existing `key-bad` label (nothing new is refused or
     /// written); look-alikes are ordinary keys; a normal key is unchanged.

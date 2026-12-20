@@ -18,8 +18,8 @@
 //! All the work is in [`plasma_core_store_turso::adopt_instance`], which is where the tests reach it;
 //! this file is the operator's handle on it and nothing else.
 
-use std::path::Path;
 use plasma_core_store_turso::{Cipher, DbKey, ManifestState, adopt_instance};
+use std::path::Path;
 
 fn var(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("{name} must be set"))
@@ -45,8 +45,8 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("clock before the Unix epoch: {e}"))?
         .as_secs() as i64;
 
-    let done =
-        plasma_core_store::block_on(adopt_instance(&db_path, cipher, &key, now, &database)).map_err(|e| e.to_string())?;
+    let done = plasma_core_store::block_on(adopt_instance(&db_path, cipher, &key, now, &database))
+        .map_err(|e| e.to_string())?;
     let id = &done.identity;
 
     if done.stamped {

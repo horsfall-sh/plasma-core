@@ -6,9 +6,6 @@
 #![allow(dead_code)]
 
 use ciborium::Value;
-use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use plasma_core_client::bus::{self, BusLink};
 use plasma_core_client::journal::Journal;
 use plasma_core_client::keys::{KEM_FILE, Keys, SIG_FILE};
@@ -17,6 +14,9 @@ use plasma_core_client::signer::{Error, KillPoint, SendOpts, Signer};
 use plasma_core_core::testkit::{self, TestBus};
 use plasma_core_proto::registry;
 use plasma_core_store::{BlobStore, LedgerStore, RegistryStore, block_on};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 pub const BUS: &str = "testbus";
 pub const T0: i64 = 1_800_000_000;

@@ -4,15 +4,19 @@
 //! thread, as the top of the sidecar's `main` is, so adoption is allowed at all. Each case
 //! prints its name; any failure panics and fails the binary.
 
+use plasma_core_fdpass::{AdoptError, Kind, adopt, handover_value, scrub, threads};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::fd::{AsFd as _, AsRawFd as _, IntoRawFd as _, OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::Command;
-use plasma_core_fdpass::{AdoptError, Kind, adopt, handover_value, scrub, threads};
 
-const VARS: [&str; 3] = ["PLASMA_CORE_LISTEN_FD", "PLASMA_CORE_LOCK_FD", "PLASMA_CORE_STDIN_CARRY"];
+const VARS: [&str; 3] = [
+    "PLASMA_CORE_LISTEN_FD",
+    "PLASMA_CORE_LOCK_FD",
+    "PLASMA_CORE_STDIN_CARRY",
+];
 
 struct Dir(PathBuf);
 impl Drop for Dir {
@@ -115,9 +119,15 @@ fn main() {
     let (lock, lock_v) = hand_over(lockf.into());
     let (carry, carry_v) =
         hand_over(rustix::fs::memfd_create("plasma-core-carry", rustix::fs::MemfdFlags::empty()).unwrap());
-    let a = adopt("PLASMA_CORE_LISTEN_FD", os(&listen_v), Kind::Socket).unwrap().unwrap();
-    let b = adopt("PLASMA_CORE_LOCK_FD", os(&lock_v), Kind::LockHolder).unwrap().unwrap();
-    let c = adopt("PLASMA_CORE_STDIN_CARRY", os(&carry_v), Kind::Memfd).unwrap().unwrap();
+    let a = adopt("PLASMA_CORE_LISTEN_FD", os(&listen_v), Kind::Socket)
+        .unwrap()
+        .unwrap();
+    let b = adopt("PLASMA_CORE_LOCK_FD", os(&lock_v), Kind::LockHolder)
+        .unwrap()
+        .unwrap();
+    let c = adopt("PLASMA_CORE_STDIN_CARRY", os(&carry_v), Kind::Memfd)
+        .unwrap()
+        .unwrap();
     assert_eq!((a.as_raw_fd(), b.as_raw_fd(), c.as_raw_fd()), (listen, lock, carry));
     assert!(has_cloexec(&a) && has_cloexec(&b) && has_cloexec(&c));
 
@@ -141,7 +151,9 @@ fn main() {
             r => panic!("{fd} as {kind}: {r:?}"),
         }
     }
-    let s2 = adopt("PLASMA_CORE_LISTEN_FD", os(&sock2_v), Kind::Socket).unwrap().unwrap();
+    let s2 = adopt("PLASMA_CORE_LISTEN_FD", os(&sock2_v), Kind::Socket)
+        .unwrap()
+        .unwrap();
     assert_eq!(s2.as_raw_fd(), sock2);
     drop(adopt("PLASMA_CORE_LOCK_FD", os(&plain_v), Kind::Memfd)); // leaves it unclaimed and open
 
@@ -169,7 +181,9 @@ fn main() {
             r => panic!("{wrong}: {r:?}"),
         }
     }
-    let s5 = adopt("PLASMA_CORE_LISTEN_FD", os(&sock5_v), Kind::Socket).unwrap().unwrap();
+    let s5 = adopt("PLASMA_CORE_LISTEN_FD", os(&sock5_v), Kind::Socket)
+        .unwrap()
+        .unwrap();
     assert_eq!(s5.as_raw_fd(), sock5);
 
     case("a recycled number (closed, then reused by another file) is refused");

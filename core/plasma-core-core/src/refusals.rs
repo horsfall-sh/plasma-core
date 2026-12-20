@@ -5,11 +5,11 @@
 //!
 //! Everything here is pure. `bus.rs` bumps the counters and appends the entries.
 
-use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use plasma_core_proto::ledger;
 use plasma_core_proto::validate::Reject;
 use plasma_core_store::ClosedCounter;
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 /// How many claimed key ids get their own `deny_summary` per minute, code and claimed name.
 /// The rest fold into one entry, so a sender who invents key ids cannot grow the ledger.

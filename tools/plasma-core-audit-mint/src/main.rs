@@ -23,11 +23,11 @@
 //! If a write fails partway (say after `blob_d.cbor`), discard the whole `DIR` and run again.
 //! The seed is already gone, so an orphan blob opens to a key nobody pins.
 
-use std::io::Write;
-use std::path::Path;
 use plasma_core_audit_mint::{Expect, check_inputs, mint};
 use plasma_core_crypto::kem::{Default as Kem, HybridKem};
 use plasma_core_proto::registry::{cose_key_xwing, kid_of};
+use std::io::Write;
+use std::path::Path;
 use zeroize::Zeroize;
 
 fn fail(why: &str) -> ! {

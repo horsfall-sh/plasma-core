@@ -7,11 +7,11 @@
 use crate::bus::Identity;
 use core::fmt;
 use ed25519_dalek::SigningKey;
-use std::path::Path;
 use plasma_core_crypto::frame::{self, Frame, MS_LEN, Reader};
 use plasma_core_crypto::kem::{Default as Kem, ESEED_LEN, HybridKem};
 use plasma_core_crypto::{seal, sign};
 use plasma_core_proto::registry::{cose_key_ed25519, cose_key_xwing, kid_of, seeds_from_master};
+use std::path::Path;
 use zeroize::Zeroizing;
 
 pub const SIG_FILE: &str = "sig.key";

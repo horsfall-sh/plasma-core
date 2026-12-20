@@ -5,11 +5,11 @@
 //! and the git record.
 
 use ed25519_dalek::SigningKey;
-use std::path::PathBuf;
 use plasma_core_crypto::hash::merkle_root;
 use plasma_core_crypto::merkle::consistency_proof;
 use plasma_core_proto::checkpoint::{self, Checkpoint, Known, WitnessRequest};
 use plasma_core_witness::{Origin, Verdict, Witness};
+use std::path::PathBuf;
 
 const ORIGIN: &str = "plasma-core/testbus/ledger";
 

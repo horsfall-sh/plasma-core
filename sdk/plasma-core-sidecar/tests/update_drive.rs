@@ -392,9 +392,9 @@ fn a_second_update_while_one_is_in_flight_is_deferred_busy() {
 
 mod request_and_client {
     use super::*;
+    use plasma_core_sidecar::update::{Outcome, client, request_from_params};
     use std::io::{BufRead, BufReader, Write};
     use std::time::Duration;
-    use plasma_core_sidecar::update::{Outcome, client, request_from_params};
 
     const SHA: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 

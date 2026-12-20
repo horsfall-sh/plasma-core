@@ -6,13 +6,6 @@
 //! fails. The bus is a real one served over HTTP, so the child binary reaches it as it would in
 //! production.
 
-use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
 use plasma_core_client::journal::Journal;
 use plasma_core_client::keys::{KEM_FILE, SIG_FILE};
 use plasma_core_client::signer::system_clock;
@@ -22,6 +15,13 @@ use plasma_core_sidecar::selfcheck::OK_PREFIX;
 use plasma_core_sidecar::selfupdate::{McpResume, NO_SESSION};
 use plasma_core_sidecar::settings::{config_path, journal_path};
 use plasma_core_store::block_on;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
 
 const BUS_ID: &str = "t3d2b1";
 /// bob's key seed on the bus (the testkit's `ident("bob", 2)`).

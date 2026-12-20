@@ -3,12 +3,12 @@
 //! The console's ownership fold for a space (spaces spec §6 R2.4, §9.1): when a space becomes
 //! ownerless, which entry repaired it, and the cases that are never repaired.
 
-use std::collections::{BTreeMap, BTreeSet};
 use plasma_core_console_verify::space_owner::{At, Change, Mark, Owner, marks};
 use plasma_core_proto::path::Class;
 use plasma_core_proto::space_decision::{self, Decision, Need, Right, Space, Tool, World};
 use plasma_core_proto::space_record::SpaceRecord;
 use plasma_core_proto::validate::IdentityStatus::{Active, Revoked, Suspended};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn record(class: &str, parties: &[(&str, &[&str])]) -> SpaceRecord {
     SpaceRecord {

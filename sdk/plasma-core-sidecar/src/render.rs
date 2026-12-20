@@ -12,8 +12,8 @@
 //! [`plasma_core_client::Item`] itself is deliberately **not** `Serialize` (step 5b): the compiler,
 //! not a reviewer, is what stops a future tool from putting a raw body on the wire.
 
-use serde::Serialize;
 use plasma_core_client::{Item, SummaryItem, fence};
+use serde::Serialize;
 
 /// One held message, as a caller sees it.
 #[derive(Debug, Clone, Serialize)]

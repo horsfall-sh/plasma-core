@@ -10,9 +10,9 @@
 //! A separate test file on purpose, as `space_schema.rs` is: the scaffolding statements below
 //! must never look like statements a backend issues.
 
-use turso::Value;
 use plasma_core_store::block_on;
 use plasma_core_store::sql::{NO_DEAD_AT, SCHEMA, SCHEMA_V, templates::WIRE};
+use turso::Value;
 
 /// The one `WIRE` entry that starts with `head`.
 fn wire(head: &str) -> &'static str {

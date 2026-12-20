@@ -23,8 +23,8 @@
 //!
 //! Nothing here is shown yet. Section 9 wiring decides how the views use it.
 
-use std::collections::{BTreeMap, BTreeSet};
 use plasma_core_proto::ledger::space::Version;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A version hash.
 type Hash = [u8; 32];

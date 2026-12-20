@@ -6,9 +6,9 @@
 
 mod rig;
 
-use rig::world;
 use plasma_core_store::block_on;
 use plasma_core_store_turso::{Cipher, V53Mode, V53Report, connect, migrate_queue_v53, open_database};
+use rig::world;
 
 const NOW: i64 = 1_000_000;
 const DEAD_AFTER: i64 = 86_400;
@@ -66,9 +66,15 @@ fn side(w: &rig::World, path: &str) -> Vec<(String, i64, i64, i64)> {
 }
 
 fn opens(w: &rig::World, path: &str) -> Result<(), String> {
-    block_on(open_database(path, Cipher::Aes256Gcm, &w.key(), NOW, "plasma-core-test"))
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    block_on(open_database(
+        path,
+        Cipher::Aes256Gcm,
+        &w.key(),
+        NOW,
+        "plasma-core-test",
+    ))
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 fn tool(w: &rig::World, path: &str, mode: V53Mode) -> Result<V53Report, String> {

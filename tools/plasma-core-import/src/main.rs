@@ -9,10 +9,10 @@
 //! and refuses a different one). `--auditor-key` is the public `pk.cose` of the auditor entry the
 //! admin client read and verified; `--expect-akid` pins it. `--dry-run` counts and writes nothing.
 
-use std::io::Write;
-use std::path::Path;
 use plasma_core_import::{list_files, load_auditor, plan, stage};
 use plasma_core_proto::import::{COUNT_NAMES, manifest_hash};
+use std::io::Write;
+use std::path::Path;
 
 fn fail(why: &str) -> ! {
     eprintln!("plasma-core-import: {why}");

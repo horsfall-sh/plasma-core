@@ -6,9 +6,9 @@
 //!
 //! [`Settings::open_inspector`]: crate::Settings::open_inspector
 
-use serde_json::{Value, json};
 use plasma_core_client::bus::BusLink;
 use plasma_core_client::signer::Signer;
+use serde_json::{Value, json};
 
 use crate::rpc::{Dispatch, INTERNAL_ERROR, RpcError};
 use crate::{mcp, tools};

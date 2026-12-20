@@ -14,9 +14,6 @@
 mod rig;
 
 use ciborium::Value;
-use rig::*;
-use std::cell::RefCell;
-use std::rc::Rc;
 use plasma_core_client::bus::{self, BusLink};
 use plasma_core_client::journal::Journal;
 use plasma_core_client::keys::{KEM_FILE, Keys, SIG_FILE};
@@ -26,6 +23,9 @@ use plasma_core_core::testkit;
 use plasma_core_proto::message::parse_envelope;
 use plasma_core_proto::{Kind, Message, Typ};
 use plasma_core_store::{LedgerStore, RegistryStore, block_on};
+use rig::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const LEASE_S: i64 = 1800;
 
@@ -724,7 +724,13 @@ fn a_malformed_reply_reports_bad_reply_not_bus_unreachable() {
 }
 
 /// Append an admin entry to `who`'s chain on the world's bus, as the operator's admin keys would.
-fn admin_on(w: &World, who: &'static str, body: plasma_core_proto::registry::Body, prev: [u8; 32], ts: i64) -> [u8; 32] {
+fn admin_on(
+    w: &World,
+    who: &'static str,
+    body: plasma_core_proto::registry::Body,
+    prev: [u8; 32],
+    ts: i64,
+) -> [u8; 32] {
     let adm = testkit::admins(BUS, T0 - 86_400);
     let e = testkit::admin_entry(BUS, &adm, who, body, prev, ts);
     let h = plasma_core_proto::registry::entry_hash(&e);

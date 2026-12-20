@@ -27,12 +27,12 @@
 //! explicitly (the `bail!` macro), exactly as the Spin backend does.
 #![forbid(unsafe_code)]
 
+use plasma_core_store::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use turso::{Connection, Value};
-use plasma_core_store::*;
 use zeroize::{Zeroize, Zeroizing};
 
 mod migrate_v53;

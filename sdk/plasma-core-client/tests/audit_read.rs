@@ -6,12 +6,12 @@
 
 mod rig;
 
-use rig::*;
 use plasma_core_client::audit::{AuditMode, AuditPin, AuditPins, AuditPolicy};
 use plasma_core_client::signer::{Error, SendOpts};
 use plasma_core_crypto::kem::{Default as Kem, HybridKem};
 use plasma_core_proto::Kind;
 use plasma_core_store::{KeyStore, LedgerStore, block_on};
+use rig::*;
 
 /// alice, bob and carol are enrolled; carol is the one auditor and the one reader.
 fn world_with_reader(tag: &str) -> World {

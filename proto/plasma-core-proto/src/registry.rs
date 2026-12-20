@@ -131,7 +131,8 @@ pub fn parse_xwing(cose_key: &[u8]) -> Result<Vec<u8>, Error> {
 /// Ed25519 signing seed and the X-Wing KEM seed are derived with domain separation, so a
 /// single file enrols and runs an identity (used by `plasma-core-checkpoint` and the dev bootstrap).
 pub fn seeds_from_master(master: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
-    let d = |label: &[u8]| plasma_core_crypto::sha256(&[b"plasma-core/identity-seed/", label, master.as_slice()].concat());
+    let d =
+        |label: &[u8]| plasma_core_crypto::sha256(&[b"plasma-core/identity-seed/", label, master.as_slice()].concat());
     (d(b"sig"), d(b"kem"))
 }
 

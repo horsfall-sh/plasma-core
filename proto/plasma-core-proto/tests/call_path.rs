@@ -3,9 +3,9 @@
 //! `spec/vectors/call/path.json` (`docs/a119-contract.md` §11): the Rust matcher agrees with the
 //! independent Python reference on every path, pattern, match and decision.
 
+use plasma_core_proto::path::{self, Class, Effect, Rule};
 use serde::Deserialize;
 use std::path::PathBuf;
-use plasma_core_proto::path::{self, Class, Effect, Rule};
 
 #[derive(Deserialize)]
 struct RuleJson {

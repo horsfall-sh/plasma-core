@@ -38,10 +38,10 @@
 //! volume could both take it. One home per pod is what makes it hold.
 
 use core::fmt;
+use plasma_core_proto::message::parse_envelope;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::HashSet;
 use std::path::Path;
-use plasma_core_proto::message::parse_envelope;
 
 pub const SCHEMA_VERSION: i64 = 1;
 

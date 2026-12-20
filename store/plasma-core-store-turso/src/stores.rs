@@ -4,9 +4,9 @@
 //! Spin-hosted backend issues; only the execution differs.
 
 use crate::{Tx, bail, blob, digest_of, exec, h32, int, one, opt_blob, opt_text, rows, text};
+use plasma_core_store::*;
 use std::rc::Rc;
 use turso::{Connection, Value};
-use plasma_core_store::*;
 
 pub struct TursoQueue(pub(crate) Rc<Connection>);
 pub struct TursoBlob(pub(crate) Rc<Connection>);

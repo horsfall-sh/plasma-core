@@ -6,7 +6,6 @@
 
 mod rig;
 
-use rig::*;
 use plasma_core_client::audit::{AuditMode, AuditPin, AuditPins, AuditPolicy};
 use plasma_core_client::signer::SendOpts;
 use plasma_core_crypto::frame::{self, Frame};
@@ -16,6 +15,7 @@ use plasma_core_proto::Kind;
 use plasma_core_proto::header::EncForm;
 use plasma_core_proto::message::parse_envelope;
 use plasma_core_store::{KeyStore, LedgerStore, PayloadStore, block_on};
+use rig::*;
 
 /// The deployment auditor key pair for these tests, and its pin.
 fn auditor(seed: u8, akid: u8) -> ([u8; 32], AuditPins) {

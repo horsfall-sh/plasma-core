@@ -14,8 +14,8 @@
 //! root check is therefore asserted the way the vector means it — a validly signed note over a
 //! root that is not the root of the leaves.
 
-use std::path::PathBuf;
 use plasma_core_console_verify::{KeyPin, VerifyRequest, verify};
+use std::path::PathBuf;
 
 fn vectors() -> serde_json::Value {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/canary/basic.json");

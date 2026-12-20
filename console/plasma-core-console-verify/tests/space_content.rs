@@ -4,10 +4,10 @@
 //! only when it hashes to the ledger's `version`, and a body only when it hashes to the header's
 //! `body_hash`. Fed by the spec's own header vectors (spec/vectors/space/header.json).
 
-use serde_json::Value;
 use plasma_core_console_verify::space_content::{Body, Content, check, check_entry};
 use plasma_core_proto::ledger::space::{self as ledger_space, Leave, SpaceEntry, Version};
 use plasma_core_proto::space::Header;
+use serde_json::Value;
 
 const VECTORS: &str = include_str!("../../../spec/vectors/space/header.json");
 

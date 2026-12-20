@@ -340,7 +340,10 @@ fn watch_key(tag: &str, msg_id: &[u8; 32]) -> [u8; 32] {
 }
 
 fn is_work(kind: plasma_core_proto::Kind) -> bool {
-    matches!(kind, plasma_core_proto::Kind::Request | plasma_core_proto::Kind::Handoff)
+    matches!(
+        kind,
+        plasma_core_proto::Kind::Request | plasma_core_proto::Kind::Handoff
+    )
 }
 
 /// A-135: where a send was placed (hold or inbox), decided once.
@@ -1145,8 +1148,12 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 let sig = ed25519_dalek::VerifyingKey::from_bytes(&key.pk)
                     .map_err(|_| "registry key bytes".to_string())
                     .and_then(|vk| {
-                        plasma_core_crypto::sign::verify(&p.sign1, &vk, &plasma_core_crypto::domain(&self.cfg.bus_id, "msg"))
-                            .map_err(|e| e.to_string())
+                        plasma_core_crypto::sign::verify(
+                            &p.sign1,
+                            &vk,
+                            &plasma_core_crypto::domain(&self.cfg.bus_id, "msg"),
+                        )
+                        .map_err(|e| e.to_string())
                     });
                 push(&mut checks, "signature", sig);
             }
@@ -2264,7 +2271,10 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         if let (svc::FREEZE_SUBJECT, registry::Body::Switch { on }) = (subject.as_str(), &e.body)
             && let Err(r) = self.apply_freeze(*on, now).await
         {
-            eprintln!("plasma-core: freeze record written, switch not moved yet: {:?}", r.code());
+            eprintln!(
+                "plasma-core: freeze record written, switch not moved yet: {:?}",
+                r.code()
+            );
         }
         Response::result(Value::Map(vec![(int(1), bytes(&hash)), (int(2), int(index as i128))]))
     }
@@ -3995,7 +4005,9 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 Err(r) => return r,
             };
             let item_size = message.len()
-                + plasma_core_crypto::canonical::encode(&proof).map(|b| b.len()).unwrap_or(0)
+                + plasma_core_crypto::canonical::encode(&proof)
+                    .map(|b| b.len())
+                    .unwrap_or(0)
                 + PICKUP_ITEM_OVERHEAD;
             // the first item always goes, so one large message can never block the queue
             if !built.is_empty() && size + item_size > MAX_PICKUP_REPLY {
@@ -4414,7 +4426,9 @@ mod tests {
     use plasma_core_proto::registry::{Body, Entry as RegEntry, kid_of, make_pop, sign_entry};
     use plasma_core_proto::request::{Args, Channel, Request};
     use plasma_core_store::mem::{MemCounter, MemLedger, MemPayload, MemQueue, MemRegistry};
-    use plasma_core_store::{ClosedCounter, Digest, KeyStore, LedgerStore, RegistryStore, StoreError, StoredKey, block_on};
+    use plasma_core_store::{
+        ClosedCounter, Digest, KeyStore, LedgerStore, RegistryStore, StoreError, StoredKey, block_on,
+    };
 
     const BUS: &str = "testbus";
     const T0: i64 = 1_800_000_000;
@@ -5985,7 +5999,8 @@ mod tests {
             let stored = bus.blobs.get(&e.ref_.unwrap()).await.unwrap().unwrap();
             assert_eq!(stored, ack_req);
             let (s, _) = plasma_core_crypto::sign::parse(&stored).unwrap();
-            plasma_core_crypto::sign::verify(&s, &b.sk.verifying_key(), &plasma_core_crypto::domain(BUS, "req")).unwrap();
+            plasma_core_crypto::sign::verify(&s, &b.sk.verifying_key(), &plasma_core_crypto::domain(BUS, "req"))
+                .unwrap();
             // every entry verifies under the ledger key and chains by prev
             let ledger_pk = bus.ledger_key.verifying_key();
             let n = bus.ledger.head().await.unwrap().unwrap().0 + 1;
@@ -11545,7 +11560,12 @@ mod tests {
         inject: Option<(Theirs, When)>,
         paired: bool,
         via: Via,
-    ) -> (RaceBus, [u8; 32], Vec<(u64, plasma_core_store::Hash, Vec<u8>)>, Response) {
+    ) -> (
+        RaceBus,
+        [u8; 32],
+        Vec<(u64, plasma_core_store::Hash, Vec<u8>)>,
+        Response,
+    ) {
         let adm = admins();
         let (a, b) = (ident("alice", 1), ident("bob", 2));
         let mut reg = MemRegistry::default();
@@ -11626,7 +11646,8 @@ mod tests {
                     assert_eq!(h2, h, "{case}");
                     assert!(bus.ledger.inject.is_none(), "{case}: the race ran");
                     assert!(bus.registry.early.is_none(), "{case}: the race ran");
-                    let hashes = |v: &[(u64, plasma_core_store::Hash, Vec<u8>)]| v.iter().map(|x| x.1).collect::<Vec<_>>();
+                    let hashes =
+                        |v: &[(u64, plasma_core_store::Hash, Vec<u8>)]| v.iter().map(|x| x.1).collect::<Vec<_>>();
                     assert_eq!(
                         hashes(&all),
                         hashes(&theirs),

@@ -12,7 +12,6 @@
 //! started with `--bus-url` instead of `--bus` must not come up pointed at nothing.
 
 use crate::config::{BusState, BusTable, Config, Migration, label_of, migrate_in_place};
-use std::path::{Path, PathBuf};
 use plasma_core_client::audit::{AuditMode, AuditPolicy};
 use plasma_core_client::bus::HttpLink;
 use plasma_core_client::health::TASK_CLASS_NONE;
@@ -21,6 +20,7 @@ use plasma_core_client::keys::Keys;
 use plasma_core_client::registry_view::Pins;
 use plasma_core_client::signer::Signer;
 use plasma_core_proto::checkpoint::{Known, parse_verifier_key};
+use std::path::{Path, PathBuf};
 
 pub const KEYS_DIR: &str = "keys";
 pub const JOURNAL_FILE: &str = "journal.sqlite";
@@ -248,7 +248,8 @@ impl Settings {
         let bootstrap = match f.bootstrap.or(config.bootstrap) {
             Some(b) => b,
             None => hex32(
-                &env("PLASMA_CORE_BOOTSTRAP").ok_or("no bootstrap pin: give --bootstrap (the admin entry hash, §9.6)")?,
+                &env("PLASMA_CORE_BOOTSTRAP")
+                    .ok_or("no bootstrap pin: give --bootstrap (the admin entry hash, §9.6)")?,
                 "PLASMA_CORE_BOOTSTRAP",
             )?,
         };
@@ -414,7 +415,9 @@ pub fn resolve_audit(config: &Config) -> Result<AuditPolicy, String> {
         Some(other) => return Err(format!("audit_mode {other:?} is not off, accept or required")),
     };
     let canary = if config.audit_canary.is_empty() {
-        env("PLASMA_CORE_AUDIT_CANARY").map(|v| comma_list(&v)).unwrap_or_default()
+        env("PLASMA_CORE_AUDIT_CANARY")
+            .map(|v| comma_list(&v))
+            .unwrap_or_default()
     } else {
         config.audit_canary.clone()
     };

@@ -24,10 +24,10 @@
 
 use ciborium::Value;
 use ed25519_dalek::SigningKey;
-use serde_json::{Value as J, json};
-use std::path::{Path, PathBuf};
 use plasma_core_crypto::kem::{Default as XWing, HybridKem};
 use plasma_core_crypto::{canonical, domain, frame, hash, multisig, seal, sha256, sign};
+use serde_json::{Value as J, json};
+use std::path::{Path, PathBuf};
 
 const BUS: &str = "vectors";
 const KEY: &str = "audit.release.display";
@@ -231,7 +231,11 @@ fn build() -> R<J> {
     let mut wraps: Vec<Wrap> = Vec::new();
     let mut wrap_json = Vec::new();
     for (who, k) in readers {
-        let info_w = format!("plasma-core/1/{BUS}/topic-wrap/{}/{KEY}/{}", alice.id, hex::encode(k.kid));
+        let info_w = format!(
+            "plasma-core/1/{BUS}/topic-wrap/{}/{KEY}/{}",
+            alice.id,
+            hex::encode(k.kid)
+        );
         let es = *frame::eseed(&msg.dk, &frame::wrap_label(&k.kid));
         let (e, c) = seal::seal::<XWing>(&k.ek, info_w.as_bytes(), &aad, &msg.dk, &es)?;
         wrap_json.push(
@@ -247,7 +251,11 @@ fn build() -> R<J> {
     let mut opens = Vec::new();
     for (who, k) in readers {
         let (_, e, c) = wraps.iter().find(|w| w.0 == k.kid).expect("own wrap");
-        let info_w = format!("plasma-core/1/{BUS}/topic-wrap/{}/{KEY}/{}", alice.id, hex::encode(k.kid));
+        let info_w = format!(
+            "plasma-core/1/{BUS}/topic-wrap/{}/{KEY}/{}",
+            alice.id,
+            hex::encode(k.kid)
+        );
         let s = seal::open::<XWing>(&k.dk, e, info_w.as_bytes(), &aad, c)?;
         let s: [u8; 32] = s.as_slice().try_into()?;
         let (dk_m, ek_m) = XWing::keygen_derand(&s);

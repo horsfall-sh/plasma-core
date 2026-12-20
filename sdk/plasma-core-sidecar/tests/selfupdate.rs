@@ -4,6 +4,10 @@
 //! the exec of the held bytes. `/bin/sh` stands in for a sidecar binary: what is under test is
 //! which bytes run, with which argv and fds, not what they do.
 
+use plasma_core_sidecar::selfupdate::{
+    self, BAK_KEEP, ExecPlan, FileId, HeldBinary, UpdateError, compare_versions, hash_fd, install, is_cloexec,
+    keep_bak, keep_bak_sparing, set_cloexec,
+};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write as _;
@@ -12,10 +16,6 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use plasma_core_sidecar::selfupdate::{
-    self, BAK_KEEP, ExecPlan, FileId, HeldBinary, UpdateError, compare_versions, hash_fd, install, is_cloexec,
-    keep_bak, keep_bak_sparing, set_cloexec,
-};
 
 const SH: &str = "/bin/sh";
 
@@ -260,7 +260,13 @@ fn keep_bak_links_and_keeps_two() {
     baks.sort();
     assert_eq!(baks.len(), BAK_KEEP);
     // The one just made, plus the newest other version (rc10 beats rc2, which beats 1.0.0).
-    assert_eq!(baks, ["plasma-core-sidecar.1.2.0-rc10.bak", "plasma-core-sidecar.1.2.0-rc2.bak"]);
+    assert_eq!(
+        baks,
+        [
+            "plasma-core-sidecar.1.2.0-rc10.bak",
+            "plasma-core-sidecar.1.2.0-rc2.bak"
+        ]
+    );
     for (v, want) in &ids[1..] {
         assert_eq!(id(&d.path(&format!("plasma-core-sidecar.{v}.bak"))), *want, "{v}");
     }
@@ -540,7 +546,11 @@ fn exec_child() {
          \"$(cat <&{fi})\""
     );
     let plan = ExecPlan {
-        argv: vec!["/opt/plasma-core/bin/plasma-core-sidecar".into(), "-c".into(), script.into()],
+        argv: vec![
+            "/opt/plasma-core/bin/plasma-core-sidecar".into(),
+            "-c".into(),
+            script.into(),
+        ],
         env: vec![
             ("PLAN".into(), "plan-env".into()),
             ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),

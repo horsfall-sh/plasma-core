@@ -83,8 +83,6 @@ mod lines;
 
 use ciborium::Value;
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use serde::{Deserialize, Serialize};
-use std::path::Path;
 use plasma_core_client::bus::{self, BusLink, HttpLink, Identity};
 use plasma_core_client::enrol_request::EnrolRequest;
 use plasma_core_crypto::kem::{Default as Kem, HybridKem};
@@ -100,6 +98,8 @@ use plasma_core_proto::request::{Args, CALL_BCT, Channel};
 use plasma_core_proto::space_record::{self, SpaceRecord};
 use plasma_core_proto::svc::{self, GroupBody, GroupMode, RuleBody, SvcTable, Tool};
 use plasma_core_proto::{IdentityStatus, Kind, Message, Rcp, Typ};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
 use zeroize::Zeroizing;
 
 type R<T> = Result<T, String>;
@@ -1431,7 +1431,10 @@ fn checkpoint_step(args: &[String]) {
     let step = "the bus has a checkpoint";
     let page = fetch_ledger(&mut bus_call, &c.auditor).unwrap_or_else(|e| fail(step, e));
     let Some(note) = page.note.clone() else {
-        fail(step, "no checkpoint note is stored (did `plasma-core-checkpoint once` run?)")
+        fail(
+            step,
+            "no checkpoint note is stored (did `plasma-core-checkpoint once` run?)",
+        )
     };
     ok(
         step,
@@ -1854,7 +1857,8 @@ fn enrol(args: &[String]) {
     // 2. the admin set the bus actually has, verified from the pin — so an identities file for
     //    another bus is refused here and not as an opaque `threshold` after signing.
     let step = "these admin keys are this bus's admin set";
-    let pin = plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
+    let pin =
+        plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
     let admin_chain =
         fetch_entries(&mut bus_call, &c.sender, registry::SUBJECT_ADMINS).unwrap_or_else(|e| fail(step, e));
     let sets = registry::verify_admins_chain(&admin_chain, &pin, &ids.bus_id).unwrap_or_else(|e| fail(step, e));
@@ -2330,7 +2334,8 @@ fn converge(
 /// The bus's admin sets, verified from the pin. It needs no admin key: a chain is checked with
 /// public keys, so a run that only reads can hold a subject's chain to them.
 fn verified_sets(bus_call: &mut Caller, c: &Cast, ids: &Identities, step: &str) -> Vec<registry::AdminSet> {
-    let pin = plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
+    let pin =
+        plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
     let admin_chain = fetch_entries(bus_call, &c.sender, registry::SUBJECT_ADMINS).unwrap_or_else(|e| fail(step, e));
     let sets = registry::verify_admins_chain(&admin_chain, &pin, &ids.bus_id).unwrap_or_else(|e| fail(step, e));
     if sets.is_empty() {
@@ -2499,7 +2504,10 @@ fn service(args: &[String]) {
     }
     ok(step, format!("{} records pass the entry rules", wanted.len()));
     let mut bus_call = Caller::new(&url, &ids.bus_id);
-    println!("plasma-core-smoke service ({service}) against {url} (bus {})", ids.bus_id);
+    println!(
+        "plasma-core-smoke service ({service}) against {url} (bus {})",
+        ids.bus_id
+    );
 
     // 2. the admin set the bus actually has, verified from the pin
     let sets = admin_sets(&mut bus_call, &c, &ids);
@@ -2778,7 +2786,10 @@ fn one_record_step(args: &[String], which: &str) {
         .unwrap_or_else(|e| fail(step, format!("{subject}: {e}")));
     ok(step, format!("{subject} passes the entry rules: {}", describe(&want)));
     let mut bus_call = Caller::new(&url, &ids.bus_id);
-    println!("plasma-core-smoke {which} ({subject}) against {url} (bus {})", ids.bus_id);
+    println!(
+        "plasma-core-smoke {which} ({subject}) against {url} (bus {})",
+        ids.bus_id
+    );
     let sets = admin_sets(&mut bus_call, &c, &ids);
     let tag = which.to_uppercase();
     match (
@@ -3378,7 +3389,8 @@ fn admin_read_step(args: &[String]) {
     println!("plasma-core-smoke admin-read against {url} (bus {})", ids.bus_id);
 
     let step = "the admin chain verifies under the pin";
-    let pin = plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
+    let pin =
+        plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
     let entries = fetch_entries(&mut bus_call, &c.auditor, registry::SUBJECT_ADMINS).unwrap_or_else(|e| fail(step, e));
     let chain = registry::verify_admins_chain_full(&entries, &pin, &ids.bus_id).unwrap_or_else(|e| fail(step, e));
     let Some(audit) = chain.audit else {
@@ -3454,7 +3466,8 @@ fn audit_enrol_step(args: &[String]) {
     );
 
     let step = "the admin chain verifies under the pin";
-    let pin = plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
+    let pin =
+        plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
     let entries = fetch_entries(&mut bus_call, &c.sender, registry::SUBJECT_ADMINS).unwrap_or_else(|e| fail(step, e));
     let chain = registry::verify_admins_chain_full(&entries, &pin, &ids.bus_id).unwrap_or_else(|e| fail(step, e));
     ok(step, format!("{} entries", entries.len()));
@@ -3662,7 +3675,8 @@ fn registry_count_step(args: &[String]) {
     let found = count::names_from_ledger(&entries);
 
     let step = "the admin chain verifies under the pin";
-    let pin = plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
+    let pin =
+        plasma_core_proto::hex32(&ids.pin).unwrap_or_else(|| fail(step, "the identities file's pin is not 32 bytes"));
     let admin_chain =
         fetch_entries(&mut bus_call, &c.auditor, registry::SUBJECT_ADMINS).unwrap_or_else(|e| fail(step, e));
     let sets = registry::verify_admins_chain(&admin_chain, &pin, &ids.bus_id).unwrap_or_else(|e| fail(step, e));
@@ -3789,7 +3803,8 @@ mod tests {
         );
         assert!(canary_absent_for(&two, ours).is_ok(), "{two}");
         // a stale needle: absent, but not for this run's string
-        let stale = "file=/d/db bytes=10\n  needle=PLASMA CORE-CANARY-ffffffffffffffff hits=0\nfiles=1\nverdict=absent\n";
+        let stale =
+            "file=/d/db bytes=10\n  needle=PLASMA CORE-CANARY-ffffffffffffffff hits=0\nfiles=1\nverdict=absent\n";
         assert!(canary_absent_for(stale, ours).is_err());
         // a prefix of ours is not ours
         let prefix = "file=/d/db bytes=10\n  needle=PLASMA CORE-CANARY-00112233 hits=0\nfiles=1\nverdict=absent\n";
@@ -4444,7 +4459,10 @@ mod tests {
                 !text.contains(char::is_whitespace),
                 "{name} must contain no whitespace at all: {text:?}"
             );
-            assert!(plasma_core_proto::hex32(&text).is_some(), "{name} must parse as 32 bytes");
+            assert!(
+                plasma_core_proto::hex32(&text).is_some(),
+                "{name} must parse as 32 bytes"
+            );
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
@@ -4480,7 +4498,9 @@ mod tests {
             assert!(!value.trim().is_empty(), "{key} must have a value");
             assert_eq!(value, value.trim(), "{key} must not be padded");
         }
-        assert!(plasma_core_proto::hex32(vars.lines().find_map(|l| l.strip_prefix("bootstrap_pin=")).unwrap()).is_some());
+        assert!(
+            plasma_core_proto::hex32(vars.lines().find_map(|l| l.strip_prefix("bootstrap_pin=")).unwrap()).is_some()
+        );
 
         let ids: Identities =
             serde_json::from_str(&std::fs::read_to_string(dir.join("smoke-identities.json")).unwrap())

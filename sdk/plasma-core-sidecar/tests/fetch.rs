@@ -21,13 +21,13 @@
 #[path = "../../plasma-core-client/tests/rig/mod.rs"]
 mod rig;
 
-use rig::*;
-use serde_json::{Value, json};
-use std::io::BufReader;
 use plasma_core_client::signer::SendOpts;
 use plasma_core_client::{FENCE_CLOSE, FENCE_MAX_BODY, FENCE_OPEN};
 use plasma_core_proto::Kind;
 use plasma_core_sidecar::Service;
+use rig::*;
+use serde_json::{Value, json};
+use std::io::BufReader;
 
 // ---------------------------------------------------------------------------------------------
 // Harness

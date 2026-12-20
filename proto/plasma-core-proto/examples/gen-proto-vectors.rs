@@ -11,12 +11,12 @@
 
 use ciborium::Value;
 use ed25519_dalek::SigningKey;
-use serde_json::json;
-use std::path::Path;
 use plasma_core_crypto::kem::{Default as Kem, HybridKem};
 use plasma_core_crypto::{canonical, hash, seal, sign};
 use plasma_core_proto::header::{DEADLINE_MAX, ENC_LEN, MAX_ATT, MAX_BODY, Tpc};
 use plasma_core_proto::{Enc, EncForm, Header, Kind, Message, Rcp, Typ, msg_id};
+use serde_json::json;
+use std::path::Path;
 
 const GENERATOR: &str = concat!(
     "plasma-core-proto ",
@@ -480,7 +480,8 @@ fn request_vectors(dir: &Path, heidi: &Signer, message: &Message) {
             "negative": true, "note": "validly signed; the payload breaks exactly one §7.1 rule",
         }));
     }
-    let out = json!({"suite": "plasma-core/1", "file": "request/basic.json", "generator": GENERATOR, "vectors": vectors});
+    let out =
+        json!({"suite": "plasma-core/1", "file": "request/basic.json", "generator": GENERATOR, "vectors": vectors});
     let p = dir.join("request/basic.json");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let mut s = serde_json::to_string_pretty(&out).unwrap();
@@ -529,7 +530,8 @@ fn hpke_generated(dir: &Path) {
             "note": "HPKE base mode, suite 1 (X-Wing 0x647a, HKDF-SHA256, ChaCha20-Poly1305); eseed is the 64-byte X-Wing encapsulation randomness; step/seq are decimal strings because they may exceed 2^53"
         }));
     }
-    let out = json!({"suite": "plasma-core/1", "file": "hpke/generated.json", "generator": GENERATOR, "vectors": vectors});
+    let out =
+        json!({"suite": "plasma-core/1", "file": "hpke/generated.json", "generator": GENERATOR, "vectors": vectors});
     let p = dir.join("hpke/generated.json");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let mut s = serde_json::to_string_pretty(&out).unwrap();
@@ -1762,7 +1764,8 @@ fn registry_vectors(dir: &Path) {
             "negative": true, "note": note,
         }));
     }
-    let out = json!({"suite": "plasma-core/1", "file": "registry/basic.json", "generator": GENERATOR, "vectors": vectors});
+    let out =
+        json!({"suite": "plasma-core/1", "file": "registry/basic.json", "generator": GENERATOR, "vectors": vectors});
     let p = dir.join("registry/basic.json");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let mut s = serde_json::to_string_pretty(&out).unwrap();
@@ -1887,7 +1890,8 @@ fn canary_vectors(dir: &Path, heidi: &Signer, ivan: &Signer, envelope: &[u8]) {
         "prev",
         "both entries carry valid ledger-key signatures; entry 1's prev is not SHA-256(entry 0)",
     );
-    let out = json!({"suite": "plasma-core/1", "file": "canary/basic.json", "generator": GENERATOR, "vectors": vectors});
+    let out =
+        json!({"suite": "plasma-core/1", "file": "canary/basic.json", "generator": GENERATOR, "vectors": vectors});
     let p = dir.join("canary/basic.json");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let mut s = serde_json::to_string_pretty(&out).unwrap();
@@ -2156,7 +2160,8 @@ fn ledger_entry_vectors(dir: &Path) {
             "note": "a late entry for a registry write whose ledger entry was lost: ref = the registry entry hash, actor = its by[0], ts = the repair time, last label `recovered`; no rule changes",
         }));
     }
-    let out = json!({"suite": "plasma-core/1", "file": "ledger/entries.json", "generator": GENERATOR, "vectors": vectors});
+    let out =
+        json!({"suite": "plasma-core/1", "file": "ledger/entries.json", "generator": GENERATOR, "vectors": vectors});
     let p = dir.join("ledger/entries.json");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let mut s = serde_json::to_string_pretty(&out).unwrap();
@@ -2689,7 +2694,8 @@ fn main() {
         "envelope",
     ));
 
-    let out = json!({"suite": "plasma-core/1", "file": "envelope/basic.json", "generator": GENERATOR, "vectors": vectors});
+    let out =
+        json!({"suite": "plasma-core/1", "file": "envelope/basic.json", "generator": GENERATOR, "vectors": vectors});
     let p = dir.join("envelope/basic.json");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let mut s = serde_json::to_string_pretty(&out).unwrap();

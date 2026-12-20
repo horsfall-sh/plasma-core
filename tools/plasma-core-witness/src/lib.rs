@@ -10,12 +10,12 @@
 
 use core::fmt;
 use ed25519_dalek::SigningKey;
+use plasma_core_crypto::merkle::verify_consistency;
+use plasma_core_proto::checkpoint::{self, Checkpoint, Known, WitnessRequest};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use plasma_core_crypto::merkle::verify_consistency;
-use plasma_core_proto::checkpoint::{self, Checkpoint, Known, WitnessRequest};
 
 #[derive(Debug)]
 pub enum Error {

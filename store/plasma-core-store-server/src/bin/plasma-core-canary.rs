@@ -23,9 +23,9 @@
 //! list, and `-wal` / `-shm` siblings are added automatically when they exist.
 #![forbid(unsafe_code)]
 
+use plasma_core_store_server::http::{Response, read_request};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::net::TcpListener;
-use plasma_core_store_server::http::{Response, read_request};
 
 /// Read the file in chunks, overlapping by enough that a needle cannot hide on a boundary.
 fn count_hits(path: &str, needles: &[String]) -> std::io::Result<(u64, Vec<usize>)> {

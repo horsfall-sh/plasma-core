@@ -4,12 +4,12 @@
 //! verifies, re-encodes to the same bytes and opens; every negative fails with the named code
 //! and field, on the first rule it breaks.
 
-use serde::Deserialize;
-use std::path::PathBuf;
 use plasma_core_crypto::kem::{Default as Kem, HybridKem};
 use plasma_core_crypto::{seal, sign};
 use plasma_core_proto::message::{check_body, parse_envelope};
 use plasma_core_proto::{EncForm, Error, Header, Message, msg_id};
+use serde::Deserialize;
+use std::path::PathBuf;
 
 #[derive(Deserialize)]
 struct File {
@@ -367,7 +367,12 @@ fn a_rejection_names_the_key_id_once_the_cose_sign1_parsed() {
 }
 
 /// The registry view (every identity active) and chain state a `chain/basic.json` case carries.
-fn chain_case(v: &Vector) -> (plasma_core_proto::validate::StaticView, plasma_core_proto::send::ChainState) {
+fn chain_case(
+    v: &Vector,
+) -> (
+    plasma_core_proto::validate::StaticView,
+    plasma_core_proto::send::ChainState,
+) {
     use plasma_core_proto::send::{ChainState, Existing};
     use plasma_core_proto::validate::{IdentityStatus, KeyInfo, KeyKind, StaticView};
     let vj = &v.inputs["view"];
@@ -819,7 +824,10 @@ fn ledger_entry_vectors() {
             (Ev::DenySummary, ledger::UNAUTHENTICATED, Some(17))
         );
         assert_eq!(parsed[2].ev, Ev::Ack);
-        assert_eq!(parsed[2].ref_, Some(plasma_core_crypto::sha256(&h(&v.inputs, "request"))));
+        assert_eq!(
+            parsed[2].ref_,
+            Some(plasma_core_crypto::sha256(&h(&v.inputs, "request")))
+        );
         let refs: Vec<&[u8]> = entries.iter().map(|b| b.as_slice()).collect();
         let root = plasma_core_crypto::hash::merkle_root(&refs);
         assert_eq!(hex::encode(root), v.expected["root"].as_str().unwrap());

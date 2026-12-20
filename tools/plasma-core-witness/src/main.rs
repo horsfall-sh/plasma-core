@@ -14,10 +14,10 @@
 #![forbid(unsafe_code)]
 
 use ed25519_dalek::SigningKey;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
 use plasma_core_proto::checkpoint::{self, parse_verifier_key};
 use plasma_core_witness::{Origin, Verdict, Witness};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
     eprintln!(

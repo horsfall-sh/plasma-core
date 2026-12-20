@@ -34,6 +34,7 @@ pub mod sql;
 pub mod streams;
 
 use auth::{Authenticated, Identity, Keys};
+use plasma_core_store_turso::{Cipher, DbKey};
 use protocol::{
     Batch, BatchResult, Col, Cond, CursorEntry, CursorHead, CursorReq, Error, PipelineReq, PipelineResp, Stmt,
     StreamReq, StreamResp, StreamResult, Value,
@@ -43,7 +44,6 @@ use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 use streams::{BatonError, Stream, Streams};
-use plasma_core_store_turso::{Cipher, DbKey};
 
 /// The bounds, in one place, so a review can read them without reading the server.
 pub mod limits {
@@ -1222,7 +1222,12 @@ mod fence_state_tests {
     #[test]
     fn a_repair_that_cannot_add_the_column_fails_and_a_false_alarm_does_not() {
         use std::cell::Cell;
-        let refused = || Err(Error::new("PLASMA_CORE_UNAVAILABLE", "attempt to write a readonly database"));
+        let refused = || {
+            Err(Error::new(
+                "PLASMA_CORE_UNAVAILABLE",
+                "attempt to write a readonly database",
+            ))
+        };
         assert!(
             repair_column(|| false, refused).is_err(),
             "still missing after a failed ALTER"

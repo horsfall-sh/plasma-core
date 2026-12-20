@@ -10,7 +10,6 @@
 //! Writes `bootstrap.env` (the Spin variables), `*.req` (request bodies) and `keys.txt`.
 
 use ed25519_dalek::SigningKey;
-use std::path::Path;
 use plasma_core_crypto::kem::{Default as Kem, HybridKem};
 use plasma_core_crypto::sign;
 use plasma_core_proto::header::Header;
@@ -20,6 +19,7 @@ use plasma_core_proto::registry::{
 };
 use plasma_core_proto::request::{Args, Channel, Request};
 use plasma_core_proto::{Kind, Message, Rcp, Typ};
+use std::path::Path;
 
 struct Id {
     name: &'static str,

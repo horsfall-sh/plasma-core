@@ -18,11 +18,11 @@
 
 mod rig;
 
-use rig::*;
 use plasma_core_client::signer::SendOpts;
 use plasma_core_client::summary::{InboxFilter, URGENT_WINDOW_S};
 use plasma_core_client::{FENCE_CLOSE, FENCE_OPEN, ItemState, Summary, fence};
 use plasma_core_proto::Kind;
+use rig::*;
 
 /// The five bodies. Each is distinctive so a leak into `summary` is unmistakable.
 const OWED: &str = "certify the redis rig before thursday";

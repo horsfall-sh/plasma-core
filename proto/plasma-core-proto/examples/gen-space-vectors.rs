@@ -11,11 +11,11 @@
 //! reader must refuse, built by changing one thing in a positive.
 
 use ciborium::Value;
-use serde_json::{Value as Json, json};
-use std::path::Path;
 use plasma_core_crypto::canonical;
 use plasma_core_proto::ledger::{self, space as lsp};
 use plasma_core_proto::space::{self, Answer, Header, Kind, Lane, SaltSource, Sig};
+use serde_json::{Value as Json, json};
+use std::path::Path;
 
 const GENERATOR: &str = concat!(
     "plasma-core-proto ",

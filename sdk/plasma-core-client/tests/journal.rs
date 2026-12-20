@@ -5,11 +5,11 @@
 //! re-signing, pending bytes are what a restart resends, a burned reservation is reported for
 //! abandonment, `done` before the ack survives, duplicates by `msg_id` are never new twice.
 
-use std::path::PathBuf;
 use plasma_core_client::journal::{Error, InboxItem, InboxRow, Journal, Outbound, OutboxRow, Seen};
 use plasma_core_core::testkit;
 use plasma_core_proto::Message;
 use plasma_core_proto::message::msg_id;
+use std::path::PathBuf;
 
 fn path(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("plasma-core-journal-test-{}", std::process::id()));

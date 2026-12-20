@@ -15,7 +15,6 @@
 //! * a pin that does not parse refuses at `resolve`, naming which pin.
 
 use ed25519_dalek::SigningKey;
-use std::path::{Path, PathBuf};
 use plasma_core_client::bus::{self, BusLink, Identity};
 use plasma_core_client::journal::Journal;
 use plasma_core_client::registry_view::{ClientView, Pins};
@@ -25,6 +24,7 @@ use plasma_core_proto::registry;
 use plasma_core_proto::request::Args;
 use plasma_core_sidecar::settings::{Flags, Settings};
 use plasma_core_store::{LedgerStore, block_on};
+use std::path::{Path, PathBuf};
 
 const BUS: &str = "testbus";
 const T0: i64 = 1_800_000_000;

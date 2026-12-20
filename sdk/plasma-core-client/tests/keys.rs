@@ -4,9 +4,9 @@
 //! back to the same kids, refused when readable by others, seal/open round trip between two
 //! identities, and nothing printable carries key bytes.
 
-use std::path::PathBuf;
 use plasma_core_client::keys::{KEM_FILE, KeyError, Keys, SIG_FILE};
 use plasma_core_crypto::seal;
+use std::path::PathBuf;
 
 fn dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("plasma-core-keys-test-{}-{tag}", std::process::id()));

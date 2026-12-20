@@ -9,9 +9,9 @@
 //! binary rather than from a test that would have to send itself a `SIGTERM`.
 mod rig;
 
-use rig::Arg;
 use plasma_core_store_server::auth::Keys;
 use plasma_core_store_server::sql::{Allowlist, Grant};
+use rig::Arg;
 
 /// Criterion 6. The audience is `<database>@<instance>/<epoch>`, so a token minted for the
 /// database by name — which is every token that exists today — does not open a restored copy.

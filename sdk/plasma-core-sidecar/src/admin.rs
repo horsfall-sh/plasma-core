@@ -22,9 +22,6 @@
 use crate::config::Config;
 use crate::render::ItemOut;
 use crate::settings::{self, Argv, Flags, Settings};
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
 use plasma_core_client::bus;
 use plasma_core_client::enrol_request::EnrolRequest;
 use plasma_core_client::inspect::Plain;
@@ -32,6 +29,9 @@ use plasma_core_client::journal::Journal;
 use plasma_core_client::keys::{KEM_FILE, KeyError, Keys, SIG_FILE};
 use plasma_core_proto::registry::{self, Body, RegOp};
 use plasma_core_proto::request::Args as BusArgs;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 /// What went wrong, and therefore which exit code (§4.3: `1` refused, `2` usage).
 pub enum Fail {
@@ -217,8 +217,8 @@ fn subject_of(a: &Argv) -> Result<(PathBuf, Keys, String, String), Fail> {
     let cfg = Config::read(&settings::config_path(&home))
         .map_err(|e| Fail::Usage(e.to_string()))?
         .unwrap_or_default();
-    let id =
-        settings::pick(flags.id, cfg.id, "PLASMA_CORE_ID").ok_or_else(|| Fail::Usage("no identity: give --id".into()))?;
+    let id = settings::pick(flags.id, cfg.id, "PLASMA_CORE_ID")
+        .ok_or_else(|| Fail::Usage("no identity: give --id".into()))?;
     let bus_id = settings::pick(flags.bus_id, cfg.bus_id, "PLASMA_CORE_BUS_ID")
         .ok_or_else(|| Fail::Usage("no bus id: give --bus-id".into()))?;
     let keys =
@@ -264,7 +264,11 @@ pub fn enrol_request(a: &Argv) -> Result<(), Fail> {
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("enrol-request.cbor"));
     fs::write(&out, &req).map_err(|e| Fail::Refused(format!("{}: {e}", out.display())))?;
-    println!("plasma-core-sidecar enrol request: {} ({} bytes)", out.display(), req.len());
+    println!(
+        "plasma-core-sidecar enrol request: {} ({} bytes)",
+        out.display(),
+        req.len()
+    );
     println!("  subject   {id}");
     println!("  bus_id    {bus_id}");
     println!("  ts        {ts}");
@@ -408,7 +412,8 @@ fn print_header(p: &Plain) {
 /// `decode <envelope.cbor> [--body]` — the plaintext header, and the body only through the fence.
 pub fn decode(a: &Argv, path: &str) -> Result<(), Fail> {
     let bytes = read_file(Path::new(path))?;
-    let plain = plasma_core_client::inspect::parse_message(&bytes).map_err(|e| Fail::Refused(format!("envelope: {e}")))?;
+    let plain =
+        plasma_core_client::inspect::parse_message(&bytes).map_err(|e| Fail::Refused(format!("envelope: {e}")))?;
     print_header(&plain);
     if !a.has("body") {
         return Ok(());

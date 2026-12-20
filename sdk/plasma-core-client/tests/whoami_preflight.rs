@@ -13,8 +13,6 @@
 
 mod rig;
 
-use rig::*;
-use std::path::Path;
 use plasma_core_client::bus::{self, BusLink, Identity};
 use plasma_core_client::journal::Journal;
 use plasma_core_client::registry_view;
@@ -25,6 +23,8 @@ use plasma_core_proto::registry::{self, Body, Entry, KeyState, RegOp, SubjectSta
 use plasma_core_proto::request::Args;
 use plasma_core_proto::validate::{IdentityStatus, KeyKind};
 use plasma_core_store::{RegistryStore, block_on};
+use rig::*;
+use std::path::Path;
 
 /// A bus that answers alice's `registry_get` whatever her state: it asks the real bus as bob
 /// (active, so served) and hands alice that reply. A stand-in for a bus that should have refused.

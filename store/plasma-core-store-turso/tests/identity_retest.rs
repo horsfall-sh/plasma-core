@@ -20,9 +20,9 @@
 
 mod rig;
 
-use rig::world;
 use plasma_core_store::block_on;
 use plasma_core_store_turso::{Adopted, Cipher, DbKey, ManifestState, adopt_instance, connect, open_database};
+use rig::world;
 
 fn open(path: &str, key: &DbKey, now: i64) -> Result<plasma_core_store_turso::Identity, String> {
     block_on(async {

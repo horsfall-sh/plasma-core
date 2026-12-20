@@ -24,8 +24,6 @@
 
 use crate::bus::{Bus, Response, store_err};
 use crate::call::{Seen, call_result, labels};
-use serde_json::{Map, Value as J, json};
-use std::collections::{BTreeMap, BTreeSet};
 use plasma_core_proto::ledger::space as lsp;
 use plasma_core_proto::ledger::{self, Ev};
 use plasma_core_proto::path::{self, Class, Effect, Path};
@@ -42,6 +40,8 @@ use plasma_core_store::space::{
 use plasma_core_store::{
     BlobStore, CounterStore, Hash, LedgerStore, PayloadStore, QueueStore, RegistryStore, SpaceStore, StoreError,
 };
+use serde_json::{Map, Value as J, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The bct of every answer the handler gives.
 pub const ANSWER_BCT: &str = "application/json";

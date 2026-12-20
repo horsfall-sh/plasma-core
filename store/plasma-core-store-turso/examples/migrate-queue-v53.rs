@@ -11,8 +11,8 @@
 //! nothing. All the work is in [`plasma_core_store_turso::migrate_queue_v53`]; this file only reads
 //! the environment, the arguments and the envelope deadline, and prints counts.
 
-use std::path::Path;
 use plasma_core_store_turso::{Cipher, DbKey, V53Mode, migrate_queue_v53};
+use std::path::Path;
 
 fn var(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("{name} must be set"))
@@ -46,7 +46,9 @@ fn run() -> Result<(), String> {
         Ok(other) => return Err(format!("PLASMA_CORE_STORE_CIPHER={other}: aes256gcm or aegis256")),
     };
     let dead_after_s: i64 = match std::env::var("PLASMA_CORE_STORE_DEAD_AFTER_S") {
-        Ok(v) => v.parse().map_err(|e| format!("PLASMA_CORE_STORE_DEAD_AFTER_S={v}: {e}"))?,
+        Ok(v) => v
+            .parse()
+            .map_err(|e| format!("PLASMA_CORE_STORE_DEAD_AFTER_S={v}: {e}"))?,
         Err(_) => 86_400,
     };
     if dead_after_s <= 0 {

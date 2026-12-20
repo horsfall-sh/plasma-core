@@ -3,9 +3,9 @@
 //! Known-answer tests from `spec/vectors/` (protocol §14). These run on every enabled KEM
 //! backend; with both backends on, ciphertexts are cross-decapsulated (ADR 0002).
 
+use plasma_core_crypto::kem::{CT_LEN, EK_LEN, HybridKem};
 use serde::Deserialize;
 use std::path::PathBuf;
-use plasma_core_crypto::kem::{CT_LEN, EK_LEN, HybridKem};
 
 #[derive(Deserialize)]
 struct File {

@@ -8,8 +8,8 @@
 use crate::header::{MAX_ATT, MAX_BODY, MAX_ENVELOPE};
 use crate::{Error, Message, id, topic};
 use ciborium::Value;
-use serde::{Deserialize, Serialize};
 use plasma_core_crypto::canonical;
+use serde::{Deserialize, Serialize};
 
 /// `pickup.max` cap and `pickup.wait_ms` cap (§7.1).
 pub const MAX_PICKUP: u64 = 16;

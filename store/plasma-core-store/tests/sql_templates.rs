@@ -9,9 +9,9 @@
 //! adds SQL therefore fails CI until the table is updated — which is the point: the server must
 //! never be the reason a new statement silently works, nor the reason one silently stops.
 
+use plasma_core_store::sql::templates;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use plasma_core_store::sql::templates;
 
 /// `store/plasma-core-store` → the repository root.
 fn repo_root() -> PathBuf {

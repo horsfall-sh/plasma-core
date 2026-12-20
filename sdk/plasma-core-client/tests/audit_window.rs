@@ -6,10 +6,10 @@
 
 mod rig;
 
-use rig::*;
 use plasma_core_client::signer::{Error, SendOpts};
 use plasma_core_proto::Kind;
 use plasma_core_store::{LedgerStore, block_on};
+use rig::*;
 
 const FAR: u64 = 4_000_000_000;
 

@@ -5,11 +5,6 @@
 //! The console identity is supplied by flag (`--name`, `--identity`), so moving from a locally
 //! bootstrapped auditor to an identity enrolled on the cluster is a change of flags, not of code.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use plasma_core_client::enrol_request::EnrolRequest;
 use plasma_core_client::keys::Keys;
 use plasma_core_console::api::{ApiError, Console, KeyPin};
@@ -20,6 +15,11 @@ use plasma_core_console::index::{Index, Live, REFRESH_PAGES, verify_page};
 use plasma_core_console::reels;
 use plasma_core_proto::checkpoint::parse_verifier_key;
 use plasma_core_proto::registry::seeds_from_master;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 const USAGE: &str = "\
 plasma-core-console — the read-only plasma-core console
@@ -1426,7 +1426,10 @@ mod tests {
     fn a_bare_request_gets_a_page_not_the_whole_ledger() {
         let (from, to) = ledger_range(&get(&[])).unwrap();
         assert_eq!((from, to), (0, plasma_core_console::api::DEFAULT_PAGE));
-        assert!(to < plasma_core_console::api::MAX_PAGE, "the default must be under the cap");
+        assert!(
+            to < plasma_core_console::api::MAX_PAGE,
+            "the default must be under the cap"
+        );
     }
 
     #[test]

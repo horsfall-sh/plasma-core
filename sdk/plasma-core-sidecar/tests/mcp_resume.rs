@@ -2,10 +2,10 @@
 
 //! a139 T3-b.4c: step 7's MCP check on [`ENV_MCP_RESUME`] and the stdin carry's seal check.
 
-use std::ffi::OsStr;
-use std::io::Write as _;
 use plasma_core_sidecar::mcp::PROTOCOL_VERSION;
 use plasma_core_sidecar::selfupdate::{CARRY_MAX, McpResume, NO_SESSION, read_carry};
+use std::ffi::OsStr;
+use std::io::Write as _;
 
 fn refused(value: &str) -> String {
     McpResume::check(OsStr::new(value), PROTOCOL_VERSION)

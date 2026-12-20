@@ -18,11 +18,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ciborium::Value;
-use serde::Serialize;
 use plasma_core_console_verify::EntryView;
 use plasma_core_console_verify::space_chain::{self, Fault};
 use plasma_core_proto::ledger::space::{Body, SpaceEntry, Version};
 use plasma_core_proto::space::Kind;
+use serde::Serialize;
 
 use crate::api::ApiError;
 use crate::index::IndexState;
@@ -542,8 +542,8 @@ fn chain_order(m: &[Recorded]) -> Option<Vec<VersionRow>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value as Json;
     use plasma_core_proto::ledger::space::{Leave, RoleChange, SpaceCreate};
+    use serde_json::Value as Json;
 
     const S: Id = [1; 32];
     const M: Id = [2; 32];

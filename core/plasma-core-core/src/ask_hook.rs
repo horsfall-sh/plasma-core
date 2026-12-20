@@ -78,9 +78,9 @@ impl RoleCheck for AskRoles {
 mod tests {
     use super::*;
     use crate::hooks::BeforeCtx;
-    use std::collections::{BTreeMap, BTreeSet};
     use plasma_core_proto::Kind;
     use plasma_core_proto::ask_roles::{Role, RoleRecord};
+    use std::collections::{BTreeMap, BTreeSet};
 
     const C1: &str = "1111111111111111111111111111111111111111";
 

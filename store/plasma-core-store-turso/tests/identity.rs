@@ -6,11 +6,11 @@
 
 mod rig;
 
-use rig::{key_hex, world};
 use plasma_core_store::block_on;
 use plasma_core_store_turso::{
     Adopted, Cipher, DbKey, KeyError, ManifestState, adopt_instance, connect, open_database, read_manifest,
 };
+use rig::{key_hex, world};
 
 /// Open the database the way a store server does, returning the identity it reports.
 fn open(path: &str, key: &DbKey, now: i64) -> Result<plasma_core_store_turso::Identity, String> {
@@ -91,7 +91,10 @@ fn a_fresh_database_is_stamped_with_an_instance_a_fingerprint_and_a_manifest() {
     );
 
     // the audience a token must claim is derived from all three names
-    assert_eq!(id.audience("plasma-core-test"), format!("plasma-core-test@{}/1", id.instance));
+    assert_eq!(
+        id.audience("plasma-core-test"),
+        format!("plasma-core-test@{}/1", id.instance)
+    );
 
     // and no key material rides along in the cleartext label
     let text = std::fs::read_to_string(format!("{path}.manifest.json")).unwrap();

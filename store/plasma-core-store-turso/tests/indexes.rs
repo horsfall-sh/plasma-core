@@ -4,9 +4,9 @@
 //! in-memory Turso database with the exact `templates::WIRE` text the backends send (moved from
 //! the removed rusqlite crate by A-137; the plan is now the engine's that serves them).
 
-use turso::Value;
 use plasma_core_store::block_on;
 use plasma_core_store::sql::{SCHEMA, templates::WIRE};
+use turso::Value;
 
 fn wire(head: &str) -> &'static str {
     let hits: Vec<_> = WIRE.iter().filter(|s| s.starts_with(head)).collect();

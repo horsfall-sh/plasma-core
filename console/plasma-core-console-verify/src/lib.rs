@@ -26,12 +26,12 @@ pub mod space_chain;
 pub mod space_content;
 pub mod space_owner;
 
-use serde::{Deserialize, Serialize};
-use std::alloc::{Layout, alloc, dealloc};
 use plasma_core_crypto::hash::merkle_root;
 use plasma_core_crypto::merkle::verify_inclusion;
 use plasma_core_proto::checkpoint::{self, Known};
 use plasma_core_proto::ledger;
+use serde::{Deserialize, Serialize};
+use std::alloc::{Layout, alloc, dealloc};
 
 // ---- the request and the answer ---------------------------------------------------------------
 

@@ -17,16 +17,16 @@
 #![allow(dead_code)]
 
 use ed25519_dalek::{Signer as _, SigningKey};
+use plasma_core_store_server::auth::Keys;
+use plasma_core_store_server::sql::Allowlist;
+use plasma_core_store_server::{Config, Identities, Server, http};
+use plasma_core_store_turso::{Cipher, DbKey};
 use sha2::{Digest as _, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use plasma_core_store_server::auth::Keys;
-use plasma_core_store_server::sql::Allowlist;
-use plasma_core_store_server::{Config, Identities, Server, http};
-use plasma_core_store_turso::{Cipher, DbKey};
 
 pub const DATABASE: &str = "test-bus";
 pub const IDENTITY: &str = "bus-a";
@@ -366,7 +366,10 @@ impl Arg {
             Arg::Text(s) => format!(r#"{{"type":"text","value":{}}}"#, json_string(s)),
             Arg::Owned(s) => format!(r#"{{"type":"text","value":{}}}"#, json_string(s)),
             Arg::Blob(b) => {
-                format!(r#"{{"type":"blob","base64":"{}"}}"#, plasma_core_store_server::b64_encode(b))
+                format!(
+                    r#"{{"type":"blob","base64":"{}"}}"#,
+                    plasma_core_store_server::b64_encode(b)
+                )
             }
         }
     }
@@ -485,7 +488,9 @@ fn cell(v: &serde_json::Value) -> Cell {
         "integer" => Cell::Int(v["value"].as_str().expect("decimal string").parse().expect("i64")),
         "float" => Cell::Float(v["value"].as_f64().expect("f64")),
         "text" => Cell::Text(v["value"].as_str().expect("text").to_string()),
-        "blob" => Cell::Blob(plasma_core_store_server::b64_decode(v["base64"].as_str().expect("base64")).expect("base64")),
+        "blob" => {
+            Cell::Blob(plasma_core_store_server::b64_decode(v["base64"].as_str().expect("base64")).expect("base64"))
+        }
         other => panic!("unexpected value type {other}"),
     }
 }

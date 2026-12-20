@@ -11,11 +11,15 @@
 
 use ciborium::Value;
 use ed25519_dalek::SigningKey;
+use plasma_core_crypto::{canonical, hash, sign};
 use serde_json::json;
 use std::path::Path;
-use plasma_core_crypto::{canonical, hash, sign};
 
-const GENERATOR: &str = concat!("plasma-core-crypto ", env!("CARGO_PKG_VERSION"), " examples/gen-vectors");
+const GENERATOR: &str = concat!(
+    "plasma-core-crypto ",
+    env!("CARGO_PKG_VERSION"),
+    " examples/gen-vectors"
+);
 
 /// RFC 8032 §7.1 test 1 secret key: a fixed, public, well-known seed.
 const RFC8032_TEST1_SK: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";

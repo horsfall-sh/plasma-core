@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use serde_json::Value;
 use plasma_core_proto::path::{Class, Effect, Rule};
 use plasma_core_proto::space_decision::{Need, Right, Space, Tool, Who, World, decide};
+use serde_json::Value;
 
 fn file() -> Value {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/space/decision.json");

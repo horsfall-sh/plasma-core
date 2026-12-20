@@ -5,9 +5,9 @@
 
 mod rig;
 
-use rig::{key_hex, world};
 use plasma_core_store::{BlobStore as _, PayloadStore as _, QueueStore as _, StoreError, block_on};
 use plasma_core_store_turso::{Cipher, DbKey, KeyError, TursoStores};
+use rig::{key_hex, world};
 
 const CANARY_BODY: &[u8] = b"CANARY-BODY-5f21-must-never-touch-the-disk";
 const CANARY_CHANNEL: &str = "inbox:canary-5f21";

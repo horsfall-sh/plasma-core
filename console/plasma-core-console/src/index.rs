@@ -33,8 +33,8 @@ use crate::drift::{Drift, DriftView};
 use crate::factory::{Depths, Factory, FactoryView, Fault};
 use crate::flow::{Flow, FlowView};
 use crate::week::{Handle, Week, WeeksView};
-use serde::Serialize;
 use plasma_core_console_verify::{EntryView, UNKNOWN_KIND, VerifyRequest, VerifyResult};
+use serde::Serialize;
 
 use crate::spaces::Spaces;
 

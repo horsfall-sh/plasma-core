@@ -1249,7 +1249,9 @@ mod tests {
         it.delivery = 4;
         let f = fence(&it);
         assert!(open_line(&f).contains("later_in_batch=2"));
-        assert!(f.contains("[plasma-mcp] NEWER: Newer from heidi: 0; newer in this txn: 1 (0badc0de). Read those first."));
+        assert!(
+            f.contains("[plasma-mcp] NEWER: Newer from heidi: 0; newer in this txn: 1 (0badc0de). Read those first.")
+        );
         assert!(f.contains("[plasma-mcp] LATER: 2 newer from heidi or in this txn in this batch; read those first."));
         assert!(f.contains("[plasma-mcp] LAST CHANCE: delivery 4 of max 5; if this lease ends unacked it is dead."));
         it.delivery = 3;

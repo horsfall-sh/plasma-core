@@ -29,9 +29,9 @@
 use crate::admin::Fail;
 use crate::selfupdate::McpResume;
 use crate::settings::{self, Argv, Flags, Settings};
-use std::ffi::OsStr;
 #[cfg(doc)]
 use plasma_core_client::signer::Signer;
+use std::ffi::OsStr;
 
 /// The value flag that carries step 6's [`crate::selfupdate::ENV_MCP_RESUME`] to the child. It is
 /// a flag, not the variable: the preflight child runs with every handover variable scrubbed.

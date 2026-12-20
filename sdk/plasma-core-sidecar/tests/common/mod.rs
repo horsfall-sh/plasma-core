@@ -5,6 +5,11 @@
 //! so no test reads the operator's own `$HOME/.plasma-core`.
 #![allow(dead_code)]
 
+use plasma_core_client::keys::{KEM_FILE, SIG_FILE};
+use plasma_core_client::signer::system_clock;
+use plasma_core_core::testkit::{self, TestBus};
+use plasma_core_proto::registry;
+use plasma_core_store::block_on;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -12,11 +17,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use plasma_core_client::keys::{KEM_FILE, SIG_FILE};
-use plasma_core_client::signer::system_clock;
-use plasma_core_core::testkit::{self, TestBus};
-use plasma_core_proto::registry;
-use plasma_core_store::block_on;
 
 pub const BUS_ID: &str = "t3d2b1";
 /// bob's key seed on the bus (the testkit's `ident("bob", 2)`).

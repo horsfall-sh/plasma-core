@@ -24,13 +24,6 @@
 //! and never a reason to stay alive -- which is the bug this rule exists to prevent, since a
 //! ticker holding a `Sender` made "every sender dropped" stop meaning "every caller gone".
 
-use std::ffi::OsString;
-use std::io::Write;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 use plasma_core_client::bus::HttpLink;
 use plasma_core_client::health::{TASK_CLASS_NONE, TICK_PERIOD_S};
 use plasma_core_client::signer::{Signer, Upkeep};
@@ -42,6 +35,13 @@ use plasma_core_sidecar::rpc::{Dispatch, INTERNAL_ERROR, RpcError};
 use plasma_core_sidecar::selfupdate::{self, Adopted, ExecPlan, Inherited, LOCAL_CHECK_CAP, McpResume};
 use plasma_core_sidecar::settings::{self, Argv, Flags, Settings};
 use plasma_core_sidecar::{Service, socket};
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 plasma-core-sidecar init    [--home DIR] [--id NAME] [--bus URL] [--bus-id ID] [--bootstrap HEX]
@@ -302,8 +302,8 @@ fn step7(a: &Argv, t: &Transports, s: Successor) -> Result<Step7, String> {
         adopted: Adopted { listen, lock, carry },
         started,
     } = s;
-    let resume =
-        McpResume::check(&inherited.mcp_resume, plasma_core_sidecar::mcp::PROTOCOL_VERSION).map_err(|e| e.to_string())?;
+    let resume = McpResume::check(&inherited.mcp_resume, plasma_core_sidecar::mcp::PROTOCOL_VERSION)
+        .map_err(|e| e.to_string())?;
     // A session is stdio's, like a carry: without --mcp-stdio nothing would serve its client
     // (red-keep SHOULD-1).
     if resume.is_some() && !t.stdio {
@@ -641,7 +641,10 @@ fn run(a: &Argv, t: Transports, succ: Option<Successor>) -> Result<(), Fail> {
                 let _ = jobs.send(Job::Stop);
             }
         });
-        eprintln!("plasma-core-sidecar: socket at {}", t.socket.as_ref().unwrap().display());
+        eprintln!(
+            "plasma-core-sidecar: socket at {}",
+            t.socket.as_ref().unwrap().display()
+        );
     }
     // One ticker for every period: `tick` asks each one whether it is due, so the check-in's
     // 60 s and the refresh's 10 min cannot drift apart and a tick with nothing due makes no bus

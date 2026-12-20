@@ -60,6 +60,7 @@
 //! them would inherit the named fds. The caller runs [`HeldBinary::exec`] only once the other
 //! threads are quiet (S14 step 5); the slice that wires this into `run` enforces it.
 
+use plasma_core_fdpass::{Handed, Kind};
 use sha2::{Digest as _, Sha256};
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
@@ -75,7 +76,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use plasma_core_fdpass::{Handed, Kind};
 
 /// How many `.bak` binaries step 3 keeps beside the installed one: the one it just made and
 /// one before it.
@@ -888,7 +888,10 @@ pub fn handover_env(
         (ENV_STDIN_CARRY, carry),
     ] {
         if let Some(fd) = fd {
-            env.push((OsString::from(k), OsString::from(plasma_core_fdpass::handover_value(fd)?)));
+            env.push((
+                OsString::from(k),
+                OsString::from(plasma_core_fdpass::handover_value(fd)?),
+            ));
         }
     }
     Ok(env)

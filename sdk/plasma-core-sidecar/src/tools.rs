@@ -10,13 +10,13 @@
 
 use crate::render::{self, ItemOut, NOTHING_HELD};
 use crate::rpc::{INTERNAL_ERROR, RpcError};
-use serde_json::{Value, json};
 use plasma_core_client::bus::BusLink;
 use plasma_core_client::signer::{Pickup, SendOpts, Signer};
 use plasma_core_client::summary::{InboxFilter, STALE_UNACKED_MIN};
 use plasma_core_client::{ItemState, Kind};
 use plasma_core_proto::header::{MAX_REF_ENTRIES, MAX_REF_KEY, MAX_REF_VALUE};
 use plasma_core_proto::request::{MAX_PICKUP, MAX_WAIT_MS};
+use serde_json::{Value, json};
 
 /// What a tool produced: content blocks for the model, structured JSON for a program.
 pub struct Output {
@@ -1044,7 +1044,8 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             let r = opt_str(m, "ref")?.unwrap_or("");
             // refuse here, before the signer spends a sequence number on it
             let idle = state == plasma_core_proto::request::Status::Idle;
-            if (r.is_empty() && !idle) || (!r.is_empty() && (idle || !plasma_core_proto::request::valid_status_ref(r))) {
+            if (r.is_empty() && !idle) || (!r.is_empty() && (idle || !plasma_core_proto::request::valid_status_ref(r)))
+            {
                 return Err(RpcError::params(
                     "ref: up to 64 characters of A-Z a-z 0-9 . _ : - (required unless idle; idle takes none)",
                 ));

@@ -16,8 +16,8 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use plasma_core_proto::request::{Status, valid_status_ref};
+use serde_json::{Value, json};
 
 /// The longest this client waits for an answer. The sidecar answers a set from its own journal;
 /// a hook must never hang a turn behind it.

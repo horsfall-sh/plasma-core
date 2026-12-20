@@ -7,10 +7,10 @@
 //! actually passes `EnrolRequest::check` -- the same function the tool that signs the entry
 //! calls -- and that the master is nowhere in it.
 
-use std::path::PathBuf;
-use std::process::Command;
 use plasma_core_client::enrol_request::EnrolRequest;
 use plasma_core_client::keys::Keys;
+use std::path::PathBuf;
+use std::process::Command;
 
 const MASTER_HEX: &str = "7f3a1c0e5b9d2648a1f0c3e7b5d94826fa0e1c3b5d79824610fe3c5a7b9d2648";
 const BUS: &str = "plasma-core-dev";

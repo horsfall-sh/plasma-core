@@ -10,12 +10,12 @@
 #[path = "../../plasma-core-client/tests/rig/mod.rs"]
 mod rig;
 
+use plasma_core_sidecar::{Service, socket};
 use rig::*;
 use serde_json::{Value, json};
 use std::io::{BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use plasma_core_sidecar::{Service, socket};
 
 fn call(svc: &mut Service<InProc>, tool: &str, args: Value) -> Value {
     let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",

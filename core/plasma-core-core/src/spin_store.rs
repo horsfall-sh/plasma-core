@@ -5,9 +5,9 @@
 //! statement on one hosted connection, so `BEGIN IMMEDIATE` … `COMMIT` as plain statements give
 //! the same single-writer atomicity. This module only compiles for the Wasm target.
 
+use plasma_core_store::*;
 use spin_sdk::sqlite::{Connection, Error as SqlError, RowResult, Value};
 use std::rc::Rc;
-use plasma_core_store::*;
 
 fn err(e: SqlError) -> StoreError {
     StoreError::Unavailable(e.to_string())

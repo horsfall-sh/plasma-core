@@ -7,8 +7,8 @@
 
 use crate::Error;
 use ciborium::Value;
-use std::collections::BTreeMap;
 use plasma_core_crypto::{canonical, sha256};
+use std::collections::BTreeMap;
 
 /// The body cap a row may carry before sealing (the live cap).
 pub const MAX_IMPORT_BODY: usize = 256 * 1024;

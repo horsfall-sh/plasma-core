@@ -23,10 +23,10 @@
 //!
 //! Nothing here is shown yet. Section 9 wiring decides how the views use it.
 
-use std::collections::{BTreeMap, BTreeSet};
 use plasma_core_proto::space_decision::{self, Right, Space, Who};
 use plasma_core_proto::space_record::SpaceRecord;
 use plasma_core_proto::validate::IdentityStatus;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The class of a conversation, as the space record writes it (§2).
 const CONVERSATION: &str = "conversation";

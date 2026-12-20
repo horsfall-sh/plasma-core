@@ -29,9 +29,9 @@
 //! * a subject whose first registry write lost its ledger append and is not repaired yet (the
 //!   core repairs it at the next write to that subject).
 
-use std::collections::{BTreeMap, BTreeSet};
 use plasma_core_proto::registry::{self, AdminSet, Body};
 use plasma_core_proto::{IdentityStatus, KeyKind, ledger, svc};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `subject_label` in the bus core: `subject-<name>`, or `subject-~<hash>` for a name that is
 /// not printable ASCII.

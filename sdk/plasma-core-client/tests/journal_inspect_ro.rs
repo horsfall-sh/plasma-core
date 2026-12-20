@@ -10,12 +10,12 @@
 //! inspector's close believed it was the last connection, checkpointed, and deleted the live
 //! writer's -wal and -shm. A read-only connection never does that.
 
+use plasma_core_client::journal::{Error, Journal};
 use rusqlite::Connection;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use plasma_core_client::journal::{Error, Journal};
 
 /// The child's journal path; the child prints what it read and exits.
 const CHILD: &str = "PLASMA_CORE_T3D2B0_INSPECT_CHILD";

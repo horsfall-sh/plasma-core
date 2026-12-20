@@ -4,6 +4,11 @@
 //! the migration deferral and the rollback to the `.bak`. `/bin/sh` stands in for a sidecar
 //! binary.
 
+use plasma_core_sidecar::selfupdate::{
+    self, ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ENV_UPGRADE_SHA256, ExecPlan,
+    FileId, HeldBinary, Inherited, LOCAL_CHECK_CAP, UpdateError, may_migrate, restore_name, rollback, rollback_target,
+    within_cap,
+};
 use std::ffi::OsString;
 use std::fs;
 use std::os::fd::{AsFd, AsRawFd as _};
@@ -13,11 +18,6 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use plasma_core_sidecar::selfupdate::{
-    self, ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ENV_UPGRADE_SHA256, ExecPlan,
-    FileId, HeldBinary, Inherited, LOCAL_CHECK_CAP, UpdateError, may_migrate, restore_name, rollback, rollback_target,
-    within_cap,
-};
 
 const SH: &str = "/bin/sh";
 
@@ -117,7 +117,10 @@ fn good_env(h: &Handover) -> Vec<(&'static str, String)> {
         (ENV_LISTEN_FD, hv(&h.listen)),
         (ENV_LOCK_FD, hv(&h.lock)),
         (ENV_MCP_RESUME, "2025-06-18".into()),
-        (ENV_UPGRADE_FROM, "/opt/plasma-core/bin/plasma-core-sidecar.1.2.0.bak".into()),
+        (
+            ENV_UPGRADE_FROM,
+            "/opt/plasma-core/bin/plasma-core-sidecar.1.2.0.bak".into(),
+        ),
     ]
 }
 
@@ -129,7 +132,10 @@ fn step7_accepts_what_step6_hands_over() {
     assert_eq!(got.lock.fd, h.lock.as_raw_fd());
     assert_eq!(got.carry, None);
     assert_eq!(got.mcp_resume, "2025-06-18");
-    assert_eq!(got.upgrade_from, Path::new("/opt/plasma-core/bin/plasma-core-sidecar.1.2.0.bak"));
+    assert_eq!(
+        got.upgrade_from,
+        Path::new("/opt/plasma-core/bin/plasma-core-sidecar.1.2.0.bak")
+    );
 }
 
 #[test]
@@ -446,7 +452,11 @@ fn rollback_child() {
         env.push((k.into(), "7".into()));
     }
     let plan = ExecPlan {
-        argv: vec!["/opt/plasma-core/bin/plasma-core-sidecar".into(), "-c".into(), script.into()],
+        argv: vec![
+            "/opt/plasma-core/bin/plasma-core-sidecar".into(),
+            "-c".into(),
+            script.into(),
+        ],
         env,
         inherit: vec![],
     };

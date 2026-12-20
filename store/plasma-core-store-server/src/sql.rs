@@ -223,11 +223,9 @@ impl Allowlist {
         }
         let stmt = parse_one(sql)?;
         shape_ok(&stmt)?;
-        let matched = self
-            .templates
-            .iter()
-            .find(|t| t.stmt == stmt)
-            .ok_or_else(|| refuse("statement is not one this store serves (plasma_core_store::sql::templates::WIRE)"))?;
+        let matched = self.templates.iter().find(|t| t.stmt == stmt).ok_or_else(|| {
+            refuse("statement is not one this store serves (plasma_core_store::sql::templates::WIRE)")
+        })?;
         if matched.params != args {
             return Err(refuse("argument count does not match the statement's parameters"));
         }

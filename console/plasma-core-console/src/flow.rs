@@ -29,8 +29,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use serde::Serialize;
 use plasma_core_console_verify::EntryView;
+use serde::Serialize;
 
 /// Tasks kept. Past it a new conversation is counted in `Excluded::tasks_over` and not tracked.
 const TASKS_MAX: usize = 50_000;

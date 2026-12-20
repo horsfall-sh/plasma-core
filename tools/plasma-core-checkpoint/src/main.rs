@@ -17,15 +17,15 @@
 #![forbid(unsafe_code)]
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use plasma_core_checkpoint::mirror::Mirror;
 use plasma_core_checkpoint::signer::{self, Outcome, Pins, WitnessReply};
 use plasma_core_client::bus::{HttpLink, Identity};
 use plasma_core_crypto::kem::{Default as Kem, HybridKem};
 use plasma_core_proto::checkpoint;
 use plasma_core_proto::registry::{cose_key_ed25519, cose_key_xwing, kid_of, seeds_from_master};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 fn usage() -> ! {
     eprintln!(

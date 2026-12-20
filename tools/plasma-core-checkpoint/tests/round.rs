@@ -6,7 +6,6 @@
 
 use ciborium::Value;
 use ed25519_dalek::SigningKey;
-use std::path::PathBuf;
 use plasma_core_checkpoint::Error;
 use plasma_core_checkpoint::mirror::Mirror;
 use plasma_core_checkpoint::signer::{self, Outcome, Pins, WitnessReply};
@@ -21,6 +20,7 @@ use plasma_core_proto::registry::{
 use plasma_core_proto::request::{Args, Request};
 use plasma_core_store::mem::{MemBlob, MemCounter, MemLedger, MemPayload, MemQueue, MemRegistry};
 use plasma_core_store::{RegistryStore, block_on};
+use std::path::PathBuf;
 
 const BUS: &str = "testbus";
 const T0: i64 = 1_800_000_000;

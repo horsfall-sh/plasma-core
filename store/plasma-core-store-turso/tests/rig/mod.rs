@@ -6,9 +6,9 @@
 //! Both test binaries include this module and each uses part of it.
 #![allow(dead_code)]
 
+use plasma_core_store_turso::{Cipher, DbKey, TursoStores};
 use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
-use plasma_core_store_turso::{Cipher, DbKey, TursoStores};
 
 pub struct World {
     dir: PathBuf,

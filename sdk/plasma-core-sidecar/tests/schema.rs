@@ -27,12 +27,12 @@
 #[path = "../../plasma-core-client/tests/rig/mod.rs"]
 mod rig;
 
-use rig::*;
-use serde_json::{Value, json};
-use std::io::BufReader;
 use plasma_core_proto::Kind;
 use plasma_core_proto::request::MAX_PICKUP;
 use plasma_core_sidecar::Service;
+use rig::*;
+use serde_json::{Value, json};
+use std::io::BufReader;
 
 fn rpc(svc: &mut Service<InProc>, method: &str, params: Value) -> Value {
     let req = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});

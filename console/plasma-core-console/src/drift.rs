@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use serde::Serialize;
 use plasma_core_console_verify::EntryView;
+use serde::Serialize;
 
 const H: i64 = 3600;
 const DAY: i64 = 86_400;

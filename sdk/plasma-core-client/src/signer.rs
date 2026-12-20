@@ -3061,8 +3061,12 @@ impl<L: BusLink> Signer<L> {
         }
         let vk =
             ed25519_dalek::VerifyingKey::from_bytes(&key.pk).map_err(|_| reject("bad_signature", "registry key"))?;
-        plasma_core_crypto::sign::verify(&parsed.sign1, &vk, &plasma_core_crypto::domain(&self.pins.bus_id, "msg"))
-            .map_err(|_| reject("bad_signature", "envelope"))?;
+        plasma_core_crypto::sign::verify(
+            &parsed.sign1,
+            &vk,
+            &plasma_core_crypto::domain(&self.pins.bus_id, "msg"),
+        )
+        .map_err(|_| reject("bad_signature", "envelope"))?;
         Ok(())
     }
 

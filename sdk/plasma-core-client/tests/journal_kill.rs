@@ -12,12 +12,12 @@
 //! what the operating system already holds survives it, so it tests the journal's own order
 //! of writes and SQLite's atomic commit, not the disk.
 
+use plasma_core_client::journal::{Error, InboxItem, Journal, Outbound};
 use rusqlite::{Connection, params};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use plasma_core_client::journal::{Error, InboxItem, Journal, Outbound};
 
 const CHILD_ENV: &str = "PLASMA_CORE_F030_CHILD";
 const T0: i64 = 1_800_000_000;

@@ -9,10 +9,10 @@
 //! - `checkpoint.note`: that note, as submitted
 
 use crate::Error;
+use plasma_core_crypto::hash::merkle_root;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use plasma_core_crypto::hash::merkle_root;
 
 pub struct Mirror {
     dir: PathBuf,

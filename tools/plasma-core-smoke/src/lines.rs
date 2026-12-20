@@ -280,8 +280,8 @@ pub fn held(f: &Files, public: Option<&Public>) -> R<Held> {
                 &seed(&ids.checkpoint_seed, "the checkpoint seed")?,
             ),
         )?;
-        let ledger_pub =
-            plasma_core_proto::hex32(&ids.ledger_pub).ok_or("ledger_pub in the identities file is not 32 bytes of hex")?;
+        let ledger_pub = plasma_core_proto::hex32(&ids.ledger_pub)
+            .ok_or("ledger_pub in the identities file is not 32 bytes of hex")?;
         h.facts.put("ledger-pub", hex::encode(ledger_pub))?;
     }
     if let Some(bytes) = &f.admins {

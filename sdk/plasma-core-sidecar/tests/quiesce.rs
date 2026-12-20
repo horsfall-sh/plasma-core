@@ -2,6 +2,8 @@
 
 //! a139 T3-d2a: step 5's quiet wait through the gate. Real sockets, a stand-in dispatcher.
 
+use plasma_core_sidecar::quiesce::{Deferred, Gate, Lane, Plan, accept_gated, serve_gated};
+use plasma_core_sidecar::rpc::{Dispatch, MAX_LINE, METHOD_NOT_FOUND, RpcError};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -9,8 +11,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use plasma_core_sidecar::quiesce::{Deferred, Gate, Lane, Plan, accept_gated, serve_gated};
-use plasma_core_sidecar::rpc::{Dispatch, MAX_LINE, METHOD_NOT_FOUND, RpcError};
 
 struct Echo;
 impl Dispatch for Echo {

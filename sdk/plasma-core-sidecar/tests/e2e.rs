@@ -15,11 +15,6 @@
 //! read the same envelope from the outside.
 
 use ciborium::Value;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
 use plasma_core_client::bus::HttpLink;
 use plasma_core_client::journal::Journal;
 use plasma_core_client::keys::{KEM_FILE, Keys, SIG_FILE};
@@ -31,6 +26,11 @@ use plasma_core_proto::message::{Message, parse_envelope};
 use plasma_core_proto::registry::{self, Body, Entry as RegEntry, RegOp};
 use plasma_core_proto::request::Args as BusArgs;
 use plasma_core_store::{PayloadStore, block_on};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 const BUS: &str = "testbus";
 

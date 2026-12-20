@@ -5,15 +5,15 @@
 //! so this is a plain single-threaded `main`, as the top of the sidecar's is. Each case prints
 //! its name; any failure panics and fails the binary.
 
+use plasma_core_sidecar::selfupdate::{
+    ENV_MCP_RESUME, ENV_UPGRADE_FROM, Inherited, UpdateError, handover_env, is_cloexec, set_cloexec,
+};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd as _, AsRawFd as _, IntoRawFd as _, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use plasma_core_sidecar::selfupdate::{
-    ENV_MCP_RESUME, ENV_UPGRADE_FROM, Inherited, UpdateError, handover_env, is_cloexec, set_cloexec,
-};
 
 struct Dir(PathBuf);
 impl Drop for Dir {

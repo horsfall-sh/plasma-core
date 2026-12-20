@@ -13,7 +13,6 @@
 
 mod rig;
 
-use rig::*;
 use plasma_core_client::health::{
     CHECKIN_PERIOD_S, INBOX_POLL_PERIOD_S, REFRESH_PERIOD_S, REGISTRY_FRESH_S, REGISTRY_MAX_AGE_S,
 };
@@ -21,6 +20,7 @@ use plasma_core_client::journal::Journal;
 use plasma_core_client::registry_view::SelfWatch;
 use plasma_core_proto::Kind;
 use plasma_core_proto::request::Status;
+use rig::*;
 
 /// A4.7: the outage is the record, not a guess, and the bus coming back owes exactly one flush.
 #[test]

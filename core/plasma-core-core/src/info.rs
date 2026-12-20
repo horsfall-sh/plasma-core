@@ -297,7 +297,10 @@ impl Info {
             ),
             (text("bus_id"), text(&self.bus_id)),
             (text("slot"), opt(self.slot.as_deref())),
-            (text("store_schema"), Value::Integer(plasma_core_store::sql::SCHEMA_V.into())),
+            (
+                text("store_schema"),
+                Value::Integer(plasma_core_store::sql::SCHEMA_V.into()),
+            ),
             (text("quiesced"), Value::Bool(self.quiesce_until.is_some())),
             (
                 text("quiesce_until"),

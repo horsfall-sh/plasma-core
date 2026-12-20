@@ -13,6 +13,13 @@
 
 mod common;
 
+use plasma_core_client::journal::Journal;
+use plasma_core_sidecar::fault::ENV_T3_FAULT;
+use plasma_core_sidecar::selfupdate::{
+    ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ENV_UPGRADE_SHA256, HeldBinary,
+    McpResume, NO_SESSION, set_cloexec, sha256_hex,
+};
+use plasma_core_sidecar::settings::journal_path;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead as _, BufReader};
@@ -23,13 +30,6 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use plasma_core_client::journal::Journal;
-use plasma_core_sidecar::fault::ENV_T3_FAULT;
-use plasma_core_sidecar::selfupdate::{
-    ENV_LISTEN_FD, ENV_LOCK_FD, ENV_MCP_RESUME, ENV_STDIN_CARRY, ENV_UPGRADE_FROM, ENV_UPGRADE_SHA256, HeldBinary,
-    McpResume, NO_SESSION, set_cloexec, sha256_hex,
-};
-use plasma_core_sidecar::settings::journal_path;
 
 const BOOT: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 /// The discard port: nothing listens, so the bus is refused at once.

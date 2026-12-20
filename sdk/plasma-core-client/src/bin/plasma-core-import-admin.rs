@@ -109,7 +109,10 @@ fn now() -> Result<i64, String> {
 
 fn identity() -> Result<(bus::Identity, String), String> {
     let keys = Keys::load(Path::new(&env("PLASMA_CORE_ADMIN_KEYS")?)).map_err(|e| e.to_string())?;
-    Ok((keys.identity(&env("PLASMA_CORE_ADMIN_NAME")?), env("PLASMA_CORE_ADMIN_BUS_ID")?))
+    Ok((
+        keys.identity(&env("PLASMA_CORE_ADMIN_NAME")?),
+        env("PLASMA_CORE_ADMIN_BUS_ID")?,
+    ))
 }
 
 fn run(args: &[String]) -> Result<(), String> {

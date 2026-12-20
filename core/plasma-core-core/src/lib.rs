@@ -37,11 +37,11 @@ mod component {
     use crate::http_map::{Deployment, VarError, check_content_length, config_invalid, load_config, status_for};
     use crate::spin_store::SpinStores;
     use ed25519_dalek::SigningKey;
+    use plasma_core_proto::checkpoint::{Known, parse_verifier_key};
+    use plasma_core_store::RegistryStore;
     use spin_sdk::http::body::IncomingBodyExt;
     use spin_sdk::http::{IntoResponse, Request, StatusCode};
     use spin_sdk::http_service;
-    use plasma_core_proto::checkpoint::{Known, parse_verifier_key};
-    use plasma_core_store::RegistryStore;
 
     fn now() -> i64 {
         std::time::SystemTime::now()
@@ -310,8 +310,8 @@ mod component {
             let order =
                 crate::view::bootstrap_order(&bootstrap, &pin, &bus_id).map_err(|e| unavailable("bootstrap", e, 5))?;
             for (hash, bytes) in order {
-                let (_, e) =
-                    plasma_core_proto::registry::parse_entry(&bytes).map_err(|e| unavailable("bootstrap entry", e, 5))?;
+                let (_, e) = plasma_core_proto::registry::parse_entry(&bytes)
+                    .map_err(|e| unavailable("bootstrap entry", e, 5))?;
                 let existing = stores
                     .registry
                     .entries(&e.subject)

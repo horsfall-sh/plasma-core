@@ -11,9 +11,9 @@
 
 mod rig;
 
-use rig::world;
 use plasma_core_store::block_on;
 use plasma_core_store_turso::{Cipher, open_database};
+use rig::world;
 
 #[test]
 fn the_encrypted_engine_honours_the_insert_only_triggers() {

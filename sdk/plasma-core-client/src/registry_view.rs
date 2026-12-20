@@ -15,12 +15,12 @@ use crate::bus::{self, BusLink, Identity};
 use crate::journal::{self, Journal};
 use ciborium::Value;
 use core::fmt;
-use std::collections::HashMap;
 use plasma_core_proto::checkpoint::Known;
 use plasma_core_proto::ledger;
 use plasma_core_proto::receipt;
 use plasma_core_proto::registry::{self, AdminSet, Body, RegOp, SubjectState};
 use plasma_core_proto::request::Args;
+use std::collections::HashMap;
 
 /// What a client pins out of band (client-api §4: `config.toml`, never from a response).
 #[derive(Debug, Clone)]

@@ -8,11 +8,11 @@
 
 mod rig;
 
-use rig::*;
 use plasma_core_client::journal::InboxItem;
 use plasma_core_client::signer::{Error, KillPoint, RESYNC_BUS_AHEAD, RESYNC_BUS_BEHIND, SendOpts};
 use plasma_core_proto::Kind;
 use plasma_core_proto::message::{self as message, parse_envelope};
+use rig::*;
 
 /// Q4-04: once the step is persisted, nothing short of the bus's own refusal is an error. Here
 /// the bus accepts the step and its reply is unreadable: an `Err` would send a caller who retries

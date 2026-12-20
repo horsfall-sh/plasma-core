@@ -22,9 +22,9 @@
 //! The report is counts only: no channel names and no message ids leave the file.
 
 use crate::{ANY_TABLE, Cipher, DbKey, StoreError, Tx, exec, int, one, open_engine, rows};
+use plasma_core_store::sql::{SCHEMA, SCHEMA_V};
 use std::path::Path;
 use turso::Value;
-use plasma_core_store::sql::{SCHEMA, SCHEMA_V};
 
 /// Reads the §6 header deadline out of an envelope's bytes, `Ok(None)` for an envelope with none.
 pub type DeadlineFn = dyn Fn(&[u8]) -> Result<Option<i64>, String>;

@@ -10,9 +10,9 @@
 use crate::render;
 use crate::rpc::{Dispatch, INVALID_REQUEST, METHOD_NOT_FOUND, RpcError};
 use crate::tools;
-use serde_json::{Value, json};
 use plasma_core_client::bus::BusLink;
 use plasma_core_client::signer::{Signer, Upkeep};
+use serde_json::{Value, json};
 
 /// The MCP revision this speaks. A client asking for another revision is answered with this
 /// one, which is what the spec says to do: the client then decides whether to proceed.
