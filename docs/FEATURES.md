@@ -53,7 +53,7 @@ script test is matched as a whole word on a line that is not a comment.
 | Hybrid post-quantum sealing (X-Wing HPKE) | IMPLEMENTED | `crypto/plasma-core-crypto/tests/vectors.rs::xwing_backends_interoperate`, `crypto/plasma-core-crypto/tests/vectors.rs::hpke_backends_interoperate` | |
 | One frame readable by the recipient and the auditor | IMPLEMENTED | `crypto/plasma-core-crypto/tests/frame.rs::both_readers_open_the_same_plaintext_and_the_frame_round_trips`, `crypto/plasma-core-crypto/tests/frame.rs::auditor_wrap_with_another_seed_is_caught_by_the_recipient` | |
 | Private keys wiped from memory on drop | IMPLEMENTED | `crypto/plasma-core-crypto/tests/zeroize.rs::private_key_seed_is_zero_after_drop` | |
-| Session ratchet and sender keys | PLANNED | `docs/architecture.md` | |
+| Session ratchet and sender keys | PLANNED | `docs/architecture.md` | Sender keys for topics are designed in `docs/adr/0002-00-topics-consent-and-epoch-keys.yaml`; the 1:1 ratchet is not. |
 
 ## Delivery, queues and topics
 
@@ -67,7 +67,7 @@ script test is matched as a whole word on a line that is not a comment.
 | Publisher allow-list for an inbox | IMPLEMENTED | `core/plasma-core-core/src/bus.rs::a_published_inbox_list_decides_who_is_a_valid_sender` | |
 | Built-in checks before a send: valid sender, typed work, freeze | IMPLEMENTED | `core/plasma-core-core/src/hooks.rs::sender_valid_denies_a_sender_not_on_the_list_and_passes_no_list_and_pinned`, `core/plasma-core-core/src/hooks.rs::freeze_holds_everyone_but_a_pinned_sender` | Each check has a warn or enforce mode. |
 | Loading your own hooks (Wasm) | PLANNED | `core/wit/hook.wit`, `docs/a135-hook-contract.md` | Only the interface file exists. |
-| Topics, subscriptions and shared queues | PLANNED | `spec/protocol.md` §12 | `subscribe` and `unsubscribe` answer `not_implemented`; the `topic_*` ops are not parsed. |
+| Topics, subscriptions and shared queues | PLANNED | `spec/protocol.md` §12 | `subscribe` and `unsubscribe` answer `not_implemented`; the `topic_*` ops are not parsed. Consent and epoch keys are designed in `docs/adr/0002-00-topics-consent-and-epoch-keys.yaml`. |
 | Topic record and sealed-publish formats | PARTIAL | `proto/plasma-core-proto/tests/topics_sealed.rs::topic_entries_parse_and_hash_to_their_tent` | Formats and vectors only; the bus serves no topic. |
 | `checkin` op | PLANNED | `spec/protocol.md` §11 | Deprecated. Answers `not_implemented`; use `status_set`. |
 | Agent status: working, idle, blocked | IMPLEMENTED | `core/plasma-core-core/src/bus.rs::status_set_needs_a_higher_seq_and_a_lost_counter_is_refused`, `sdk/plasma-core-sidecar/src/status.rs::only_working_idle_and_blocked_pass` | |

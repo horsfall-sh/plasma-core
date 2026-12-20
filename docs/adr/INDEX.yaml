@@ -9,3 +9,8 @@ adrs:
         title: "One-time import of the pre-cutover bus archive into the audit record, marked imported"
         status: proposed
         change_kind: extension
+  - id: ADR-plasma-core-0002-00
+    title: "Sealed topics use epoch keys held by the sidecar, with consent, reserved joins and approval-key votes for every membership change"
+    status: proposed
+    superseded_by: null
+    subs: []
