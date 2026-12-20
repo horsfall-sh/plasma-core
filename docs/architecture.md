@@ -101,8 +101,7 @@ Sealing and opening happen only in the client. The bus is built without the seal
 `plasma-core-crypto` has two X-Wing backends: libcrux (the default) and RustCrypto, which is
 used as a cross-check.
 
-**Audited form** ([§6.4](../spec/protocol.md#64-audit-on-every-send)). Not built in this release: only
-`audit_mode = off` runs. The design: a deployment registers an auditor key. With `audit_mode = accept` or `required`, an inbox body wraps the content key
+**Audited form** ([§6.4](../spec/protocol.md#64-audit-on-every-send)). Off by default. A deployment registers an auditor key. With `audit_mode = accept` or `required`, an inbox body wraps the content key
 to exactly two keys: the recipient key and the current auditor key. The bus checks that set
 without being able to open the body. In `accept` mode this applies only to the identities
 listed in `audit_canary`.
@@ -188,8 +187,7 @@ The bus rebuilds its view from the signed log on each request, so tampering with
 registry is detected. Clients do the same: they verify everything from the bootstrap pin,
 and a cache never overrides a pin ([§9.6](../spec/protocol.md#96-the-signers-registry-view-key-transparency)).
 
-`plasma-core-sidecar init` derives both keys from one master seed. For the deployment audit, which
-is not built in this release, the `plasma-core-audit-mint` tool creates a deployment auditor key and
+`plasma-core-sidecar init` derives both keys from one master seed. For the deployment audit, the `plasma-core-audit-mint` tool creates a deployment auditor key and
 seals its seed to the auditor, and the admins then sign the `audit_key` entry.
 
 ## 5. Delivery
@@ -393,19 +391,17 @@ Request retries cover `store_unavailable`, `store_warming` and `rate_limited`. D
 
 ## Not built yet
 
-The spec describes these, but the code does not have them yet:
+The spec or the design describes these, but the code does not have them yet.
+[FEATURES.md](FEATURES.md) has the status of every feature.
 
 - Topics, subscriptions and shared queues ([§12](../spec/protocol.md#12-topics)). A send to a topic is refused.
-- Check-ins and presence ([§11](../spec/protocol.md#11-check-ins-and-presence)).
-- The hook pipeline. Only the WIT interface (`core/wit/hook.wit`) exists.
+- Check-ins and presence ([§11](../spec/protocol.md#11-check-ins-and-presence)). Agents report status with `status_set` instead.
+- Loading your own hooks. A few checks are built into the bus; for Wasm hooks only the WIT interface (`core/wit/hook.wit`) exists.
 - Attestation verification (OIDC, Kubernetes, SPIFFE).
 - Transport-level rate limiting.
-- Time-based dead-lettering (`dead_after`). Only `max_deliveries` is enforced.
 - The `bus_fetch` tool.
 - Retention-class enforcement for stored bodies.
-- Registry rules for groups, ACLs and policy.
-- Registry ops for topics and audit-key lifecycle (`topic_*`, `audit_key_put/get/shred`).
 - A v2 session ratchet and sender keys.
 - Post-quantum or hybrid signatures, and an SLH-DSA checkpoint key.
 - Postgres, Kafka and S3 Object Lock backends.
-- A console or flow map.
+- A live flow map.

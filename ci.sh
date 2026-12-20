@@ -78,6 +78,11 @@ gate "unsafe sites (ci/unsafe-sites.sh, D87)"
 # changed count fails here until a D row and the lead's ack put it in the list.
 ci/unsafe-sites.sh
 
+gate "feature map (docs/FEATURES.md)"
+# Every path and test the page names must exist. The unit tests show the checker goes red.
+python3 -I -m unittest discover -s tools/features -t tools/features
+python3 -I tools/features/check.py
+
 # Every crate's manifest must declare the licence IN THE PLACE CARGO READS, and this is a
 # PARSE, not a grep. knights-watch found the reason at review: my own 94de918f put
 # `license = "AGPL-3.0-only"` in research/storage-libsql's `[[bin]]` table for

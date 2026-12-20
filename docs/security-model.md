@@ -162,9 +162,7 @@ it to route.
 
 ## Auditing
 
-**Not built in this release.** Only `audit_mode = off` runs. `accept` and `required` rest on
-the wrapped deployment auditor key and its crypto-shredding, which are not built, so a bus or
-plasma-mcp configured with either refuses to start. The rest of this section is the design.
+The deployment audit of [protocol §6.4](../spec/protocol.md#64-audit-on-every-send) is built and off by default. The §6.5 rules, which would enforce audit outside agent control, are not.
 
 A deployment can choose to make every sealed body readable by exactly one auditor key, in
 addition to its recipients. It is off by default (`audit_mode` is `off` unless set; the other
@@ -367,7 +365,7 @@ part of the guarantees above.
 - Encryption of signer key files and journal at rest (`keys.kek`).
 - Sidecar commands to author key rotation, suspension and recovery; the bus and clients already
   verify these entries.
-- The console (read API and verify UI), including the auditor's read path.
+- The §6.5 rules that enforce audit outside agent control.
 - A deployment canary identity in the live registry (the canary test vectors exist).
 - Version 2: a ratchet for forward secrecy, sender keys for groups, hybrid ML-DSA-65
   signatures, an SLH-DSA checkpoint key.

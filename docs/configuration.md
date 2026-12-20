@@ -27,8 +27,9 @@ Source: `core/plasma-core-core/src/lib.rs`.
 | `auditors` | empty | Identities allowed to read the ledger (`ledger_get`) and post checkpoints (`checkpoint_put`). |
 | `checkpoint_key` | empty | The checkpoint verifier key in signed-note form. Only the first key is used. |
 | `witness_keys` | empty | Witness verifier keys. The bus serves them to clients so they can check cosigned checkpoints. |
-| `audit_mode` | `off` | Only `off` runs in this release: sends sealed to an auditor key are refused. `accept` and `required` are specified ([protocol §6.4](../spec/protocol.md#64-audit-on-every-send)) but not built, so the bus refuses to start with either, as with any other value (`config_invalid`). |
-| `audit_canary` | empty | Comma-separated identities for an `accept` trial. It has no effect in this release, because `accept` is not built. |
+| `audit_mode` | `off` | `off`, `accept` or `required` ([protocol §6.4](../spec/protocol.md#64-audit-on-every-send)). `accept` takes the audited form from the `audit_canary` identities; `required` refuses a sealed direct send without it. Any other value stops the bus (`config_invalid`). |
+| `audit_canary` | empty | Comma-separated identities for an `accept` trial: an audited send is taken only when both sender and recipient are listed. |
+| `audit_readers` | empty | Identities allowed to read audited messages and audit keys. Each must also be in `auditors`. |
 
 These are fixed in code and are not variables. They are listed so you know what to expect.
 
@@ -78,8 +79,8 @@ Source: `sdk/plasma-core-sidecar/src/settings.rs` and `sdk/plasma-core-sidecar/s
 | Checkpoint key | `--checkpoint-key K` | `checkpoint_key` | `PLASMA_CORE_CHECKPOINT_KEY` | not set | Checkpoint verifier key. |
 | Witness keys | `--witness-keys K[,K...]` | `witness_keys` (list) | `PLASMA_CORE_WITNESS_KEYS` (comma-separated) | not set | Witness verifier keys. With both checkpoint and witness keys set, the sidecar can check checkpoint finality. Without them it logs that finality cannot be checked. |
 | Task classes | n/a | `classes` (list) | n/a | `none` | The first entry is used. It must match `[a-z0-9_-]{1,32}`; an invalid value falls back to `none`. |
-| Audit mode | n/a | `audit_mode` | `PLASMA_CORE_AUDIT_MODE` | `off` | Only `off` runs in this release. `accept` and `required` are not built, so plasma-mcp refuses to start with either, as with any other value. Set it to match the bus. For this setting `config.toml` is read first, then the environment. |
-| Audit canaries | n/a | `audit_canary` (list) | `PLASMA_CORE_AUDIT_CANARY` (comma-separated) | not set | As on the bus. No effect in this release. |
+| Audit mode | n/a | `audit_mode` | `PLASMA_CORE_AUDIT_MODE` | `off` | `off`, `accept` or `required`; any other value stops plasma-mcp. Set it to match the bus. For this setting `config.toml` is read first, then the environment. |
+| Audit canaries | n/a | `audit_canary` (list) | `PLASMA_CORE_AUDIT_CANARY` (comma-separated) | not set | As on the bus. Used only in `accept`. |
 
 `config.toml` is a strict subset of TOML: plain `key = value` lines, strings and lists of strings. Unknown keys,
 unknown tables, dotted keys and inline tables are refused with the line number. The tables `[keys]` (`kek`),

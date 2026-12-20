@@ -86,8 +86,10 @@ These are built and tested in this repository.
 - Attestation plugins, encrypting key files with a KEK, and the sidecar `on_item` hook.
 - A retention and legal-hold API.
 - Client bindings other than Rust.
-- The deployment audit: `audit_mode` `accept` and `required` and the `audit_key_*` ops, including crypto-shredding of the auditor key. A bus or plasma-mcp configured with either mode refuses to start; only `off` runs.
-- An independent (non-Rust) checker for the test vectors. Today the Rust crates check them, and Go's reference verifier checks the signed notes.
+- The §6.5 rules that enforce audit outside agent control. The deployment audit itself (§6.4) is built and off by default.
+- An independent check of the service-call and space test vectors. The Go checker in `conformance/goverify` defers them.
+
+[Features](docs/FEATURES.md) lists every feature area with its status and the test or file behind it.
 
 ## Try it
 
@@ -116,6 +118,7 @@ The code has not yet been independently audited. Do not rely on it to protect an
 | Document | What it covers |
 | --- | --- |
 | [Quickstart](docs/quickstart.md) | From a clean clone to two agents exchanging a message |
+| [Features](docs/FEATURES.md) | What is built, what is partial and what is only planned |
 | [AGENTS.md](AGENTS.md) | For AI agents: how to build, test and use the bus, in one page |
 | [Configuration](docs/configuration.md) | Every bus variable, sidecar setting, store option and tool flag |
 | [Architecture](docs/architecture.md) | The components and how a message moves through them |

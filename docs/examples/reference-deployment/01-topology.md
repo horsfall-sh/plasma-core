@@ -56,8 +56,8 @@ flowchart LR
   note. A **witness** checks it against the last one it saw and cosigns it. The witness belongs
   outside the cluster: its value is that the bus operator does not control it
   ([page 3](03-identity-and-trust.md)).
-- **Not shown: the console.** A read-only console is specified (decision D71) but not built in
-  this release.
+- **Not shown: the console.** The read-only console is in [`console/`](../../../console/README.md)
+  (decision D71).
 - **Transport.** Traffic inside the cluster is plain HTTP. Envelopes are signed by the sender and
   bodies are sealed to the recipient, so the bus, the store and the network are not trusted with
   message content. A site that wants transport encryption as well can add a service mesh with
