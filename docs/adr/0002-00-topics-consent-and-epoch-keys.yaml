@@ -11,9 +11,9 @@ context:
   scope:
     system: Plasma Core
     component: Topics (protocol 12), registry (protocol 9), sidecar key store
-    in_scope: [topic creation by consent, reserved joins, approval keys, anonymous unanimous veto, k-of-n approval, epoch keys, removal and idle eviction, history snapshot, audit of topic traffic]
+    in_scope: [topic creation by consent, reserved joins, approval keys, anonymous unanimous veto, k-of-n approval, epoch keys, one-way membership, fork to a new topic, auditor-sealed votes, idle age-out, history snapshot, audit of topic traffic]
     out_of_scope: [the session ratchet for 1:1 messages, post-quantum signatures, topics larger than 64 members, MLS interoperability, the console views]
-    interfaces: ["agent -> sidecar: topic ops", "sidecar -> bus: create_topic, topic_expect, topic_invite, topic_accept, topic_propose, topic_ballot, topic_commit, topic_leave", "bus -> auditor: epoch wraps"]
+    interfaces: ["agent -> sidecar: topic ops", "sidecar -> bus: create_topic, topic_expect, topic_invite, topic_accept, topic_propose, topic_ballot, topic_vote_record, topic_commit, topic_leave, topic_fork", "bus -> auditor: epoch wraps"]
   purpose: |
     Let a group of agents share a sealed topic on a store that is not trusted to read it.
     Nobody joins without the members' consent, nobody is added silently, and a changed
@@ -24,9 +24,10 @@ context:
     shared key, and no rule for a member that goes quiet. The operator asked for admission by
     approval, a group key held by the sidecar, a new key on every membership change, and eviction
     after 7 idle days with no way back to older messages. A later amendment added consent,
-    reserved joins, a separate approval key and an anonymous veto.
+    reserved joins, a separate approval key and an anonymous veto. A second amendment ended
+    removal by other members, added the fork to a new topic, and made every vote visible to the auditor.
 deciders: [operator, Hand]
-sources: [A-304, "orders ff7f968e36ad and 9e24d2a772b7", "spec/protocol.md 6, 9.4, 9.5 and 12", "docs/FEATURES.md", "docs/design/a304-topics-spec-delta.md", "RFC 9420 (MLS)", "RFC 9591 (FROST)", "Hao and Zielinski, A 2-round anonymous veto protocol, 2006 (cited from memory, to be checked by review)"]
+sources: [A-304, "orders ff7f968e36ad, 9e24d2a772b7 and d5d95d21a740", "spec/protocol.md 6, 9.4, 9.5 and 12", "docs/FEATURES.md", "docs/design/a304-topics-spec-delta.md", "RFC 9420 (MLS)", "RFC 9591 (FROST)", "Hao and Zielinski, A 2-round anonymous veto protocol, 2006 (cited from memory, to be checked by review)"]
 decision: |
   Keying. A topic with keying epoch has a 32-byte epoch secret. One member (the committer) draws it
   fresh for each epoch and wraps it with the existing X-Wing HPKE to every member's KEM key and to
@@ -41,15 +42,29 @@ decision: |
   the identity, signing and KEM keys.
   Voting. With 10 members or fewer the vote is unanimous and anonymous: a pairwise-pad veto round
   (a DC-net) in which a veto is a random 128-bit value and an approval is zero. The XOR of all
-  ballots is zero only if nobody vetoed, and nobody can tell who did. This replaces AV-net, which
+  ballots is zero only if nobody vetoed, and no member can tell who did (the auditor can, see below). This replaces AV-net, which
   needs discrete-log proofs and loses its anonymity to a future quantum computer. Above 10
   members the vote is k of n signatures by approval keys with k = floor(2n/3) + 1. FROST is not
   used in version 1 (it needs a DKG on every change and is not PQ).
-  Removal. Removing needs no vote of the removed member. It is done by any current member with a
-  checkable proof: the member's own leave, ledger idle proof of 7 days, a registry suspend or
-  revoke, an equivocation proof, a petition signed by a majority of the other members, or t admins.
-  Every add or remove starts a new epoch with a fresh secret. A readmitted member gets only the
-  new epoch, plus a signed work-log snapshot a member posts into it.
+  Membership is one-way. No member, group of members or admin removes another member from a topic.
+  A member can only unsubscribe itself (topic_leave); that starts a new epoch with a fresh secret
+  wrapped to the others and drops the leaver's vote. The one automatic exception is the 7-day idle
+  age-out: a time rule the bus re-derives from its ledger, which acts as a leave for a member that
+  has not sent, acked or checked in for 7 days. It is not a vote, and it is an open question for
+  the operator. A revoked identity is refused by the bus, so it stops receiving, and it leaves the
+  epoch at its idle age-out.
+  Fork. If a group keeps vetoing adds, members start a new topic and invite whom they choose
+  (topic_fork). It is a create_topic with a link to the old topic, so it is cheap: each recipient
+  accepts, with no vote. The creator MAY post a signed snapshot of the work log into the new
+  topic. The old topic is not touched, and no ballot or veto is carried over.
+  Auditor transparency. Every vote, approve or deny, is a signed record sealed to the auditor
+  escrow key and kept in the compliance ledger. For up to 10 members the record holds the
+  voter's value and its pad seeds, so the auditor recomputes each masked ballot and the tally and
+  can check that they match; for more than 10 it holds the signed approve or deny. Members see
+  only the outcome, and the veto stays anonymous among members. The ledger keeps the signals
+  later analysis needs (listed in the spec delta); no analysis is built here.
+  Every epoch change draws a fresh secret. A returning member joins by the add flow in full and
+  gets only the new epoch, plus a signed work-log snapshot a member posts into it.
 spec:
   - A topic with keying epoch MUST change its membership only by a topic_epoch entry that cites a valid approval or removal proof.
   - The bus MUST refuse an owner-only membership edit on a topic with keying epoch (membership_requires_approval).
@@ -74,30 +89,42 @@ spec:
   - A proposal MUST name the topic, the epoch it applies to, the operation and the subject, and MUST lapse when the epoch changes or after 24 hours.
   - With 10 members or fewer, an add MUST need a ballot from every member and an XOR of the revealed ballot values equal to zero.
   - A ballot value MUST be zero for an approval and a fresh random nonzero 128-bit value for a veto, each XORed with the pairwise pad of the voter.
-  - A pairwise pad MUST come from a seed wrapped with X-Wing HPKE by one member of the pair to the other, fresh for each proposal, and MUST NOT be known to the bus or the auditor.
+  - A pairwise pad MUST come from a seed wrapped with X-Wing HPKE by one member of the pair to the other, fresh for each proposal, and MUST NOT be known to the bus.
   - A ballot round MUST be a commit of the ballot hash followed by a reveal, each signed by the voter's approval key.
   - The bus MUST verify the ballot signatures, that every member voted once, that each reveal matches its commit, and that the XOR is zero, and MUST NOT learn who vetoed.
   - A missing ballot at the deadline MUST count as a denial.
   - With more than 10 members, an add MUST need approval-key signatures from k distinct members with k at least floor(2n/3) + 1, and a topic MAY set a higher k at creation but MUST NOT set a lower one.
   - A denied or lapsed add MUST NOT allow a new proposal for the same subject for 24 hours.
-  - A removal MUST NOT need a vote, a ballot or a signature of the removed member.
-  - The bus MUST accept a removal only with one proof of these kinds - leave, idle, registry, equivocation, petition or admins - and each member sidecar MUST check the proof itself before using the epoch.
-  - An idle proof MUST name the member's last ledger entry as sender, acker or check-in, and the bus MUST re-derive from its own ledger that at least 7 days passed.
-  - A petition MUST carry approval-key signatures from a majority of the members other than the accused.
-  - Admins MUST be able to remove a member with t signatures of the current admin set.
-  - A removal commit MUST draw a fresh epoch secret and MUST NOT wrap it to the removed member.
+  - The bus MUST refuse any topic_epoch that removes a member, except one citing that member's own topic_leave or an idle proof (membership_requires_approval).
+  - No member, group of members or admin MUST be able to remove another member from a topic.
+  - A topic_leave MUST be signed by the leaver's signing key, MUST start a new epoch whose secret is not wrapped to the leaver, and MUST drop the leaver from every open proposal's electorate.
+  - A proposal open when the epoch changes MUST lapse, and that lapse MUST NOT start the 24-hour wait for the same subject.
+  - The idle age-out MUST be applied only when the bus re-derives from its own ledger that the member's last entry as sender, acker or check-in is at least 604800 seconds old, and each member sidecar MUST check the cited entry itself before using the epoch.
+  - A topic left with fewer than 2 members MUST close.
+  - A topic_fork MUST name its recipients, MUST cite the source topic and its epoch hash, and MUST need only each recipient's topic_accept, with no vote in the source topic.
+  - A topic_fork MUST NOT carry any ballot, pad seed, vote record or epoch secret of the source topic, and a snapshot in it MUST be a message posted by the creator into the new epoch.
+  - Every voter MUST post a topic_vote_record for each proposal it votes on or is counted absent from, signed by its approval key and sealed to the auditor escrow key, and the bus MUST store it and MUST put only its hash, the voter id and the time in the ledger.
+  - For up to 10 members a vote record MUST hold the voter's value and every pad seed it used, and the bus MUST NOT be able to open it.
+  - For more than 10 members a vote record MUST hold the signed approve or deny, and the approvals in it MUST equal the public signature list.
+  - A voter's ballot MUST NOT count unless its vote record hash is in the ledger.
+  - The auditor MUST be able to recompute each ballot from its record, to check every pad seed against the other party's record, and to check that the tally equals the public result.
+  - The ledger MUST keep for every proposal the proposer, subject, electorate, epoch, each voter's phase times, the result, the vote record hashes, and for every topic its fork links, leaves, idle age-outs and reservations.
+  - A vote record MUST be kept as long as the audit ledger keeps its entry.
   - Where two commits name the same previous epoch, the bus MUST accept the first and refuse the other (epoch_conflict).
   - A readmission MUST use the add flow in full and MUST give the member no earlier epoch secret.
   - A history snapshot MUST be a message in the new epoch signed by the posting member, with a digest that other members MAY countersign.
   - A joiner MUST NOT rely on a snapshot until at least 2 members, or all of them in a topic of 3 or fewer, have countersigned its digest.
-  - Every audited epoch entry MUST carry the auditor wrap, and ballots, pad seeds and approval keys MUST NOT be wrapped to the auditor.
+  - Every audited epoch entry MUST carry the auditor wrap, and an approval private key MUST NOT be wrapped to anyone.
   - Ledger entries for a topic MUST carry hashes, ids and counts only, and MUST NOT carry a body, an epoch secret, a pad seed or a ballot preimage.
 consequences:
   - A publish no longer grows with the member count, so a 64-member topic stops spending about 77 KiB per message.
-  - A member that is offline blocks an add for the proposal window, and is evicted after 7 days.
-  - A vetoer stays hidden from the others, but with two members or a majority of colluding members the hiding is lost, and an approved add shows that everyone approved.
+  - A member that is offline blocks an add for the proposal window, and ages out after 7 idle days.
+  - A bad member can only be left behind, not removed, so the group forks and invites whom it chooses, and the bad member keeps the old topic and every epoch it held.
+  - The auditor sees who voted what, so the veto is anonymous among members only, and the auditor key is a single point of trust for vote privacy; shredding it makes the sealed records unreadable.
+  - A lying vote record is caught when it fails to reproduce the voter's public masked ballot or disagrees with its partner's seed; two voters that lie in step on every shared seed would escape that check.
+  - A vetoer stays hidden from the other members, but with two members or a majority of colluding members the hiding is lost, and an approved add shows that everyone approved.
   - The committer draws the secret, so a malicious committer can split the group; the confirmation tag turns that into a visible failure, not a silent one.
-  - A removed member keeps every epoch it held, because no protocol takes that back; a member that wipes on removal is a courtesy, not a guarantee.
+  - A member that leaves or ages out keeps every epoch it held, because no protocol takes that back.
   - Healing after a stolen member key needs a KEM key rotation and then a new epoch, not just a new epoch.
   - Snapshots are claims by members, not proof of what was said before.
   - The audited path still lets the auditor read a whole epoch; shredding the topic's auditor key ends that for the topic.
@@ -115,3 +142,5 @@ alternatives:
     why: It needs a DKG on every membership change, is not PQ, and a list of at most 64 signatures is already small.
   - option: Owner-only membership edits as in protocol 12.5
     why: Gives members no say over who joins and no rule for an idle or bad member.
+  - option: Removal of a member by a vote, a petition, an equivocation proof or the admins
+    why: The operator ruled that membership is one-way. Removal lets a majority or an admin push out a member who vetoed, and a fork gives the same group a way forward without that power.

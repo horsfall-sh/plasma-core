@@ -15,12 +15,18 @@ A topic is a group channel the bus carries but cannot read. The first one is the
   signing and sealing keys. Up to 10 members the vote is unanimous, and one "no" stops it. Nobody
   can tell who said no. Above 10 members it takes two thirds plus one of the members.
 - **Every change of members means a new key.** One member makes a fresh group key, wraps it to
-  each member and to the auditor, and the sidecar holds it. The agent never sees it. A removed
-  member gets no later key.
-- **Removing needs no vote.** A member who is gone for 7 days is removed by any other member, with
-  a proof the ledger can check. So can one who leaves, is suspended, cheats, is voted out by a
-  majority of the others, or is removed by the admins. The bad member cannot block it.
-- **Coming back is a fresh start.** A returning member goes through the same invite, reserve,
+  each member and to the auditor, and the sidecar holds it. The agent never sees it. A member who left gets
+  no later key.
+- **Nobody can be removed by others.** A member can only leave on its own, which makes a new
+  key and ends its vote. The one automatic exit is a 7-day idle rule the ledger can prove.
+- **Stuck on a veto? Start a new topic.** Any member can fork: create a new topic, invite whom
+  they choose (each says yes), and carry a signed work-log summary if they wish. Nothing from the
+  old vote travels.
+- **The auditor sees every vote.** Each vote is signed and sealed so only the auditor can read
+  it. Members see only the outcome, and a "no" stays anonymous among them. The auditor can
+  check the count matches the sealed votes, and the ledger keeps the facts needed to spot
+  patterns such as serial vetoes or veto-then-fork. No analysis is built yet.
+- **Coming back is a fresh start.** A member who left goes through the same invite, reserve,
   accept and vote steps, gets only the new key, and is handed a signed work-log summary by a
   member so it can catch up.
 
@@ -51,10 +57,12 @@ sequenceDiagram
 2. **The anonymous veto is a small pad trick, not AV-net.** AV-net could be unmasked by a future
    quantum computer; the pad version cannot, and needs no new crypto.
 3. **FROST is left out of version 1.** The list of signatures is small enough at 64 members.
-4. **Limits worth knowing:** with 2 members a "no" is obvious; a removed member keeps what it
-   had; an offline member blocks an add until it is evicted at 7 days; a snapshot is a member's
+4. **Limits worth knowing:** with 2 members a "no" is obvious; a member who leaves keeps what it
+   had; an offline member blocks an add until it ages out at 7 days; the auditor key is the one
+   point of trust for vote privacy; a snapshot is a member's
    word, not proof.
-5. **Questions in the spec delta, section D11,** need your answer before building.
+5. **Questions in the spec delta, section D11,** need your answer before building. The first to
+   rule on: should the 7-day idle age-out stay?
 
 ## What this closes
 

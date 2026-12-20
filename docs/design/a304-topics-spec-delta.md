@@ -1,6 +1,6 @@
 # A-304 spec delta: topics with consent and epoch keys
 
-Status: proposed. Governing decision: `docs/adr/0002-00-topics-consent-and-epoch-keys.yaml`.
+Status: proposed. Includes the second operator amendment (order d5d95d21a740): membership is one-way, forks replace removal, and every vote is sealed to the auditor. Governing decision: `docs/adr/0002-00-topics-consent-and-epoch-keys.yaml`.
 This is the text to merge into `spec/protocol.md` once the ADR is accepted. Nothing here is
 built. Sections are numbered as they would land (§9.4a, §9.5a, §12.7 to §12.13, §15).
 
@@ -54,7 +54,7 @@ A message key is used once, so a zero nonce is safe; `aad` is the §12.3 aad. Th
   compares it with the entry's. A committer that wraps different secrets to different members
   fails this for all but one group. A failing member posts a signed `epoch_reject` and does not
   use the epoch. The cost of this check is that a malicious committer can split a topic, which is
-  now visible and removable (§D6), not silent.
+  now visible and can be left (§D6), not silent.
 - **Healing.** A passive thief of a member's stored state reads every later epoch wrapped to
   the stolen KEM key. Healing needs `rotate_kem` (§9.3) and then a new epoch. Any member MAY
   commit a `rekey` (no membership change) and sidecars SHOULD issue one every 24 hours or 1000
@@ -68,12 +68,14 @@ hashes and ids only.
 | kind | signed by | body (all hashes or ids) |
 |---|---|---|
 | `topic` (genesis) | owner | as §9.5, plus `keying`, `charter_hash`, `quorum_floor` (k floor, default 2n/3+1) |
-| `topic_epoch` | the committer's current signing key | `n`, `prev_epoch_hash`, `change` (add / remove / rekey / found), `members_after`, `proof_ref`, `wraps`, `auditor_wrap`, `conf` |
+| `topic_epoch` | the committer's current signing key | `n`, `prev_epoch_hash`, `change` (add / leave / idle / rekey / found), `members_after`, `proof_ref`, `wraps`, `auditor_wrap`, `conf` |
 | `topic_expect` | a member (signing key) | `reservation_id`, `identity`, `epoch`, `ttl` |
 | `topic_accept` | the invitee (signing key) | `reservation_id`, `charter_hash` or `proposal_hash`, `kem_kid`, `approval_kid` |
 | `topic_propose` | a member (signing key) | `proposal_hash` over `[topic, epoch, op, subject, reservation_id, accept_hash, ttl]` |
 | `topic_ballot` | the voter's **approval key** | `proposal_hash`, `phase` (pad / commit / reveal), `value` |
 | `topic_leave` | the leaver (signing key) | `epoch` |
+| `topic_vote_record` | the voter's **approval key**, sealed to the auditor escrow key | `proposal_hash`, outer: `voter`, `sealed_hash`; inner (auditor only): `choice`, and for n ≤ 10 the value `v_i` and every pad seed used |
+| `topic_fork` | the creator (signing key) | `source_topic`, `source_epoch_hash`, `charter_hash`, recipients, `snapshot_hash` or none |
 
 Rules: one accepted `topic_epoch` per `prev_epoch_hash` (the first wins, the next is
 `epoch_conflict`); a revoked or retired key signs none (§9.5 `topic_put_key` rule); `by` matches
@@ -131,8 +133,9 @@ result      XOR of all x_i == 0  =>  approved ;  otherwise denied
 
 Pairwise pads cancel in the XOR, so the result is the XOR of the `v_i`. Properties:
 
-- **Who learns who declined.** Nobody. Every `x_i` is uniformly random to anyone who lacks the
-  voter's pads; the bus, the auditor and a non-member see only the result. A voter who approved
+- **Who learns who declined.** No member. Every `x_i` is uniformly random to anyone who lacks the
+  voter's pads; the bus and a non-member see only the result. The auditor sees every vote by
+  design (§D8), so the veto is anonymous among members only. A voter who approved
   and sees a denial knows the vetoer is one of the other n-1; with two members that is one person,
   which is inherent to unanimity and not a leak of this protocol.
 - **Colluders.** The set hidden among is the honest voters; a vetoer stays hidden if at least
@@ -175,28 +178,47 @@ who voted, not how any one voted (n ≤ 10) or who declined (n > 10). The key ch
 is accepted only when `proof_ref` points to a valid artifact for this exact `proposal_hash`,
 `epoch` and `subject`; replay fails because both are in the hash.
 
-## D6. Removal (§12.10)
+## D6. Membership is one-way, and the fork (§12.10)
 
-A removal needs no vote and no signature of the removed member, so a bad member cannot block its
-own eviction. Any current member (other than the accused) commits it, with exactly one proof:
+**No member removes another, ever.** Not by vote, petition, equivocation proof or admin
+signature. The bus refuses any `topic_epoch` that drops a member unless it cites that member's
+own `topic_leave` or an idle proof (`membership_requires_approval`).
 
-| proof | what the bus checks | what each member checks |
-|---|---|---|
-| `leave` | `topic_leave` signed by the leaver | the same |
-| `idle` | its own ledger: the member's last entry as sender, acker or check-in is at least 604800 s before the bus clock | the cited ledger entry and checkpoint (§10), so a lying bus cannot evict |
-| `registry` | an `suspend` or `revoke` entry for the member | the same entry |
-| `equivocation` | two envelopes by the member with the same `(snd, seq)` and different `bh` | the same two envelopes |
-| `petition` | approval-key signatures from a majority of the members other than the accused | the same |
-| `admins` | `t` signatures of the current admin set (§9.4) | the same |
+| exit | who acts | what the bus checks | what each member checks |
+|---|---|---|---|
+| `leave` (unsubscribe) | the leaver only | `topic_leave` signed by the leaver | the same |
+| `idle` (age-out) | nobody: a time rule | its own ledger: the member's last entry as sender, acker or check-in is at least 604800 s before the bus clock | the cited ledger entry and checkpoint (§10), so a lying bus cannot age anyone out |
 
-**Timer authority.** Idleness is defined by the ledger's clock, which every member can replay,
-not by a member's timer. Sidecars MUST evict automatically: after 7 days the lowest `rkid` among
-active members commits; if it does not within 1 hour, the next does. The first accepted commit
-wins (`epoch_conflict` for the others). Admins are the backstop.
+A leave or age-out starts epoch `n+1` with a fresh `E_{n+1}` wrapped to the others and the
+auditor only. The leaver's vote is dropped: it leaves every open electorate, and every open
+proposal lapses with the epoch (the lapse does not start the 24-hour wait on its subject). A
+topic left with fewer than 2 members closes. The leaver keeps every epoch it held; no protocol
+takes that back.
 
-The commit draws a fresh `E_{n+1}` and wraps it to the remaining members only. A removed member
-keeps what it already had; no protocol can take that back. Readmission is the full add flow
-(§D4), with a new reservation, a new accept and a new vote. It gets only the new epoch.
+**Who commits.** The leaver cannot commit its own exit without holding the group's attention,
+so after a `topic_leave` or an idle age-out the lowest `rkid` among remaining members commits;
+if it does not within 1 hour, the next does. The first accepted commit wins (`epoch_conflict`
+for the others). Idleness is defined by the ledger's clock, which every member can replay, not
+by a member's timer. A revoked identity is refused by the bus (it receives nothing new) and
+ages out at 7 idle days; there is no faster path, by design.
+
+**Fork to a new topic.** When a group keeps vetoing adds, members start a new topic and invite
+whom they choose. `topic_fork` is `create_topic` with a link to the source:
+
+1. The creator signs `topic_fork` naming the recipients and citing `source_topic` and
+   `source_epoch_hash`. Creation is cheap: no vote anywhere, no reservation.
+2. Each recipient signs `topic_accept` over the new `charter_hash`, as in founding (§D4). The
+   founding set is the creator plus those who accept within 72 hours; a later acceptor joins by
+   the normal add flow of the new topic.
+3. If the charter's snapshot policy allows, the creator posts a signed snapshot (§D7) of the
+   work log or state into epoch 1 and the founders countersign it. Only what the creator picks
+   is carried.
+4. The source topic is untouched. Nothing from it travels: no ballot, pad seed, vote record or
+   epoch secret. The fork reveals nothing about who vetoed, but an excluded member can see it
+   was left out.
+
+The bus MAY cap forks (suggested 5 per member per 24 hours; open question) so a fork is cheap
+and not a flood. The link is kept in the ledger, so the auditor sees "veto then fork" (§D8).
 
 ## D7. History snapshot (§12.11)
 
@@ -209,22 +231,65 @@ claim by members, not proof of what was said, and a snapshot policy in the chart
 (`none` / `work_log`) says what members may include. The joiner learns nothing the posting
 member did not choose to give.
 
-## D8. Audit and ledger (§12.12)
+## D8. Audit, auditor-visible votes and the ledger (§12.12)
 
-- Every `topic_epoch` of an audited topic carries the auditor wrap, so the auditor reads exactly
-  what the members read (same chains, same ciphertext). `membership_mismatch` as in §12.3.
-- Ballots, pad seeds and approval keys are never wrapped to the auditor. Auditing covers topic
-  traffic, not who vetoed. The ledger entries for ballots carry only hashes and the result.
-- The ledger shows who proposed, who was on the electorate, the pass/fail result and the epoch
-  change. It never shows a body, a secret, a pad seed or a veto.
-- Shredding a topic's auditor key (§12.4) stops the auditor reading every epoch of that topic;
-  members still read theirs.
+Epoch entries carry the auditor wrap, so the auditor reads exactly what the members read (same
+chains, same ciphertext); `membership_mismatch` as in §12.3. From the start the auditor also
+sees **who voted what**; members never do (n ≤ 10) or see only the public approvals (n > 10).
+
+### The vote record
+
+Each voter posts, with its ballot or approval, a `topic_vote_record`: a blob sealed (X-Wing
+HPKE, as the epoch auditor wrap) to the auditor escrow key, wrapped in an outer envelope signed
+by the voter's approval key. The bus verifies the outer signature and stores the blob; it cannot
+open it and puts only `{proposal_hash, voter, sealed_hash, ts}` in the ledger. A ballot or
+approval does not count unless its record hash is in the ledger, so a voter cannot hide a vote.
+A voter that does not vote is recorded as absent (a denial).
+
+Inner content, auditor only:
+
+- **n ≤ 10:** `choice` (approve or veto), `v_i`, and every pad seed `seed_ij` the voter used.
+- **n > 10:** `choice` (approve or deny), and for approvals the same signature that is in the
+  public list.
+
+### How the auditor checks the tally
+
+For n ≤ 10, for each voter `i` the auditor recomputes `pad_ij` from `seed_ij`, then
+`x_i' = v_i XOR (XOR of pad_ij)`, and compares with the public revealed `x_i` and the committed
+`H(x_i)`. It checks that each `seed_ij` in `i`'s record equals the one in `j`'s record. Then the
+public result (XOR of all `x_i` is zero) must equal "every record says approve". Any single
+voter whose record does not reproduce its public ballot, or whose seed disagrees with its
+partner, is flagged. What escapes: two voters lying in step on every shared seed. That needs
+collusion and is flagged if any third record shares a seed with either.
+
+For n > 10 the auditor counts approve records, checks each against the public signature list,
+and checks the count against `k`. A flag is an alert to the auditor and does not undo the vote.
+
+### What the ledger must retain (for later analysis, none built here)
+
+| signal | recorded for | field |
+|---|---|---|
+| proposals by one member | every `topic_propose` | proposer, subject, epoch, ts |
+| serial vetoes | every proposal | voter, choice (sealed), phase times |
+| veto then fork | every `topic_fork` | creator, `source_topic`, recipients, ts, ids of proposals denied in the source in the last 30 days |
+| veto then leave | every `topic_leave` and idle age-out | member, proposals denied or lapsed before it |
+| same subject re-proposed | denied or lapsed proposals | subject, ts, who proposed again |
+| reservation behaviour | every `topic_expect` | member, identity, ts, consumed or expired |
+| accept and decline | invites | invitee, charter or proposal, outcome, delay |
+| electorate and absences | every vote | electorate list, absent voters |
+| epoch history | every `topic_epoch` | `n`, change, committer, members_after, ts |
+| record integrity | every vote record | `sealed_hash`, auditor check result when run |
+
+Entries hold hashes, ids, counts and times, never a body, an epoch secret or a ballot preimage.
+Vote records are kept as long as the audit ledger keeps its entries. Shredding a topic's auditor
+key (§12.4) stops the auditor reading every epoch of that topic **and** its vote records;
+members still read theirs. The auditor key is therefore a single point of trust for vote privacy.
 
 ## D9. Errors added (§15)
 
 `no_reservation`, `reservation_expired`, `reservation_limit`, `not_accepted`, `approval_invalid`,
 `approval_incomplete`, `not_electorate`, `stale_epoch`, `epoch_conflict`, `idle_not_proven`,
-`removal_unproven`, `membership_requires_approval`.
+`membership_requires_approval`, `vote_record_missing`, `fork_limit`, `topic_closed`.
 
 ## D10. FEATURES.md rows this touches
 
@@ -246,6 +311,8 @@ No row changes status. Only the notes on the first two name this design.
 1. Should `epoch` become the only keying for new sealed topics with more than 2 members?
 2. Is 7 days of ledger inactivity the right idle definition (a pure reader acks, so it is not idle)?
 3. Is a 24-hour proposal window right when a member may be offline?
-4. Does the operator want the `petition` removal, or only leave, idle, registry, equivocation and admins?
+4. Should the 7-day idle age-out stay as an automatic time rule? It is the only way a member leaves without choosing to; the alternative is that an idle member stays in the epoch until it unsubscribes.
 5. Snapshot policy for the fleet work log: who may be the poster?
 6. Test vectors needed: epoch wraps, chain keys, a pad round for n = 3 with one veto, an idle proof.
+7. Fork cap: is 5 per member per 24 hours right, and should a fork be visible to the members of the source topic?
+8. The auditor sees every vote. Does the operator accept that the auditor key is the single point of trust for vote privacy?
