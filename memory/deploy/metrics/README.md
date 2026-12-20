@@ -28,7 +28,7 @@ MCP clients ── LB 192.0.2.202 ─┐
                                 │
               TimescaleDB db `plasma_memory` (ro role claude_memory_ro)
                                 │
-              Grafana datasource `claude-memory-timescaledb` → /d/claude-memory-mcp
+              Grafana datasource `memory-timescaledb` → /d/memory-dashboard
 ```
 
 ## Traffic entry points (IMPORTANT)
