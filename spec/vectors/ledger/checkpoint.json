@@ -5,10 +5,10 @@
   "vectors": [
     {
       "expected": {
-        "checkpoint_key_id": "147aa578",
+        "checkpoint_key_id": "e6727b51",
         "checkpoint_pk": "acdcc8494d458f44a7aaac1d6a84ec624daee88436db2ae26e67ba645a106228",
-        "go_verifier_key": "plasma-core-checkpoint+147aa578+AazcyElNRY9Ep6qsHWqE7GJNruiENtsq4m5numRaEGIo",
-        "note": "plasma-core/vectors/ledger\n7\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n\n— plasma-core-checkpoint FHqleM+12IamsYwhiK58Xp6IuULdk5S6amF6Elvkq/jtQCf7Je2f96sG7hAggiR8tuiXJujlYh87Li86kDLGHzqhsQ8=\n— witness.test A8jC0wAAAABrSdIegiAt4z304r0lWEDwcgSPpTm2SdwhAf+RspwagmFyS6WwLa+mGterf7MuxzPkWEcVEzhJaZHAICxRfWKhnrzpBQ==\n",
+        "go_verifier_key": "plasma-core-checkpoint+e6727b51+AazcyElNRY9Ep6qsHWqE7GJNruiENtsq4m5numRaEGIo",
+        "note": "plasma-core/vectors/ledger\n7\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n\n— plasma-core-checkpoint 5nJ7USY4XVu3mg/H8WXQaB87mKHxeyXkJOF/fEYrUapeTpluvb+LrkR8CdZeb8msNWLZsZZQ6pr9PmgkbhWySJiQeg0=\n— witness.test A8jC0wAAAABrSdIeyKo6xxd8CqFlwZRWkSxeNfgjxoRdONflc7JTr8zw/h3NHp7YI8JZueKZEv1CKeSe7Wx2NtAhzgEktci34UyFAQ==\n",
         "text": "plasma-core/vectors/ledger\n7\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n",
         "witness_key_id": "03c8c2d3",
         "witness_pk": "b7282fe472f97641c17097821a537874aaaa532645ad34dbd5987331a4e73f8d"
@@ -37,7 +37,7 @@
       },
       "inputs": {
         "checkpoint_pk": "acdcc8494d458f44a7aaac1d6a84ec624daee88436db2ae26e67ba645a106228",
-        "note": "plasma-core/vectors/ledger\n8\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n\n— plasma-core-checkpoint FHqleM+12IamsYwhiK58Xp6IuULdk5S6amF6Elvkq/jtQCf7Je2f96sG7hAggiR8tuiXJujlYh87Li86kDLGHzqhsQ8=\n— witness.test A8jC0wAAAABrSdIegiAt4z304r0lWEDwcgSPpTm2SdwhAf+RspwagmFyS6WwLa+mGterf7MuxzPkWEcVEzhJaZHAICxRfWKhnrzpBQ==\n",
+        "note": "plasma-core/vectors/ledger\n8\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n\n— plasma-core-checkpoint 5nJ7USY4XVu3mg/H8WXQaB87mKHxeyXkJOF/fEYrUapeTpluvb+LrkR8CdZeb8msNWLZsZZQ6pr9PmgkbhWySJiQeg0=\n— witness.test A8jC0wAAAABrSdIeyKo6xxd8CqFlwZRWkSxeNfgjxoRdONflc7JTr8zw/h3NHp7YI8JZueKZEv1CKeSe7Wx2NtAhzgEktci34UyFAQ==\n",
         "witness_pk": "b7282fe472f97641c17097821a537874aaaa532645ad34dbd5987331a4e73f8d"
       },
       "name": "checkpoint-tampered-size",
@@ -51,7 +51,7 @@
       },
       "inputs": {
         "known": [],
-        "note": "plasma-core/vectors/ledger\n7\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n\n— plasma-core-checkpoint FHqleM+12IamsYwhiK58Xp6IuULdk5S6amF6Elvkq/jtQCf7Je2f96sG7hAggiR8tuiXJujlYh87Li86kDLGHzqhsQ8=\n— witness.test A8jC0wAAAABrSdIegiAt4z304r0lWEDwcgSPpTm2SdwhAf+RspwagmFyS6WwLa+mGterf7MuxzPkWEcVEzhJaZHAICxRfWKhnrzpBQ==\n"
+        "note": "plasma-core/vectors/ledger\n7\nkTlgHMHKirKnoMLBNMBIRfKxulSag9bIRc/NpDnMWF0=\nts 1800000000\n\n— plasma-core-checkpoint 5nJ7USY4XVu3mg/H8WXQaB87mKHxeyXkJOF/fEYrUapeTpluvb+LrkR8CdZeb8msNWLZsZZQ6pr9PmgkbhWySJiQeg0=\n— witness.test A8jC0wAAAABrSdIeyKo6xxd8CqFlwZRWkSxeNfgjxoRdONflc7JTr8zw/h3NHp7YI8JZueKZEv1CKeSe7Wx2NtAhzgEktci34UyFAQ==\n"
       },
       "name": "checkpoint-unknown-signers-only",
       "negative": true,
