@@ -169,7 +169,7 @@ fn consistent_growth_is_cosigned_and_everything_else_is_not() {
     assert_eq!(w.state(ORIGIN).unwrap().unwrap().0, 7);
     let again = witness_over(&w);
     assert_eq!(again.state(ORIGIN).unwrap(), w.state(ORIGIN).unwrap());
-    let notes = std::fs::read_dir(w.dir.join("notes").join("plasma_core_testbus_ledger"))
+    let notes = std::fs::read_dir(w.dir.join("notes").join("plasma-core_testbus_ledger"))
         .unwrap()
         .count();
     assert_eq!(notes, 3, "sizes 3, 5, 7 (the re-sign of 7 overwrote its file)");
