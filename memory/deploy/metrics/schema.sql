@@ -1,5 +1,5 @@
--- claude_memory observability schema
--- Applied to the dedicated `claude_memory` database on timescaledb-0 (ns metrics).
+-- plasma_memory observability schema
+-- Applied to the dedicated `plasma_memory` database on `memory-db` (ns plasma).
 -- Idempotent; re-apply freely. Pass -v ro_password=... when (re)creating the ro role.
 
 CREATE TABLE IF NOT EXISTS memory_snapshots (
@@ -43,6 +43,6 @@ SELECT format('CREATE ROLE claude_memory_ro LOGIN PASSWORD %L', :'ro_password')
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'claude_memory_ro')
 \gexec
 
-GRANT CONNECT ON DATABASE claude_memory TO claude_memory_ro;
+GRANT CONNECT ON DATABASE plasma_memory TO claude_memory_ro;
 GRANT USAGE ON SCHEMA public TO claude_memory_ro;
 GRANT SELECT ON memory_snapshots, mcp_calls, node_stats TO claude_memory_ro;

@@ -9,7 +9,7 @@ own (the proxy's ClusterIP in particular must be your Redis Service's).
 | `10-mcp-proxy.yaml` | ns `claude-memory` (Deployment/ConfigMap/Service `mcp-proxy`) |
 | `memory-metrics-exporter.py` | `/opt/memory-metrics/memory-metrics-exporter.py` (your metrics host) |
 | `memory-metrics-exporter.service` | `/etc/systemd/system/memory-metrics-exporter.service` (your metrics host) |
-| `schema.sql` | applied to DB `claude_memory` on `timescaledb-0` (ns `metrics`) |
+| `schema.sql` | applied to DB `plasma_memory` on `memory-db` (ns `plasma`) |
 | Grafana dashboard | not shipped; build one on the three tables the exporter writes |
 
 ## Data flow
@@ -26,7 +26,7 @@ MCP clients ── LB 192.0.2.202 ─┐
                 HGETALL mcpstats:*          → mcp_calls (GREATEST upsert)
                 kubectl top nodes           → node_stats
                                 │
-              TimescaleDB db `claude_memory` (ro role claude_memory_ro)
+              TimescaleDB db `plasma_memory` (ro role claude_memory_ro)
                                 │
               Grafana datasource `claude-memory-timescaledb` → /d/claude-memory-mcp
 ```

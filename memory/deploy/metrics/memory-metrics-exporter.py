@@ -7,7 +7,7 @@ password resolved at runtime via kubectl). Spec:
 the observability notes in this README.
 
 Every INTERVAL (default 300 s) it snapshots three things into the isolated
-`claude_memory` database:
+`plasma_memory` database:
 
   1. memory_snapshots — FT.AGGREGATE mem_idx GROUPBY scope/kind/entity_type
      (what the memory store contains).
@@ -17,7 +17,7 @@ Every INTERVAL (default 300 s) it snapshots three things into the isolated
   3. node_stats       — `kubectl top nodes` (metrics-server ships with k3s).
 
 It reads only mem_idx aggregates + mcpstats:* keys, and writes only the
-claude_memory database. Config via environment (same names as team's):
+plasma_memory database. Config via environment (same names as team's):
 REDIS_ADDR, KUBECONFIG, PG_NAMESPACE, PG_POD, PG_SECRET, PG_DB, PG_USER,
 PG_PORT, PGHOST, PGPASSWORD, INTERVAL.
 """
@@ -32,10 +32,10 @@ import time
 
 REDIS_ADDR = os.environ.get("REDIS_ADDR", "192.0.2.50:6379")
 KUBECONFIG = os.environ.get("KUBECONFIG", "/etc/rancher/k3s/k3s.yaml")
-PG_NAMESPACE = os.environ.get("PG_NAMESPACE", "metrics")
-PG_POD = os.environ.get("PG_POD", "timescaledb-0")
+PG_NAMESPACE = os.environ.get("PG_NAMESPACE", "plasma")
+PG_POD = os.environ.get("PG_POD", "memory-db")
 PG_SECRET = os.environ.get("PG_SECRET", "metrics-db-secret")
-PG_DB = os.environ.get("PG_DB", "claude_memory")
+PG_DB = os.environ.get("PG_DB", "plasma_memory")
 PG_USER = os.environ.get("PG_USER", "postgres")
 PG_PORT = os.environ.get("PG_PORT", "5432")
 INTERVAL = int(os.environ.get("INTERVAL", "300"))

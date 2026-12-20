@@ -10,10 +10,10 @@ User=memory-metrics
 Group=memory-metrics
 Environment=REDIS_ADDR=192.0.2.50:6379
 Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-Environment=PG_NAMESPACE=metrics
-Environment=PG_POD=timescaledb-0
+Environment=PG_NAMESPACE=plasma
+Environment=PG_POD=memory-db
 Environment=PG_SECRET=metrics-db-secret
-Environment=PG_DB=claude_memory
+Environment=PG_DB=plasma_memory
 Environment=PG_USER=postgres
 Environment=INTERVAL=300
 ExecStart=/usr/bin/python3 /opt/memory-metrics/memory-metrics-exporter.py
