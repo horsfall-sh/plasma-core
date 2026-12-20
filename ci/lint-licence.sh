@@ -11,7 +11,7 @@
 #   3. Every SPDX header is AGPL-3.0-only or AGPL-3.0-or-later, except in a directory of third-party code
 #      that NOTICE names (THIRD_PARTY below).
 #
-#   scripts/lint-licence.sh [root]     root defaults to the repository; exit 1 on any finding.
+#   ci/lint-licence.sh [root]     root defaults to the repository; exit 1 on any finding.
 #
 # Limits: it reads tracked files only (or, outside a git checkout, every file but .git and
 # target). It does not read binary files, and it does not judge a licence the file does not name.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Shows scripts/lint-licence.sh goes red. A copy of the tracked tree must pass; then, one fault at
+# Shows ci/lint-licence.sh goes red. A copy of the tracked tree must pass; then, one fault at
 # a time, it must fail for: a second licence in a README, one in a Cargo.toml licence field, a
 # licence field that is not AGPL, one in an SPDX header, and one in a deny.toml outside its allow
 # list. The deny.toml allow list itself names dependency licences and must still pass.
@@ -26,7 +26,7 @@ n=0
 # expect <name> <0 = must pass | 1 = must fail>
 expect() {
 	local got=0
-	"$here/scripts/lint-licence.sh" "$w" >/dev/null 2>&1 || got=1
+	"$here/ci/lint-licence.sh" "$w" >/dev/null 2>&1 || got=1
 	n=$((n + 1))
 	if [ "$got" -ne "$2" ]; then
 		echo "lint-licence-test: $1: expected rc=$2, got rc=$got" >&2
