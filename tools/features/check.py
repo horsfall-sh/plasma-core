@@ -13,7 +13,7 @@ STATUSES = ("IMPLEMENTED", "PARTIAL", "PLANNED", "NOT STARTED")
 AREAS = (
     "Identity and keys", "Envelopes and signing", "Crypto and sealing",
     "Delivery, queues and topics", "Transactions", "Store", "Ledger and compliance",
-    "Sidecar and MCP tools", "Console", "Memory", "Agent toolkit",
+    "Service calls and shared spaces", "Sidecar and MCP tools", "Console", "Memory", "Agent toolkit",
     "Deploy and kickstart", "Conformance",
 )
 HEADER = ["Feature", "Status", "Evidence", "Notes"]
@@ -21,7 +21,7 @@ TICKED = re.compile(r"`([^`]+)`")
 
 
 def has_test(path, name):
-    """True when `name` is a test (or, for scripts, a non-comment text) in `path`."""
+    """True when `name` is a test (or, for scripts, a whole-word, non-comment label) in `path`."""
     text = path.read_text(encoding="utf-8")
     word = re.escape(name)
     if path.suffix == ".rs":
@@ -41,12 +41,18 @@ def has_test(path, name):
             attrs = []
         return False
     if path.suffix == ".py":
-        return re.search(rf"^\s*(async\s+)?def\s+{word}\s*\(", text, re.M) is not None
+        # unittest and pytest only collect names that start with test
+        return name.startswith("test") and re.search(
+            rf"^\s*(async\s+)?def\s+{word}\s*\(", text, re.M) is not None
     if path.suffix == ".go":
-        return re.search(rf"^func\s+{word}\s*\(", text, re.M) is not None
+        # go test only runs func TestXxx(t *testing.T)
+        return name.startswith("Test") and re.search(
+            rf"^func\s+{word}\s*\(\s*\w+\s+\*testing\.T\s*\)", text, re.M) is not None
     if path.suffix in (".sh", ".mjs"):
         mark = "#" if path.suffix == ".sh" else "//"
-        return any(name in l for l in text.splitlines() if not l.lstrip().startswith(mark))
+        # the whole name, not a piece of a longer word: "turn" is not in "return"
+        whole = re.compile(rf"(?<![\w-]){word}(?![\w-])")
+        return any(whole.search(l) for l in text.splitlines() if not l.lstrip().startswith(mark))
     return False
 
 

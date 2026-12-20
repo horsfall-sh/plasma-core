@@ -14,7 +14,9 @@ What Plasma Core does today, what is half done, and what is only written down.
 
 `tools/features/check.py` runs in `ci.sh`. It fails if a path on this page does not
 exist, or if a test named for a row is not in its file. It does not prove that a test
-covers the whole row, and it does not run the tests.
+covers the whole row, and it does not run the tests. It does not notice a row that was
+deleted or given a wrong status; a reviewer checks that against the code. A name in a
+script test is matched as a whole word on a line that is not a comment.
 
 `ci.sh` does not run the tests under `memory/`, `agent-toolkit/` or
 `sdk/plasma-agent/`; rows that depend on them say so.
@@ -139,7 +141,7 @@ covers the whole row, and it does not run the tests.
 
 | Feature | Status | Evidence | Notes |
 |---|---|---|---|
-| Read-only web console | IMPLEMENTED | `console/web/test/page-dom.mjs::loadPage`, `console/plasma-core-console/src/asks.rs::a_good_list_and_map_read_whole` | Has no write op. |
+| Read-only web console | IMPLEMENTED | `console/web/test/asks.mjs::asks: ok`, `console/plasma-core-console/src/asks.rs::a_good_list_and_map_read_whole` | Has no write op. |
 | Ledger verified in the browser | IMPLEMENTED | `console/plasma-core-console-verify/tests/canary.rs::canary_entry_broken_prev_reads_red` | |
 | Metadata only: no bodies or secrets served | IMPLEMENTED | `console/plasma-core-console/tests/metadata_only.rs::nothing_the_console_serialises_carries_a_body_or_a_secret` | |
 | Views for calls, sealed messages and spaces | IMPLEMENTED | `console/plasma-core-console/src/calls.rs::only_call_entries_are_counted`, `console/plasma-core-console/src/reels.rs::a_sealed_message_has_metadata_only`, `console/plasma-core-console/src/spaces.rs::every_route_answers_with_exactly_the_allowed_keys` | |
@@ -158,7 +160,7 @@ covers the whole row, and it does not run the tests.
 | Delete that hides the text | IMPLEMENTED | `memory/src/lib.rs::a_second_delete_shows_none_of_the_text`, `memory/src/store.rs::tombstoned_candidate_is_refused` | Not run by `ci.sh`. |
 | Knowledge routing and context packs | IMPLEMENTED | `memory/src/knowledge.rs::routing_rules_first_then_precedence`, `memory/src/knowledge.rs::pack_respects_budget_and_fences_data` | Not run by `ci.sh`. |
 | Distilled candidates that need evidence | IMPLEMENTED | `memory/src/ontology.rs::distill_candidate_evidence_or_drop` | Not run by `ci.sh`. |
-| Harvest a session into episodes | IMPLEMENTED | `memory/harvester/test-harvest-mem.sh::turn` | Not run by `ci.sh`. |
+| Harvest a session into episodes | IMPLEMENTED | `memory/harvester/test-harvest-mem.sh::no turn split by the cap` | Not run by `ci.sh`. |
 
 ## Agent toolkit
 
@@ -167,7 +169,7 @@ covers the whole row, and it does not run the tests.
 | Feature | Status | Evidence | Notes |
 |---|---|---|---|
 | Task ledger injected at session start | IMPLEMENTED | `agent-toolkit/tests/test-hook-output.sh::ledger-directive.sh` | |
-| Guard that denies in-pod builds | IMPLEMENTED | `agent-toolkit/tests/test-build-guard.sh::denied` | |
+| Guard that denies in-pod builds | IMPLEMENTED | `agent-toolkit/tests/test-build-guard.sh::build-guard: all checks passed` | |
 | Secret and identifier lint, with git hooks | IMPLEMENTED | `agent-toolkit/tests/test-leak-lint.sh::pre-commit refuses a secret` | |
 | Decision records: validate and migrate | IMPLEMENTED | `agent-toolkit/tests/test-adr-validate.sh::superseded-target-missing`, `agent-toolkit/tests/test-adr-migrate.sh` | |
 | Knowledge store in the repository, with search | IMPLEMENTED | `tools/kb/tests/test_search.py::test_rrf_sums_over_lanes`, `tools/kb/tests/test_kb.py::test_escape_refused` | Run by `ci.sh`. |
@@ -179,7 +181,7 @@ covers the whole row, and it does not run the tests.
 | Feature | Status | Evidence | Notes |
 |---|---|---|---|
 | Single-box quickstart | PARTIAL | `deploy/single-box/quickstart.sh`, `docs/quickstart.md` | No automated test runs it. |
-| Git gate: signed commits, no ref deletes, leak check | PARTIAL | `kickstart/git/pre-receive`, `agent-toolkit/tests/test-leak-lint.sh` | The test covers the leak check, not the signature or delete rules. |
+| Git gate: signed commits, no ref deletes, leak check | PARTIAL | `kickstart/git/pre-receive`, `kickstart/git/hook`, `kickstart/git/leak-gate`, `agent-toolkit/tests/test-leak-lint.sh` | The test covers the leak check, not the signature or delete rules, and not the pre-receive, hook or leak-gate scripts themselves. |
 | Two-slot bus upgrade with quiesce and flip back | IMPLEMENTED | `tools/bus-upgrade/swap_test.go::TestSwapFlipsBackWhenServiceDoesNotAnswer`, `core/plasma-core-core/src/bus.rs::a_quiesced_slot_refuses_writes_until_released` | The Go tests are not run by `ci.sh`. |
 | Smoke test against a running bus | IMPLEMENTED | `tools/plasma-core-smoke/src/main.rs::canary_passes_only_for_this_runs_needle` | |
 | Storage layout guide for a cluster | PARTIAL | `deploy/storage/README.md` | A guide, not tooling. |
