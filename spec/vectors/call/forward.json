@@ -14,15 +14,15 @@
       "expected": "ok",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.oEgJKpCgPG53aEPS3QK_1QcEreC9e3REBDfLxraEjN8ls-FntD7tfeuNwNrKzqRS_duRKz4x7IxqootE4WLqBg",
+        "X-Bus-Signature": "858f8f64fe75c91b.31bcgrM2lLlNYPgdSgGWzqgUI-L7szfNCTtgInVF1wtZbhhxcvh32-6ut-mdFq-3gfBCRsHp8wvXGzWig3mABw",
         "X-Bus-Time": "1800000001",
         "X-Call-Class": "read",
-        "X-Ledger-Entry": "testbus/-/cedb639cd0dea3f7d1e03dbe03e58c4a85a0f57085eef1c0c271be302b77056c",
+        "X-Ledger-Entry": "testbus/-/67147b61ac1ca2660052969764484beab2976e5f1df8f8333609ea73d673bc11",
         "X-Verified-Identity": "alice"
       },
       "name": "forward 0",
       "path": "/s/svc/memory/homelab/memory_recall",
-      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/cedb639cd0dea3f7d1e03dbe03e58c4a85a0f57085eef1c0c271be302b77056c\nread\n-\n1800000001",
+      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/67147b61ac1ca2660052969764484beab2976e5f1df8f8333609ea73d673bc11\nread\n-\n1800000001",
       "verify_at": 1800000121
     },
     {
@@ -30,16 +30,16 @@
       "expected": "ok",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.xEa9haHLyNirAojXP73V0NX3ldAcrP4MkJTWXxFgIZZnVAf_JLfQ0ornqFYwNCU0Pl9YL8CNaDDQEkoLJFjrBQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.3m1iLCvA47H3U8hCeTNRspR6RrYUqDR34R5IvXpssdYHOiOKCAweqwmrqxNr3_PAy8RuaNU19Jg15ZkofASEDg",
         "X-Bus-Time": "1800000002",
         "X-Call-Class": "read",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/-/15e7fe2902a287ed77fe169c5a52119a864dcbb5bd96df4c0f1b1d4bfc3f152f",
+        "X-Ledger-Entry": "testbus/-/0ec57df5728858642e7468d9f07fee0b39404ddd92cf861e110856a59325dfc1",
         "X-Verified-Identity": "alice"
       },
       "name": "forward 1",
       "path": "/s/svc/memory/homelab/memory_recall",
-      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/15e7fe2902a287ed77fe169c5a52119a864dcbb5bd96df4c0f1b1d4bfc3f152f\nread\nscribe\n1800000002",
+      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/0ec57df5728858642e7468d9f07fee0b39404ddd92cf861e110856a59325dfc1\nread\nscribe\n1800000002",
       "verify_at": 1800000122
     },
     {
@@ -47,15 +47,15 @@
       "expected": "ok",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.LszYrRNohvXa6b7n1QX7JjQiziaPzxAuXRRKElQ-6Xad4mw_cPKyWzCPEvT_NisxSbFeC7Q2uCrLEZ3_ltPICQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.lMCn5CW7OiG50E2eGPhTOJZkpLefo5vOKvt9I_HBYaXBKFHTv6nFQd7LQCXkeBaaEkldvoQqSo0h7XBBUjLTAA",
         "X-Bus-Time": "1800000003",
         "X-Call-Class": "read",
-        "X-Ledger-Entry": "testbus/-/216f575b4f8898a688c45cfed1a83f1ec4992df12fe164b636fc9eac964b4c4e",
+        "X-Ledger-Entry": "testbus/-/7e4cfa9f7a3d9180d4e2038a87a7af1bdc9f9db18953bdc5201b3534a5d4a74d",
         "X-Verified-Identity": "alice"
       },
       "name": "forward 2",
       "path": "/s/svc/memory/homelab/memory_recall",
-      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/216f575b4f8898a688c45cfed1a83f1ec4992df12fe164b636fc9eac964b4c4e\nread\n-\n1800000003",
+      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/7e4cfa9f7a3d9180d4e2038a87a7af1bdc9f9db18953bdc5201b3534a5d4a74d\nread\n-\n1800000003",
       "verify_at": 1800000123
     },
     {
@@ -63,16 +63,16 @@
       "expected": "ok",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "forward 3",
       "path": "/s/svc/memory/homelab/memory_remember",
-      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_remember\n2ce7022d84c38ac5007b4684bb553aecbb60f3b583bb9e58b5964e1f0092a520\nalice\ntestbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786\nwrite\nscribe\n1800000004",
+      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_remember\n2ce7022d84c38ac5007b4684bb553aecbb60f3b583bb9e58b5964e1f0092a520\nalice\ntestbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac\nwrite\nscribe\n1800000004",
       "verify_at": 1800000124
     },
     {
@@ -80,15 +80,15 @@
       "expected": "ok",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.mJASI9CfzsnYMMplAGxGwdc06UfGR9WN6HjpTvEGHMefi2dzhJ5W55FfIK1d5yeSAb-1Hk-ZS6Fhz-Z4uFeOAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.gU-suv3AINjunLwoFwEbXFfiSAWt3uJxcceely0_97DtYUV_1mH24fXo05Ho8pSV5iAFhHNivUZY0_UP-ViEBA",
         "X-Bus-Time": "1800000005",
         "X-Call-Class": "write",
-        "X-Ledger-Entry": "testbus/7/cc1a608d2898d7df2e0568ba303ec587cb49b01e72fc97eb04391aac54c428b7",
+        "X-Ledger-Entry": "testbus/7/56dced29db61ac94c17a1ab75502f6b128a2f16436377f5869d147d7b45994d0",
         "X-Verified-Identity": "alice"
       },
       "name": "forward 4",
       "path": "/s/svc/memory/homelab/memory_remember",
-      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_remember\n2ce7022d84c38ac5007b4684bb553aecbb60f3b583bb9e58b5964e1f0092a520\nalice\ntestbus/7/cc1a608d2898d7df2e0568ba303ec587cb49b01e72fc97eb04391aac54c428b7\nwrite\n-\n1800000005",
+      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_remember\n2ce7022d84c38ac5007b4684bb553aecbb60f3b583bb9e58b5964e1f0092a520\nalice\ntestbus/7/56dced29db61ac94c17a1ab75502f6b128a2f16436377f5869d147d7b45994d0\nwrite\n-\n1800000005",
       "verify_at": 1800000125
     },
     {
@@ -96,15 +96,15 @@
       "expected": "ok",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.Wwt_6YdOkU_DW6NpEEmuplZrOEQLoVcCh2VWle1Q_9KHLhj2-dVmqWr3AWUqxe7lcowKNJkB46DpjQ6Pfn6zAw",
+        "X-Bus-Signature": "858f8f64fe75c91b.-qRTZEllZkiht61ZbZxde1jSusEaTDetp4WliEDz8WOe_MmKZcC2WaYUVOObI_MBYGD4MqZzlVap7be8u6E1CA",
         "X-Bus-Time": "1800000015",
         "X-Call-Class": "read",
-        "X-Ledger-Entry": "testbus/-/c3d3f93946fc6edf78f75368566f9c6a8eef0e8a88b17aede55ad603a2c351a8",
+        "X-Ledger-Entry": "testbus/-/4005ee468654b5c625a27a2039b8e97bd97625d07bb1aaf902521fed5004ee77",
         "X-Verified-Identity": "alice"
       },
       "name": "forward 5",
       "path": "/s/svc/memory/homelab/memory_recall",
-      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/c3d3f93946fc6edf78f75368566f9c6a8eef0e8a88b17aede55ad603a2c351a8\nread\n-\n1800000015",
+      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/4005ee468654b5c625a27a2039b8e97bd97625d07bb1aaf902521fed5004ee77\nread\n-\n1800000015",
       "verify_at": 1800000135
     },
     {
@@ -112,15 +112,15 @@
       "expected": "ok",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.zRTznODjxxIIqcYoupVkd7EPGnLhEIxpSf4LuZB7lecKgRxqX2gphWO3uccx-JzxcygAxGlzNRJ_5cAVfpJ_AQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.mLwc-7xvRDT7_TUNyGtv963Ivm27MxKpmCeHwH_ZS01mu3Xm1yETWksS-Y1mvLJ2IwNUI8eDjbMa3S_P2bnVCQ",
         "X-Bus-Time": "1800000016",
         "X-Call-Class": "read",
-        "X-Ledger-Entry": "testbus/-/24b8fef8309caa57c91e81fb240d11c360842aa66b824979f2d22d7e653ab404",
+        "X-Ledger-Entry": "testbus/-/356d88e51aeebe4f13177ed58a0930451b27ccd48b2ee7cdd4402eaac3108c16",
         "X-Verified-Identity": "alice"
       },
       "name": "forward 6",
       "path": "/s/svc/memory/homelab/memory_recall",
-      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/24b8fef8309caa57c91e81fb240d11c360842aa66b824979f2d22d7e653ab404\nread\n-\n1800000016",
+      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_recall\nb7629cf059d30aeaa2555253498c03123dce10eddb99af5837a8a72b444f270a\nalice\ntestbus/-/356d88e51aeebe4f13177ed58a0930451b27ccd48b2ee7cdd4402eaac3108c16\nread\n-\n1800000016",
       "verify_at": 1800000136
     },
     {
@@ -128,15 +128,15 @@
       "expected": "ok",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.12TZlfbZH600uWKe783_eRrinTqHTqwLFxWa0BFUQh7PZeCat8SU0ezsEXlH1x7ahHZOwtMlZwBw04V187GACw",
+        "X-Bus-Signature": "858f8f64fe75c91b.FJDP8wQxkr7Iz21KWL81YFX9j2m8ixCmHlmNM7K3H_lCGkwvAmWjv5fLACqAwVxA2hZIgV9-dYguuSksObluDA",
         "X-Bus-Time": "1800000017",
         "X-Call-Class": "write",
-        "X-Ledger-Entry": "testbus/11/aceed7c24d01fdcce4cbe6a2ad7a9a873275e7f50b3d2a8972d01ac999e06782",
+        "X-Ledger-Entry": "testbus/11/4993e88b5d32016fcd767641183758004671d28e8c0613be789613b86ed6c961",
         "X-Verified-Identity": "alice"
       },
       "name": "forward 7",
       "path": "/s/svc/memory/homelab/memory_remember",
-      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_remember\n2ce7022d84c38ac5007b4684bb553aecbb60f3b583bb9e58b5964e1f0092a520\nalice\ntestbus/11/aceed7c24d01fdcce4cbe6a2ad7a9a873275e7f50b3d2a8972d01ac999e06782\nwrite\n-\n1800000017",
+      "signed_text": "fwd-v1\ntestbus\n/s/svc/memory/homelab/memory_remember\n2ce7022d84c38ac5007b4684bb553aecbb60f3b583bb9e58b5964e1f0092a520\nalice\ntestbus/11/4993e88b5d32016fcd767641183758004671d28e8c0613be789613b86ed6c961\nwrite\n-\n1800000017",
       "verify_at": 1800000137
     },
     {
@@ -144,11 +144,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.MKWNEeJ9f0YhgzRSsxYmJ9TFw_VD860mSMWEaC0IQvCdiWrImywVzZp037-XRpuoHdcTOwakIRZPpDdfAVYpAw",
+        "X-Bus-Signature": "858f8f64fe75c91b.Kp2Snps-_zCPncdhOBf45RerSeXV5hIZqhxhzX160rRNqf3Ns5TOsMh51u3Ybe3Xg9JOrrfiDrfpt-P3wgjCDw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "signed by a key that is not the bus's, under the bus's key id",
@@ -160,11 +160,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "a1238ff2e23e604a.MKWNEeJ9f0YhgzRSsxYmJ9TFw_VD860mSMWEaC0IQvCdiWrImywVzZp037-XRpuoHdcTOwakIRZPpDdfAVYpAw",
+        "X-Bus-Signature": "a1238ff2e23e604a.Kp2Snps-_zCPncdhOBf45RerSeXV5hIZqhxhzX160rRNqf3Ns5TOsMh51u3Ybe3Xg9JOrrfiDrfpt-P3wgjCDw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "signed by another key under its own key id",
@@ -176,11 +176,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "the body was changed",
@@ -192,11 +192,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "the path was changed",
@@ -208,11 +208,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "bob"
       },
       "name": "the identity was changed",
@@ -224,11 +224,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "read",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "the class was changed",
@@ -240,10 +240,10 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "the squire was dropped",
@@ -255,11 +255,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "otherbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "otherbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "the ledger entry was changed",
@@ -271,11 +271,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw",
         "X-Bus-Time": "1800000005",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "the time was moved",
@@ -287,11 +287,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "older than 120 seconds",
@@ -303,11 +303,11 @@
       "expected": "bad_forward",
       "headers": {
         "Content-Type": "application/json",
-        "X-Bus-Signature": "858f8f64fe75c91b.cSEX1Ackg6IpZ1-piAaRmazsWtDX5yCOA8FxKaYgyxDpqzy5_IfzGaBZkJA_b3kiAEiN_HM9BiH5-XGGYCGPAQ==",
+        "X-Bus-Signature": "858f8f64fe75c91b.as4IbEumZtgXryBslSowZa1py4sYnH-DnEZjb7vze-vy-a2Ysu7CcU3faxQZAr2i4ie8rT9D20wCl540uwUICw==",
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "padded base64",
@@ -322,7 +322,7 @@
         "X-Bus-Time": "1800000004",
         "X-Call-Class": "write",
         "X-Caller-Squire": "scribe",
-        "X-Ledger-Entry": "testbus/5/ab4821062ceac2f1d5e6dc4a7f3e916295c04bb935af6745d8d8cc660b636786",
+        "X-Ledger-Entry": "testbus/5/793a1294a934f7171f64bdb56bfe1cadb09bc45e7339132c93d51adea9d559ac",
         "X-Verified-Identity": "alice"
       },
       "name": "no signature",
