@@ -16,7 +16,7 @@ pub const MAX_ENVELOPE: usize = 4096;
 /// header (alg, kid, content type), the empty unprotected map, the payload's 3-byte bstr head
 /// and the 64-byte signature with its head. Fixed, because every field is fixed-size; pinned
 /// by a test against `sign1`.
-pub const ENVELOPE_OVERHEAD: usize = 133;
+pub const ENVELOPE_OVERHEAD: usize = 136;
 /// The largest encoded header whose envelope fits [`MAX_ENVELOPE`].
 pub const MAX_HEADER: usize = MAX_ENVELOPE - ENVELOPE_OVERHEAD;
 /// Body size cap in version 1, §5.4.

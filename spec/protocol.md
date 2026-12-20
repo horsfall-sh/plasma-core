@@ -316,7 +316,7 @@ valid `msg_id` or `psh` for the same step.
 
 | limit | value |
 |---|---|
-| envelope (header + signature) | ≤ 4 KiB (`bad_header`). A signer **MUST** check this before it reserves the step: the `msg` COSE_Sign1 adds a fixed 133 bytes to a header of 256 B or more, so the encoded header is at most 3963 bytes |
+| envelope (header + signature) | ≤ 4 KiB (`bad_header`). A signer **MUST** check this before it reserves the step: the `msg` COSE_Sign1 adds a fixed 136 bytes to a header of 256 B or more, so the encoded header is at most 3960 bytes |
 | body | ≤ 256 KiB in version 1 (`body_too_large`); larger bodies are a reference to the payload store, version 2 |
 | `ref` map | ≤ 8 entries, each key ≤ 32 bytes, value ≤ 128 bytes |
 | `att` | ≤ 2 KiB |
