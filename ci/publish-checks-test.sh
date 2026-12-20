@@ -36,7 +36,7 @@ cases() {
   d=$(mk "$s"); : > "$d/NOTICE";                                  t "NOTICE empty fails" 1 "$d"
   d=$(mk "$s"); echo "no copyright here" > "$d/NOTICE";           t "NOTICE without a copyright line fails" 1 "$d"
   d=$(mk "$s"); echo LICENSE > "$d/.gitignore"; cp "$d/LICENSE" "$d/L"; t "LICENSE untracked fails" 1 "$d"
-  d=$(mk "$s"); mkdir -p "$d/tools/muthur-kit"; echo x > "$d/tools/muthur-kit/a.py"; t "tracked tools/muthur-kit fails" 1 "$d"
+  d=$(mk "$s"); mkdir -p "$d/tools/internal-kit"; echo x > "$d/tools/internal-kit/a.py"; t "tracked tools/internal-kit fails" 1 "$d"
   d=$(mk "$s"); mkdir -p "$d/release"; echo "+ x" > "$d/release/export.manifest";    t "tracked release/ fails" 1 "$d"
   d=$(mk "$s"); mkdir -p "$d/scripts"; echo x > "$d/scripts/install-agent.sh";       t "tracked scripts/ fails" 1 "$d"
   d=$(mk "$s"); echo 'release/check-export-test.sh' >> "$d/ci.sh";                  t "ci.sh calling release/ fails" 1 "$d"

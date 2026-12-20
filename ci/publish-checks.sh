@@ -30,11 +30,11 @@ if grep -qE '^Copyright [0-9]{4}(-[0-9]{4})? [^[:space:]]*[[:alpha:]]' NOTICE 2>
   ok "notice: copyright line"; else bad "notice: NOTICE has no well-formed copyright line"; fi
 
 # 3. No team-only tree is tracked here. These live in the team repository and are of unknown
-#    licence (tools/muthur-kit) or in-house by design (release/: the export lists; scripts/: the
+#    licence (tools/internal-kit) or in-house by design (release/: the export lists; scripts/: the
 #    agent installer). Tracked here, they would be published.
-team_only='^(release/|tools/muthur-kit/|scripts/)'
+team_only='^(release/|tools/internal-kit/|scripts/)'
 hits="$(git ls-files | grep -E "$team_only" || true)"
-if [ -z "$hits" ]; then ok "team-only: no release/, tools/muthur-kit/ or scripts/ tracked"
+if [ -z "$hits" ]; then ok "team-only: no release/, tools/internal-kit/ or scripts/ tracked"
 else bad "team-only: tracked here and would be published: $(printf '%s' "$hits" | head -3 | tr '\n' ' ')"; fi
 
 # 4. ci.sh executes nothing from those trees. It used to call release/check-export-test.sh and
@@ -42,7 +42,7 @@ else bad "team-only: tracked here and would be published: $(printf '%s' "$hits" 
 #    first one with exit 127. Comments may name them; commands may not.
 #    This is a TRIPWIRE on path tokens, not a proof: `cd release && ./x` or `"$R"/x` would pass
 #    it. The real guarantee is check 3, which keeps those trees out of this repository.
-calls="$(noncomment ci.sh | grep -nE '(^|[[:space:]"'"'"'(=])(release/|tools/muthur-kit|scripts/)' || true)"
+calls="$(noncomment ci.sh | grep -nE '(^|[[:space:]"'"'"'(=])(release/|tools/internal-kit|scripts/)' || true)"
 if [ -z "$calls" ]; then ok "ci.sh: calls nothing team-only"
 else bad "ci.sh calls a team-only path: $(printf '%s' "$calls" | head -2 | tr '\n' ' ')"; fi
 
