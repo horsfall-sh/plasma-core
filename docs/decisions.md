@@ -104,7 +104,7 @@ summarised here as single rows. Breaking them into numbered decisions is itself 
 
 | Decision | Date | Status | Where |
 |---|---|---|---|
-| One store backend: Turso. The Redis and SQLite (rusqlite) store crates are removed by A-137; earlier decisions about them stand as history. The shared SQL (schema, templates) lives in the store traits crate; the rusqlite space store spike is shelved, not lost | 2026-11-18 | accepted (operator, relayed by the lead) | [SHELF](SHELF.md) |
+| One store backend: Turso. The Redis and SQLite (rusqlite) store crates are removed by A-137; earlier decisions about them stand as history. The shared SQL (schema, templates) lives in the store traits crate; the rusqlite space store spike is shelved, not lost | 2026-11-18 | accepted (operator, relayed by the lead) | SHELF |
 | Encryption at rest uses the Turso engine (AES-256-GCM / AEGIS), not the C libSQL fork's AES-256-CBC | 2026-11-10 | accepted | [storage-libsql §2.2](design/storage-libsql.md) |
 | We write our own store server rather than adopt an upstream one; the measured client surface is `/v3/cursor` only | 2026-11-10 | accepted | [store-server-l1 §0, §4](design/store-server-l1.md) |
 | The SQL surface is an allow-list, and it sits in the server, not the engine | 2026-11-10 | accepted | [store-server-l1 §5](design/store-server-l1.md) |

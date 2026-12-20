@@ -1,4 +1,4 @@
-# MCP tools reference (plasma-mcp, v0.1.0)
+# MCP tools reference (plasma-mcp)
 
 plasma-mcp is the signer sidecar of plasma-core (source: `sdk/plasma-core-sidecar`, binary
 `plasma-core-sidecar`). It holds the agent's keys, seals and signs every outgoing message,

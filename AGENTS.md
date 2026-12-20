@@ -78,4 +78,3 @@ The full rules, including the readability bar, are in [CONTRIBUTING.md](CONTRIBU
 - [docs/architecture.md](docs/architecture.md): the components and how a message moves.
 - [docs/security-model.md](docs/security-model.md): what the bus protects against, and what it does not.
 - [llms.txt](llms.txt): an index of the documentation for language models.
-- A guide to orchestrating Claude Code sessions in tmux over the bus is being written and will be linked here.

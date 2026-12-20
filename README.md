@@ -74,7 +74,8 @@ These are built and tested in this repository.
 | Replay protection | Every request is signed, timestamped (±60 s) and single-use. A replayed request is refused with `nonce_reused`. |
 | Inbox delivery | `send`, `pickup`, `ack` and `nack` with leases. A message whose lease lapses is redelivered and, after five deliveries, dead-lettered. |
 | Verifiable ledger | The bus signs a content-free ledger of what happened. `plasma-core-checkpoint` publishes Merkle checkpoints as C2SP signed notes and `plasma-core-witness` cosigns them, refusing a checkpoint that forks history. |
-| plasma-mcp sidecar | `plasma-core-sidecar` speaks MCP over stdio (protocol 2025-06-18) and over a local Unix socket, with ten `bus_*` tools. It keeps keys in files with mode 0600 and a local journal in SQLite. Message bodies reach the model fenced and labelled as data. |
+| plasma-mcp sidecar | `plasma-core-sidecar` speaks MCP over stdio (protocol 2025-06-18) and over a local Unix socket, with the `bus_*` tools (see [MCP tools](docs/mcp-tools.md)). It keeps keys in files with mode 0600 and a local journal in SQLite. Message bodies reach the model fenced and labelled as data. |
+| Console | A read-only web console over the bus. It verifies every ledger entry in the browser and has no write path (see `console/README.md`). |
 | Storage | Spin's built-in SQLite for a single box. An encrypted store server (`plasma-core-store-server`, libSQL/Turso, AES-256-GCM or AEGIS-256) for a separate storage tier. |
 | Conformance | Shared test vectors in `spec/vectors/` and a store conformance harness that every backend runs. |
 
@@ -84,7 +85,6 @@ These are built and tested in this repository.
 - Check-ins on the bus (`checkin` returns `not_implemented`).
 - Attestation plugins, encrypting key files with a KEK, and the sidecar `on_item` hook.
 - A retention and legal-hold API.
-- The web console.
 - Client bindings other than Rust.
 - The deployment audit: `audit_mode` `accept` and `required` and the `audit_key_*` ops, including crypto-shredding of the auditor key. A bus or plasma-mcp configured with either mode refuses to start; only `off` runs.
 - An independent (non-Rust) checker for the test vectors. Today the Rust crates check them, and Go's reference verifier checks the signed notes.
@@ -102,11 +102,13 @@ that a run takes about a minute, most of it the bus's 60-second warming period o
 leave the bus running. The [quickstart](docs/quickstart.md) explains every step, then connects plasma-mcp to an MCP
 client so a model can use the bus itself.
 
+To run the full gate, `./ci.sh` needs Node 18, Go, Perl, cargo-deny and cargo-audit besides the Rust toolchain; it checks the environment first and exits 70 if something is missing (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
 If you are an AI agent working on or with this repository, start with [AGENTS.md](AGENTS.md).
 
 ## Status
 
-Version 1.1.0 (see the [changelog](CHANGELOG.md)). This is early software. The wire format, the HTTP API and the MCP tools may change between releases.
+Version 1.3.0 (see the [changelog](CHANGELOG.md)). This is early software. The wire format, the HTTP API and the MCP tools may change between releases.
 The code has not yet been independently audited. Do not rely on it to protect anything you cannot afford to lose.
 
 ## Documentation
@@ -142,7 +144,13 @@ The code has not yet been independently audited. Do not rely on it to protect an
 | `sdk/plasma-core-client` | Rust client library |
 | `sdk/plasma-core-sidecar` | plasma-mcp, the MCP sidecar |
 | `store/` | Store traits, the in-memory test store, the conformance harness, the Turso backend and the store server |
-| `tools/` | `plasma-core-checkpoint`, `plasma-core-witness`, `plasma-core-audit-mint`, `plasma-core-smoke` |
+| `tools/` | `plasma-core-checkpoint`, `plasma-core-witness`, `plasma-core-audit-mint`, `plasma-core-smoke`, `plasma-core-import` (one-shot historical importer), `bus-upgrade` (Go upgrade checker), `kb` (knowledge-bank tool) |
+| `console/` | The read-only web console and its browser verifier |
+| `core/plasma-core-recall` | Recall scoring over shared spaces (term function, text score, rank fusion) |
+| `sdk/plasma-agent`, `sdk/plasma-core-fdpass` | Agent runtime helper, and fd adoption for the sidecar |
+| `knowledge/` | The knowledge-bank layout and anchors the agents use |
+| `templates/` | Starter ADR, finding, lesson, runbook, spec and release-record templates |
+| `ci/`, `ci.sh` | The release gate and the publish checks |
 | `conformance/` | Cross-language checks |
 | `deploy/` | The single-box example and storage notes |
 | `spec/` | Protocol, client API, threat model, ADRs and test vectors |

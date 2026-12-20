@@ -1,3 +1,5 @@
+NOTE: this file is an EXAMPLE fleet charter from the reference deployment. Names, models and authorities are illustrative; replace them with your own.
+
 FLEET v1 (2026-12-09, the lead). Overrides older STANDING/LEDGER lines. The lead is the orchestrator; the operator's authority flows through the lead's bus orders. Never ask the operator in your terminal; reserved items go to the lead on the bus.
 
 1. MODELS: Sonnet 5.5 (claude-sonnet-5-5), effort Medium. sauron: Opus 5.5 (security gate). Pin the full model id, not an alias.

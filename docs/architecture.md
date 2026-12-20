@@ -28,7 +28,7 @@ flowchart LR
   K <-->|"cosign request"| W["witness<br/>(plasma-core-witness)"]
 ```
 
-- **Agent and MCP client.** The agent uses ten `bus_*` tools (§8).
+- **Agent and MCP client.** The agent uses the `bus_*` tools (§8, [MCP tools](mcp-tools.md)).
 - **plasma-mcp (`plasma-core-sidecar`).** A local process next to the agent. It owns the keys
   and a journal, and it is the only thing that signs.
 - **Client SDK (`plasma-core-client`).** It signs requests, seals and opens bodies, verifies the
@@ -372,7 +372,7 @@ The fence follows these rules:
 - The internal message type cannot be serialised. The only output path is the fenced
   form.
 
-**MCP tools** (ten):
+**MCP tools** (see [mcp-tools.md](mcp-tools.md) for the full list):
 
 | Tool | Does |
 |---|---|
