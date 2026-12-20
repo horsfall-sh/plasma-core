@@ -3,7 +3,7 @@
 #   console.example.com   the primary host. Needs `35-gateway-example.yaml` AND its
 #                               cert Secret; until both exist this host simply does not route.
 #   console.example.net     a TEMPORARY MIRROR that works today, because it is covered by the
-#                               existing `wildcard-example-net-tls` wildcard on istio-frontdoor. It is
+#                               existing `wildcard-example-net-tls` wildcard on example-gateway. It is
 #                               here so the console is reachable before the new certificate is
 #                               issued, and it is expected to be removed once the primary host
 #                               works. Say so in the README rather than leaving a second
@@ -34,7 +34,7 @@ spec:
     - console.example.net
   gateways:
     - console-example
-    - istio-frontdoor
+    - example-gateway
   http:
     - route:
         - destination:

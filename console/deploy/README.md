@@ -124,7 +124,7 @@ timeout with nothing naming a policy — it reads as a bus fault, and it cost th
 DNS is **already** granted namespace-wide by `allow-dns-egress` (podSelector `{}`), so it is
 deliberately not repeated here.
 
-**A separate Gateway, not a server block on `istio-frontdoor`.** That object currently serves only
+**A separate Gateway, not a server block on `example-gateway`.** That object currently serves only
 `*.example.net` and programs the front door for every other host the cluster serves. A missing or malformed
 new certificate must not be a defect in *that* object.
 

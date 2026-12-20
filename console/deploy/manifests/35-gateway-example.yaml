@@ -4,8 +4,8 @@
 # the application namespace). It comes from a Let's Encrypt DNS-01 certificate at the DNS provider,
 # which waits on an operator-supplied API token; the cluster administrator adds the issuer and the Certificate.
 #
-# WHY A SECOND GATEWAY INSTEAD OF A SERVER BLOCK ON `istio-frontdoor`.
-# As read live, istio-frontdoor (istio-system) serves ONLY
+# WHY A SECOND GATEWAY INSTEAD OF A SERVER BLOCK ON `example-gateway`.
+# As read live, example-gateway (istio-system) serves ONLY
 # `*.example.net`:
 #   443/HTTPS  SIMPLE, credentialName wildcard-example-net-tls
 #   80/HTTP    httpsRedirect: true
