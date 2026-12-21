@@ -13200,6 +13200,70 @@ mod tests {
         d.hit
     }
 
+    /// An audited topic: an add is refused until the auditor acknowledges the proposal.
+    async fn sc_audit() -> std::collections::BTreeSet<String> {
+        let (a, b, c) = (ident("alice", 1), ident("bob", 2), ident("carol", 3));
+        let mut d = Drv::new(bus(&[&a, &b, &c]).await);
+        let now = T0;
+        let key = "t.audit";
+        d.ok(
+            &a,
+            "topic_create",
+            vec![("key", tx(key)), ("class", tx("persistent")), ("auditor", tx("carol"))],
+            now,
+        )
+        .await;
+        let r = d
+            .ok(&a, "topic_reserve", vec![("key", tx(key)), ("invitee", tx("bob"))], now)
+            .await;
+        let rid = field(&r, "reservation_id");
+        d.ok(&b, "topic_accept", vec![("key", tx(key)), ("reservation_id", rid)], now)
+            .await;
+        d.ok(
+            &a,
+            "topic_propose",
+            vec![("key", tx(key)), ("after", names(&["alice", "bob"]))],
+            now,
+        )
+        .await;
+        d.ok(
+            &a,
+            "topic_vote_record",
+            vec![("key", tx(key)), ("proposal", un(0))],
+            now,
+        )
+        .await;
+        let x = [0u8; 16];
+        let vote = vec![
+            ("key", tx(key)),
+            ("proposal", un(0)),
+            ("commit", by(&plasma_core_proto::topic_vote::veto_commit(&x))),
+            ("reveal", by(&x)),
+        ];
+        d.ok(&a, "topic_vote", vote, now).await;
+        let ep = || {
+            vec![
+                ("key", tx(key)),
+                ("n", un(2)),
+                ("after", names(&["alice", "bob"])),
+                ("proposal", un(0)),
+            ]
+        };
+        d.no("audit_ack_missing", &a, "topic_epoch", ep(), now).await;
+        d.no(
+            "acl_denied",
+            &a,
+            "topic_audit_ack",
+            vec![("key", tx(key)), ("proposal", un(0))],
+            now,
+        )
+        .await;
+        d.ok(&c, "topic_audit_ack", vec![("key", tx(key)), ("proposal", un(0))], now)
+            .await;
+        d.ok(&a, "topic_epoch", ep(), now).await;
+        d.hit
+    }
+
     #[test]
     fn every_topic_and_cubby_code_is_refused_at_the_bus() {
         let mut seen = std::collections::BTreeSet::new();
@@ -13207,6 +13271,7 @@ mod tests {
         seen.extend(block_on(sc_caps_and_feeds()));
         seen.extend(block_on(sc_fork_and_expiry()));
         seen.extend(block_on(sc_cubby()));
+        seen.extend(block_on(sc_audit()));
         let want: std::collections::BTreeSet<String> = BUS_LEVEL_CODES.iter().map(|s| s.to_string()).collect();
         assert_eq!(seen, want, "missing: {:?}", want.difference(&seen).collect::<Vec<_>>());
     }
