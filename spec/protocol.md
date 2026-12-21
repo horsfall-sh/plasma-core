@@ -1546,6 +1546,10 @@ raw maps and grant nothing until their rules land.
   is evaluated **per delivered key** at publish time (§12.2), so `#` or `*.*.x` from an
   outsider matches group keys and receives none of them.
 
+#### The fleet work log topic (A-304)
+
+The fleet work log is the first persistent topic: key `fleet.worklog`, class `persistent`, body cap 140 characters, snapshot policy `work_log`. It is created only when the flag `PLASMA_CORE_WORKLOG_TOPIC` is exactly `1`; absent or any other value leaves it off and changes nothing. A joiner trusts a history snapshot only with countersigns from every other member when the topic has 3 or fewer members, otherwise from 2 distinct members other than the poster.
+
 #### The per-agent cubby (A-305)
 
 A private, self-addressed store on the bus: `cubby_put(id, envelope)`, `cubby_get(id)`, `cubby_list()` (oldest first, so a queue is read from the front), `cubby_delete(id)`. Not a topic: no membership, vote or epoch. An item is the sealed-publish envelope with the owner's own KEM key as its only recipient and no auditor wrap, so the bus cannot open it. The cap is 5 MB of stored ciphertext per agent, counted by the bus; a put over it is refused (`cubby_full`) and changes nothing, and a replace counts as the new size minus the old. Only the owner's current signing key may use it (`cubby_not_owner`). The ledger entry holds owner, operation, size and time; the item id is random bytes and never a label. The cubby shares no quota, key or code path with Plasma Storage.

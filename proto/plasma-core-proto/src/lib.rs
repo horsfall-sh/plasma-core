@@ -30,6 +30,7 @@ pub mod topic_epoch;
 pub mod topic_rules;
 pub mod topic_vote;
 pub mod validate;
+pub mod worklog;
 
 pub use header::{Enc, EncForm, Header, Kind, Typ};
 pub use id::Rcp;
