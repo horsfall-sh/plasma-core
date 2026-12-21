@@ -4,8 +4,6 @@
 //! the flag is off unless set explicitly, the topic is persistent with a short body cap, and a
 //! joiner trusts a history snapshot only with enough member countersigns.
 
-use crate::topic::valid_key;
-
 /// The environment flag that turns the work-log topic on. Absent, empty or anything but `1` is off.
 pub const FLAG_ENV: &str = "PLASMA_CORE_WORKLOG_TOPIC";
 /// Routing key of the fleet work log topic.
@@ -63,6 +61,7 @@ pub fn snapshot_trusted(members: usize, distinct_valid: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::topic::valid_key;
 
     #[test]
     fn flag_is_off_unless_exactly_one() {
