@@ -1550,6 +1550,10 @@ raw maps and grant nothing until their rules land.
 
 The fleet work log is the first persistent topic: key `fleet.worklog`, class `persistent`, body cap 140 characters, snapshot policy `work_log`. It is created only when the flag `PLASMA_CORE_WORKLOG_TOPIC` is exactly `1`; absent or any other value leaves it off and changes nothing. A joiner trusts a history snapshot only with countersigns from every other member when the topic has 3 or fewer members, otherwise from 2 distinct members other than the poster.
 
+#### Topic feeders (A-304)
+
+A topic's genesis may carry `feeders`: a list of `{feed_id, events}` drawn from a closed event list (`sent`, `done`, `merged`, `job`, `ci_row_done`, `tag_made`); the default is none, and the list is fixed for the topic's life (to change it, fork). Only the member's own sidecar posts a feeder line, with the `feed_id` inside the sealed header under the member's signature; the agent's own publish cannot set it. A line is built from a fixed template and fields that match a pattern (work-item id, agent name, 12-hex id, `pass` or `fail`), so no free text is copied: `[feed] sent A-304 to red-keep m=9a1018ef32e9`. A receiving sidecar refuses a tagged line whose `feed_id` or event is not in the genesis list for that `feed_id`, or whose text does not match the template (`feeder_not_allowed`). The sidecar completes the real action first and then queues the line; the queue holds 100 events and each member may post 60 feeder lines per topic per hour (open defaults). A line that cannot go out is dropped, never retried, and a counter held only in the sidecar rides on the next line as `dropped=N`. A feeder line is a message: on an expiring topic it resets the 7-day timer, so a feeder keeps such a topic alive, and the topic's docs and charter say so.
+
 #### The per-agent cubby (A-305)
 
 A private, self-addressed store on the bus: `cubby_put(id, envelope)`, `cubby_get(id)`, `cubby_list()` (oldest first, so a queue is read from the front), `cubby_delete(id)`. Not a topic: no membership, vote or epoch. An item is the sealed-publish envelope with the owner's own KEM key as its only recipient and no auditor wrap, so the bus cannot open it. The cap is 5 MB of stored ciphertext per agent, counted by the bus; a put over it is refused (`cubby_full`) and changes nothing, and a replace counts as the new size minus the old. Only the owner's current signing key may use it (`cubby_not_owner`). The ledger entry holds owner, operation, size and time; the item id is random bytes and never a label. The cubby shares no quota, key or code path with Plasma Storage.
@@ -2280,6 +2284,7 @@ says; the table gives the entry kind once the caller is authenticated.
 | `stale_epoch`, `epoch_conflict` | a vote or epoch for an epoch that is not current; a second commit of an epoch number already committed | deny |
 | `fork_limit`, `topic_closed` | more than 5 forks by one member in 24 hours; a post to a topic that closed | deny |
 | `cubby_full`, `cubby_not_owner` | a cubby put that takes the owner over 5 MB of stored ciphertext (a replace counts new minus old); a cubby request not signed by the owner's current signing key | deny |
+| `feeder_not_allowed` | a line tagged with a `feeder` id or event that the topic's genesis does not list for that id, or whose text does not match the event's template | deny |
 | `member_limit` | more than 64 members on a closed topic (§5.4) | deny |
 | `not_member` | publish or subscribe on a closed topic by an identity outside `members` | deny |
 | `inbox_disabled` | **reserved (D81, not implemented)**: a deployment has switched direct inbox messaging off. Never flattened into `bus_unreachable` or a transport error | deny |

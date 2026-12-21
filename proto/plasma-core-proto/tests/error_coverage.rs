@@ -35,6 +35,7 @@ const NOT_YET_EXERCISED: &[&str] = &[
     "topic_closed",
     "cubby_full",
     "cubby_not_owner",
+    "feeder_not_allowed",
     // audit (§6.4); audit/inbox.json is still to do
     "audit_required",
     "audit_wrap_invalid",

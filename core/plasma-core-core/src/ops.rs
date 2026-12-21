@@ -84,6 +84,7 @@ pub const ERROR_CODES: &[&str] = &[
     "topic_closed",
     "cubby_full",
     "cubby_not_owner",
+    "feeder_not_allowed",
     "member_limit",
     "inbox_disabled",
     "unknown_kid",

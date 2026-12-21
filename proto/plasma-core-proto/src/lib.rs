@@ -10,6 +10,7 @@ pub mod ask_records;
 pub mod ask_roles;
 pub mod checkpoint;
 pub mod cubby;
+pub mod feeder;
 pub mod header;
 pub mod id;
 pub mod import;
