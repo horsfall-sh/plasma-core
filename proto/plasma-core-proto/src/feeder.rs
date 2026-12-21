@@ -143,13 +143,11 @@ pub fn line_matches(event: Event, line: &str) -> bool {
         return false;
     };
     let mut t: Vec<&str> = rest.split(' ').collect();
-    if let Some(last) = t.last() {
-        if let Some(n) = last.strip_prefix("dropped=") {
-            if n.is_empty() || n.len() > 6 || !n.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
-            t.pop();
+    if let Some(n) = t.last().and_then(|l| l.strip_prefix("dropped=")) {
+        if n.is_empty() || n.len() > 6 || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
         }
+        t.pop();
     }
     if t.first().copied() != Some(event.name()) || t.len() < 2 || !is_work_item(t[1]) {
         return false;
