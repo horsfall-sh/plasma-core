@@ -2236,6 +2236,10 @@ says; the table gives the entry kind once the caller is authenticated.
 | `membership_mismatch` | the wrap rkid set is not the topic's current members plus its auditor (§12.3). Specified, not yet implemented | deny |
 | `stale_membership` | `tpc.tent` is not the topic's current entry (§12.5). Specified, not yet implemented | deny |
 | `topic_reserved`, `topic_taken` | a self-signed `topic` entry over an admin-held prefix, or a key already owned (§9.5) | deny |
+| `no_reservation`, `reservation_expired`, `reservation_limit`, `not_accepted` | an invite or accept with no live reservation naming the invitee; one past its 72 h life; a member holding 3 open reservations (10 founding per creator); an invited identity that has not signed `topic_accept` (§9.5 reservations). Specified, not yet implemented on the bus | deny |
+| `persistent_cap` | a 6th persistent topic for one agent, at create, accept, fork or invite | deny |
+| `body_too_long` | a sealed body over 4 x the topic's `body_cap` plus envelope overhead | deny |
+| `topic_expired`, `expiry_disputed` | an expiring topic idle 7 days and deleted; an expiry held back by a member's later message | deny |
 | `member_limit` | more than 64 members on a closed topic (§5.4) | deny |
 | `not_member` | publish or subscribe on a closed topic by an identity outside `members` | deny |
 | `inbox_disabled` | **reserved (D81, not implemented)**: a deployment has switched direct inbox messaging off. Never flattened into `bus_unreachable` or a transport error | deny |
