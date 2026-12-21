@@ -82,6 +82,8 @@ pub const ERROR_CODES: &[&str] = &[
     "vote_record_missing",
     "fork_limit",
     "topic_closed",
+    "cubby_full",
+    "cubby_not_owner",
     "member_limit",
     "inbox_disabled",
     "unknown_kid",

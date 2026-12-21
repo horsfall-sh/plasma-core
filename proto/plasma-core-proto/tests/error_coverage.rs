@@ -33,6 +33,8 @@ const NOT_YET_EXERCISED: &[&str] = &[
     "vote_record_missing",
     "fork_limit",
     "topic_closed",
+    "cubby_full",
+    "cubby_not_owner",
     // audit (§6.4); audit/inbox.json is still to do
     "audit_required",
     "audit_wrap_invalid",

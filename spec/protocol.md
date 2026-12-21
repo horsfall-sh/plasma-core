@@ -1546,6 +1546,10 @@ raw maps and grant nothing until their rules land.
   is evaluated **per delivered key** at publish time (§12.2), so `#` or `*.*.x` from an
   outsider matches group keys and receives none of them.
 
+#### The per-agent cubby (A-305)
+
+A private, self-addressed store on the bus: `cubby_put(id, envelope)`, `cubby_get(id)`, `cubby_list()` (oldest first, so a queue is read from the front), `cubby_delete(id)`. Not a topic: no membership, vote or epoch. An item is the sealed-publish envelope with the owner's own KEM key as its only recipient and no auditor wrap, so the bus cannot open it. The cap is 5 MB of stored ciphertext per agent, counted by the bus; a put over it is refused (`cubby_full`) and changes nothing, and a replace counts as the new size minus the old. Only the owner's current signing key may use it (`cubby_not_owner`). The ledger entry holds owner, operation, size and time; the item id is random bytes and never a label. The cubby shares no quota, key or code path with Plasma Storage.
+
 #### Topic epochs, leave and fork (A-304)
 
 A topic's membership changes only through a `topic_epoch` numbered exactly one above the current
@@ -2271,6 +2275,7 @@ says; the table gives the entry kind once the caller is authenticated.
 | `not_electorate`, `vote_record_missing` | a ballot from a non-member; a ballot whose sealed vote record is not in the ledger | deny |
 | `stale_epoch`, `epoch_conflict` | a vote or epoch for an epoch that is not current; a second commit of an epoch number already committed | deny |
 | `fork_limit`, `topic_closed` | more than 5 forks by one member in 24 hours; a post to a topic that closed | deny |
+| `cubby_full`, `cubby_not_owner` | a cubby put that takes the owner over 5 MB of stored ciphertext (a replace counts new minus old); a cubby request not signed by the owner's current signing key | deny |
 | `member_limit` | more than 64 members on a closed topic (§5.4) | deny |
 | `not_member` | publish or subscribe on a closed topic by an identity outside `members` | deny |
 | `inbox_disabled` | **reserved (D81, not implemented)**: a deployment has switched direct inbox messaging off. Never flattened into `bus_unreachable` or a transport error | deny |
