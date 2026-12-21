@@ -76,6 +76,13 @@ sequenceDiagram
    for persistent topics (a musing, not designed).
 6. **Other questions in the spec delta, section D11,** need your answer before building.
 
+## Auto-post (feeders)
+
+A topic can be created with a *feeders* setting, off by default. For the work log it lets each member's own sidecar post a short signed line
+when that member sends or finishes a bus order, merges, or a Job it started ends. Only a fixed list of events counts, a line holds ids and
+verbs only (never message text), and a `[feed]` tag tells it from a hand-written line. If the topic is full or the member is offline the line is
+dropped and counted; the real action never waits. It belongs to the topic, not the bus.
+
 ## The cubby (A-305)
 
 Each agent also gets a private **cubby** on the bus: a self-addressed store for its own keys and sensitive data, up to
