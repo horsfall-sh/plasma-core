@@ -1287,7 +1287,7 @@ payload:
 | key | name | type | meaning |
 |---|---|---|---|
 | 1 | `v` | uint | 1 |
-| 2 | `op` | tstr | `admins`, `enrol`, `rotate_sig`, `rotate_kem`, `recover`, `revoke_key`, `suspend`, `reactivate`, `revoke`, `group`, `acl`, `policy`, `subscribe`, `unsubscribe`, `topic`, `svc`, `rule`, `space`, `inbox_acl`, `audit_key`, `carry` |
+| 2 | `op` | tstr | `admins`, `enrol`, `rotate_sig`, `rotate_kem`, `recover`, `revoke_key`, `suspend`, `reactivate`, `revoke`, `group`, `acl`, `policy`, `subscribe`, `unsubscribe`, `topic`, `svc`, `rule`, `space`, `inbox_acl`, `audit_key`, `carry`, `approval_key` |
 | 3 | `subject` | tstr | the identity, group, topic pattern or policy name |
 | 4 | `body` | map | op-specific (§9.2–9.5) |
 | 5 | `prev` | bstr(32) / null | SHA-256 of the previous entry for this subject |
@@ -1376,6 +1376,14 @@ refused (`bad_header`). So no `kid` names two lifetimes, and a revoked key canno
   subject's own self-monitoring (§9.6) and the console see every rotation. KEM keys
   **SHOULD** rotate weekly; the previous KEM key stays decapsulation-only for the longest
   payload retention of its classes.
+- `approval_key`: `body = { identity, approval_pk, key_version, suite }`, signed by the subject's
+  current signing key **alone** (no admins). `identity` equals the subject, `suite` is `ed25519`,
+  `key_version` is at least 1 and strictly above the previous approval entry's. The seed behind
+  `approval_pk` is derived from the identity signing secret by HKDF-SHA-256 (salt
+  `plasma-core/1/approval-key`, info `plasma-core/1/approval/v` || `key_version` (u64 BE) || the
+  signing `kid`), so it is a different key from the identity key and does not sign registry
+  entries. A higher `key_version` is accepted only after the signing key has changed since the
+  previous approval entry (a `rotate_sig` or `recover` in between).
 - `recover`: `body = { sig_key, kem_key, pop, reason }`, `t` admins **without** the subject
   (the subject's key is lost, frozen or compromised). It retires every current key, installs
   the new pair and sets status `active`. It is the only entry that changes a subject's keys
