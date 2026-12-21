@@ -680,6 +680,7 @@ mod fence_tests {
                     "'quiesce_journal_' ||",
                     "'status_row_' ||",
                     "'status_row_%'",
+                    "'topic_' ||",
                     "'audit_key_row_' ||",
                     "'checkpoint'",
                     "'nonce_epoch'",

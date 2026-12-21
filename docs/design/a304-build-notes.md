@@ -31,6 +31,8 @@ Source: ravens relay of the six non-gating items, plus the A-236 cubby check. De
     end in `epoch_conflict`), and the truth of a dispute's `newest_ts` (only its clock skew is checked).
 (j) A page read is not one transaction with the rows before it: a message dropped from the ring in
     between is missing from the page, never replaced by another.
+(k) Three statements join the store server's allowlist (read, write and delete of `topic_` rows in `meta`).
+    A store server older than this build refuses them, so it is upgraded before a bus that uses topics.
 
 A-305 cubby vs A-236 Plasma Storage (D11 item 13): checked against docs/design/a236-plasma-storage.md.
 A-236 is gateway-mediated drops to RustFS with named readers, per-drop AES-256-GCM keys wrapped with P-256,

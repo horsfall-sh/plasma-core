@@ -259,6 +259,10 @@ fn every_statement_the_server_serves_has_the_grants_this_table_names() {
         ("SELECT value FROM meta WHERE key = 'status_row_' || ?1", &["meta:read"]),
         ("INSERT INTO meta(key, value) VALUES ('status_row_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
         ("SELECT key, value FROM meta WHERE key LIKE 'status_row_%' ORDER BY key", &["meta:read"]),
+        // A-304 topic and cubby rows
+        ("SELECT key, value FROM meta WHERE key IN ('topic_' || ?1, 'topic_' || ?2, 'topic_' || ?3, 'topic_' || ?4, 'topic_' || ?5, 'topic_' || ?6, 'topic_' || ?7, 'topic_' || ?8, 'topic_' || ?9, 'topic_' || ?10, 'topic_' || ?11, 'topic_' || ?12, 'topic_' || ?13, 'topic_' || ?14, 'topic_' || ?15, 'topic_' || ?16)", &["meta:read"]),
+        ("INSERT INTO meta(key, value) VALUES ('topic_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),
+        ("DELETE FROM meta WHERE key IN ('topic_' || ?1, 'topic_' || ?2, 'topic_' || ?3, 'topic_' || ?4, 'topic_' || ?5, 'topic_' || ?6, 'topic_' || ?7, 'topic_' || ?8, 'topic_' || ?9, 'topic_' || ?10, 'topic_' || ?11, 'topic_' || ?12, 'topic_' || ?13, 'topic_' || ?14, 'topic_' || ?15, 'topic_' || ?16)", &["meta:write"]),
         ("SELECT value FROM meta WHERE key = 'audit_key_row_' || ?1", &["meta:read"]),
         ("INSERT OR IGNORE INTO meta(key, value) VALUES ('audit_key_row_' || ?1, ?2)", &["meta:write"]),
         ("INSERT INTO meta(key, value) VALUES ('audit_key_row_' || ?1, x'') ON CONFLICT(key) DO UPDATE SET value = excluded.value", &["meta:write"]),

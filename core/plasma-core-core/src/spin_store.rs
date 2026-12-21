@@ -404,24 +404,27 @@ impl SpinQueue {
     }
 }
 
-/// A-304: the most topic slots one statement names.
-const TOPIC_SLOTS_PER_READ: usize = 100;
+/// A-304: the topic slots one statement names. The store server matches a statement whole, so the
+/// list has one width and a shorter one repeats its last slot ([`topic_names`]).
+const TOPIC_SLOTS: usize = 16;
+const TOPIC_READ: &str = "SELECT key, value FROM meta WHERE key IN ('topic_' || ?1, 'topic_' || ?2, 'topic_' || ?3, 'topic_' || ?4, 'topic_' || ?5, 'topic_' || ?6, 'topic_' || ?7, 'topic_' || ?8, 'topic_' || ?9, 'topic_' || ?10, 'topic_' || ?11, 'topic_' || ?12, 'topic_' || ?13, 'topic_' || ?14, 'topic_' || ?15, 'topic_' || ?16)";
+const TOPIC_DELETE: &str = "DELETE FROM meta WHERE key IN ('topic_' || ?1, 'topic_' || ?2, 'topic_' || ?3, 'topic_' || ?4, 'topic_' || ?5, 'topic_' || ?6, 'topic_' || ?7, 'topic_' || ?8, 'topic_' || ?9, 'topic_' || ?10, 'topic_' || ?11, 'topic_' || ?12, 'topic_' || ?13, 'topic_' || ?14, 'topic_' || ?15, 'topic_' || ?16)";
 
-/// A-304: `n` numbered topic keys for an `IN (…)` list.
-fn topic_marks(n: usize) -> String {
-    (1..=n)
-        .map(|i| format!("'topic_' || ?{i}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+/// A-304: the [`TOPIC_SLOTS`] parameters of a chunk of at most that many slots.
+fn topic_names(part: &[String]) -> Vec<Value> {
+    let last = part.last().into_iter().cycle();
+    part.iter()
+        .chain(last)
+        .take(TOPIC_SLOTS)
+        .map(|s| Value::Text(s.clone()))
+        .collect()
 }
 
 /// A-304: the topic rows of `slots`, in that order.
 async fn topic_read(c: &Connection, slots: &[String]) -> Result<Vec<Option<Vec<u8>>>, StoreError> {
     let mut found = std::collections::BTreeMap::new();
-    for part in slots.chunks(TOPIC_SLOTS_PER_READ) {
-        let sql = format!("SELECT key, value FROM meta WHERE key IN ({})", topic_marks(part.len()));
-        let names = part.iter().map(|s| Value::Text(s.clone())).collect();
-        for r in rows(c, &sql, names).await? {
+    for part in slots.chunks(TOPIC_SLOTS) {
+        for r in rows(c, TOPIC_READ, topic_names(part)).await? {
             found.insert(text(&r, 0)?, blob(&r, 1)?);
         }
     }
@@ -443,7 +446,7 @@ impl QueueStore for SpinQueue {
             let mut gone = Vec::new();
             for (slot, row) in decide(&read) {
                 let Some(b) = row else {
-                    gone.push(Value::Text(slot));
+                    gone.push(slot);
                     continue;
                 };
                 exec(
@@ -453,9 +456,8 @@ impl QueueStore for SpinQueue {
                 )
                 .await?;
             }
-            for part in gone.chunks(TOPIC_SLOTS_PER_READ) {
-                let sql = format!("DELETE FROM meta WHERE key IN ({})", topic_marks(part.len()));
-                exec(&self.0, &sql, part.to_vec()).await?;
+            for part in gone.chunks(TOPIC_SLOTS) {
+                exec(&self.0, TOPIC_DELETE, topic_names(part)).await?;
             }
             Ok::<(), StoreError>(())
         }
