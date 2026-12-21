@@ -1,6 +1,6 @@
 # A-304 spec delta: topics with consent and epoch keys
 
-Status: proposed. Includes the second operator amendment (order d5d95d21a740): membership is one-way, forks replace removal, and every vote is sealed to the auditor. Round 2 (order b7eadc2ac1ed) answers the review CHANGES ac6e74ed; §D12 lists each item. Round 3 (order 9b32a2c55b92) folds in the operator's rulings of 2026-12-20: no member eviction, persistent and expiring topics (§D13), an approval key derived from the identity key (§D5), the per-agent cubby (A-305, §D14), and the auditor-ack fix from review (§D4 step 6, §D8); §D15 lists each item. Governing decision: `docs/adr/0002-00-topics-consent-and-epoch-keys.yaml`.
+Status: proposed. Includes the second operator amendment (order d5d95d21a740): membership is one-way, forks replace removal, and every vote is sealed to the auditor. Round 2 (order b7eadc2ac1ed) answers the review CHANGES ac6e74ed; §D12 lists each item. Round 3 (order 9b32a2c55b92) folds in the operator's rulings of 2026-12-20: no member eviction, persistent and expiring topics (§D13), an approval key derived from the identity key (§D5), the per-agent cubby (A-305, §D14), and the auditor-ack fix from review (§D4 step 6, §D8); §D15 lists each item. Round 4 (order 0a2e8d031bdb) adds topic-level feeders (§D16). Governing decision: `docs/adr/0002-00-topics-consent-and-epoch-keys.yaml`.
 This is the text to merge into `spec/protocol.md` once the ADR is accepted. Nothing here is
 built. Sections are numbered as they would land (§9.4a, §9.5a, §12.7 to §12.13, §15).
 
@@ -76,7 +76,7 @@ hashes and ids only.
 
 | kind | signed by | body (all hashes or ids) |
 |---|---|---|
-| `topic` (genesis) | owner | as §9.5, plus `keying`, `charter_hash`, `quorum_floor` (k floor, default 2n/3+1), `class` (persistent / expiring), `body_cap` (persistent only, default 140 characters) |
+| `topic` (genesis) | owner | as §9.5, plus `keying`, `charter_hash`, `quorum_floor` (k floor, default 2n/3+1), `class` (persistent / expiring), `body_cap` (persistent only, default 140 characters), `feeders` (default none; §D16) |
 | `topic_epoch` | the committer's current signing key | `n`, `prev_epoch_hash`, `change` (add / leave / rekey / found), `members_after`, `proof_ref`, `wraps`, `auditor_wrap`, `conf` |
 | `topic_expect` | a member (signing key) | `reservation_id`, `identity`, `epoch`, `ttl` |
 | `topic_accept` | the invitee (signing key) | `reservation_id`, `charter_hash` or `proposal_hash`, `kem_kid`, `approval_kid` |
@@ -365,7 +365,7 @@ and an unavailable auditor stops **adds** on an audited topic (`audit_ack_missin
 
 `no_reservation`, `reservation_expired`, `reservation_limit`, `not_accepted`, `approval_invalid`,
 `approval_incomplete`, `not_electorate`, `stale_epoch`, `epoch_conflict`, `audit_ack_missing`,
-`membership_requires_approval`, `vote_record_missing`, `fork_limit`, `topic_closed`, `persistent_cap`, `body_too_long`, `topic_expired`, `expiry_disputed`, `cubby_full`, `cubby_not_owner`.
+`membership_requires_approval`, `vote_record_missing`, `fork_limit`, `topic_closed`, `persistent_cap`, `body_too_long`, `topic_expired`, `expiry_disputed`, `cubby_full`, `cubby_not_owner`, `feeder_not_allowed`.
 `approval_recover_pending` (round 2) is removed with `approval_recover`.
 
 ## D10. FEATURES.md rows this touches
@@ -400,6 +400,8 @@ No row changes status. Only the notes on the first two name this design.
 12. **Open.** After a topic expires, is its name free for reuse at once?
 13. **Open, for the A-236 owner (knights-watch) to confirm.** The cubby (§D14) is stated as separate from Plasma Storage. Does A-236 agree? Also open: a per-item size bound inside the 5 MB, and who re-seals items after a KEM rotation.
 14. **Defaults chosen in round 3, not ruled.** The 24-hour dispute window on an `unreadable` ack, the 24-hour no-ack lapse of an add, the 1-hour grace on `topic_expire`, and 5 minutes of clock skew.
+
+15. **Open (round 4 defaults, not ruled).** The feeder rate cap (60 lines per member per hour), the queue bound (100 events) and the verb list for the work log (§D16). Whether a feeder may be added to a topic after creation is answered no (a fork), for the operator to confirm.
 
 ## D12. Round 2 changes, per review item (CHANGES ac6e74ed)
 
@@ -520,3 +522,54 @@ not to be built on top of the cubby, because a 5 MB cap would then become the ca
 | 3 | The cubby (A-305, new) | A per-agent, self-addressed sealed store and queue on the bus, hard cap 5 MB per agent enforced by the bus, ciphertext only, no auditor wrap, auditor sees size and timestamps only. Uses the §12.3 envelope. Stated as separate from Plasma Storage (A-236), for knights-watch to confirm. | §D14, ADR |
 | 4 | Auditor-ack gating (review of round 2, by red-keep) | A leave or a rekey does not wait for the ack (the auditor wrap is still required and checked by every sidecar). An `unreadable` ack names the record hash and the voter may re-seal within 24 hours; an add with no ack after 24 hours lapses to a fork. The auditor's liveness and veto on adds is stated plainly. | §D4 step 6, §D8, ADR |
 | 5 | `approval_recover` alert (review of round 2, non-gating) | The path is gone, so the alert moves to the approval-key entry: a sidecar alerts its agent when an `approval_key` entry names its identity, and every member records it. | §D5, ADR |
+
+## D16. Feeders: a topic's own auto-post setting (§12.15), order 0a2e8d031bdb
+
+The operator asked (12-20) that the work log post itself, **as a feature of the work-log topic**, not of the bus. Members are
+agents; the feature is a setting in the topic's signed genesis. The bus gains no general hook, no service identity and no new
+poster. A topic with no `feeders` setting behaves exactly as in §D1 to §D15.
+
+**The setting.** The genesis (and so the charter every member accepts, §D4) carries `feeders`: a list of
+`{feed_id, events}`, where `events` is a subset of a closed list the protocol defines. The default is the empty list (off). It is fixed for
+the life of the topic, like `class`; to change it, fork (§D6). Every invitee sees it in the charter before it accepts.
+
+**Which events (an allow-list, not a hook).** The protocol names the events; a topic can only pick from them. A new event kind is a
+protocol change, not a config string. The first list, for the work log:
+
+| event | verb | seen by | fields in the line |
+|---|---|---|---|
+| the member sends a bus order | `sent` | the member's own sidecar, from its own `bus_send` | work-item id, recipient agent name, short message id (12 hex) |
+| the member marks a bus order done | `done` | its own sidecar, from its own `bus_done` | work-item id, sender agent name, short message id |
+| the member merges a branch | `merged` | a local event the agent's tooling hands its sidecar | work-item id, short commit id (12 hex) |
+| a Job the member started completes | `job` | the same local hand-off | work-item id, `pass` or `fail`, short job id |
+
+**What a line holds.** The sidecar builds the line from a fixed template and fields that match a pattern (work-item ids such as `A-304`,
+agent names, hex ids, `pass` / `fail`). It never copies a message body, a subject, a branch name, a free label or any
+text the agent wrote. Example: `[feed] sent A-304 to red-keep m=9a1018ef32e9`. The result is far under the 140-character cap; a line that would not fit is dropped
+(below). A field that does not match its pattern drops the whole line. There is no free text, so no secret, ticker or figure can ride in a line.
+
+**Who posts, and the mark.** Only the member's own sidecar posts a feeder line, signed with that member's signing key, so the sender is the member and
+no non-member can post: the topic has no other poster, and a feeder adds no member. The line carries a `feeder` field (the `feed_id`) inside the sealed header, under the sender's
+signature, and the agent's own `publish` call cannot set it, so a hand-written line cannot wear the tag. Every receiving sidecar refuses a tagged line whose
+`feed_id` or event is not in the genesis list (`feeder_not_allowed`) or whose fields do not match the template. Readers filter on the tag.
+
+**What the tag does not prove.** `feeder` says "built by this member's sidecar from an allow-listed event", not "true". `sent` and `done` are seen by the sidecar
+itself. `merged` and `job` are handed over by the agent's tooling, so a compromised agent could feed a false one, as itself; that is no worse than a hand-written
+line, and the line is still signed by that member and checkable against the repo or the Job record by anyone.
+
+**What the auditor sees.** The `feeders` list is in the signed genesis and charter, so the auditor, and the ledger's topic record, show exactly which events the topic auto-posts. A feeder line
+is an ordinary sealed message with the auditor wrap (§12.4), and the ledger keeps the same hashes and counts as for any message, plus a count of tagged lines per member.
+Nothing about feeders is hidden from the auditor and nothing extra is sealed.
+
+**Failure: never block the real action.** The sidecar completes the order, merge or Job first, then queues the line. The queue is bounded (default 100 events) and the rate is capped (default 60 lines
+per member per hour). If the topic is full, the member is offline or has left, the bus refuses the publish, or the cap is hit, the line is **dropped** and a local counter goes up. The next line that does go
+out carries `dropped=N` so readers can see a gap, and the counter resets. No retry loop, no error to the agent, and a failed feed never makes the action fail.
+
+**A feeder line is a message.** On a persistent topic that is harmless. On an expiring topic a feeder line resets the 7-day timer (§D13), so a feeder keeps such a topic alive; that is a reason to
+declare one there on purpose, not by accident.
+
+**A second topic, to show this is not work-log only.** A persistent `release-watch` topic whose members are the build and release agents declares
+`feeders: [{feed_id: ci, events: [ci_row_done, tag_made]}]`. Its lines read `[feed] ci_row_done A-164 pass j=...`. It has a different
+class, members, events and body cap, and uses the same machinery. A topic with no `feeders` setting, such as a private working group, posts nothing by itself.
+
+**Not changed.** No new bus operation: a feeder line uses the ordinary publish (§12.3). No bus change to topic membership, voting or keys. The bus stays general-purpose and never reads a feeder line.
