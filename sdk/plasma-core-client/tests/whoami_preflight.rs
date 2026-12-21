@@ -299,6 +299,7 @@ fn the_nonce_must_verify_against_the_current_signing_key() {
         id: "alice".into(),
         status: IdentityStatus::Active,
         keys,
+        approval: None,
         last_hash: None,
         last_ts: T0,
     };

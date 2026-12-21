@@ -1904,6 +1904,7 @@ fn enrol(args: &[String]) {
             id: subject.clone(),
             status: IdentityStatus::Unknown,
             keys: Vec::new(),
+            approval: None,
             last_hash: None,
             last_ts: 0,
         }
@@ -3877,6 +3878,7 @@ mod tests {
                     revoked_at: None,
                 })
                 .collect(),
+            approval: None,
             last_hash: Some([9u8; 32]),
             last_ts: 100,
         }
@@ -3887,6 +3889,7 @@ mod tests {
             id: "bob".into(),
             status: IdentityStatus::Unknown,
             keys: Vec::new(),
+            approval: None,
             last_hash: None,
             last_ts: 0,
         }
@@ -4838,6 +4841,7 @@ mod key_file_tests {
                 ),
                 key(KeyKind::Kem, &id.kem_cose, registry::parse_xwing(&id.kem_cose).unwrap()),
             ],
+            approval: None,
             last_hash: Some([1; 32]),
             last_ts: 1,
         }
