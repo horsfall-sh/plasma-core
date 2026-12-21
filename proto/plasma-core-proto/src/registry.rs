@@ -273,6 +273,39 @@ impl TopicMode {
     }
 }
 
+/// Class of a topic, fixed for its life (A-304 D13). `None` on a `TopicBody` is a topic made
+/// before classes existed: owner-only membership, no consent flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopicClass {
+    /// Members are never aged out; at most [`PERSISTENT_PER_AGENT_MAX`] per agent; short bodies.
+    Persistent,
+    /// No count limit; the whole topic is deleted after [`EXPIRING_IDLE_SECS`] with no message.
+    Expiring,
+}
+
+impl TopicClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TopicClass::Persistent => "persistent",
+            TopicClass::Expiring => "expiring",
+        }
+    }
+    pub fn parse(s: &str) -> Option<TopicClass> {
+        [TopicClass::Persistent, TopicClass::Expiring]
+            .into_iter()
+            .find(|c| c.as_str() == s)
+    }
+}
+
+/// The most persistent topics one agent may belong to (A-304 D13).
+pub const PERSISTENT_PER_AGENT_MAX: usize = 5;
+/// Default body cap of a persistent topic, in Unicode characters (A-304 D13).
+pub const PERSISTENT_BODY_CAP_DEFAULT: u64 = 140;
+/// Largest body cap a persistent topic may set; it is meant to stay short.
+pub const PERSISTENT_BODY_CAP_MAX: u64 = 4096;
+/// Silence after which an expiring topic is deleted, in seconds (7 days, A-304 D13).
+pub const EXPIRING_IDLE_SECS: i64 = 7 * 24 * 3600;
+
 /// The auditor binding of an audited topic (§12.4). All three fields are present together or
 /// not at all, so the type holds them as one value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,6 +329,12 @@ pub struct TopicBody {
     pub auditor: Option<Auditor>,
     pub max_age: Option<u64>,
     pub max_count: Option<u64>,
+    /// A-304 D13: `Some` for a consent topic. Fixed for the topic's life.
+    pub class: Option<TopicClass>,
+    /// Persistent only: the body cap in characters (default [`PERSISTENT_BODY_CAP_DEFAULT`]).
+    pub body_cap: Option<u64>,
+    /// A-304 D4: SHA-256 of the charter every founder accepts; present exactly when `class` is.
+    pub charter_hash: Option<[u8; 32]>,
 }
 
 /// Suite of an approval key in v1 (A-304 D5); the field leaves room for a later suite.
@@ -767,6 +806,15 @@ fn topic_to_value(tb: &TopicBody) -> Value {
     if let Some(n) = tb.max_count {
         m.push((t("max_count"), int(n as i128)));
     }
+    if let Some(c) = tb.class {
+        m.push((t("class"), t(c.as_str())));
+    }
+    if let Some(n) = tb.body_cap {
+        m.push((t("body_cap"), int(n as i128)));
+    }
+    if let Some(h) = &tb.charter_hash {
+        m.push((t("charter_hash"), b(h)));
+    }
     Value::Map(m)
 }
 
@@ -783,7 +831,7 @@ fn topic_from_value(m: &[(Value, Value)]) -> Result<TopicBody, Error> {
         "auditor_master",
         "wrap",
     ];
-    const OPTIONAL: [&str; 2] = ["max_age", "max_count"];
+    const OPTIONAL: [&str; 5] = ["max_age", "max_count", "class", "body_cap", "charter_hash"];
     let get = |k: &str| m.iter().find(|(kk, _)| *kk == t(k)).map(|(_, v)| v);
     let known =
         |k: &Value| matches!(k, Value::Text(s) if REQUIRED.contains(&s.as_str()) || OPTIONAL.contains(&s.as_str()));
@@ -834,6 +882,17 @@ fn topic_from_value(m: &[(Value, Value)]) -> Result<TopicBody, Error> {
         auditor,
         max_age: count("max_age")?,
         max_count: count("max_count")?,
+        class: match get("class") {
+            None => None,
+            Some(Value::Text(x)) => Some(TopicClass::parse(x).ok_or_else(|| field("class"))?),
+            _ => return Err(field("class")),
+        },
+        body_cap: count("body_cap")?,
+        charter_hash: match get("charter_hash") {
+            None => None,
+            Some(Value::Bytes(h)) => Some(h.as_slice().try_into().map_err(|_| field("charter_hash"))?),
+            _ => return Err(field("charter_hash")),
+        },
     })
 }
 
@@ -1084,6 +1143,14 @@ impl Entry {
         }
         if let Some(a) = &tb.auditor {
             parse_xwing(&a.pk)?;
+        }
+        // A-304 D13: a class comes with a charter hash, a persistent topic with a short body
+        // cap, an expiring one with none; a topic with no class carries neither.
+        match (tb.class, tb.body_cap, tb.charter_hash) {
+            (None, None, None) => {}
+            (Some(TopicClass::Persistent), Some(n), Some(_)) if (1..=PERSISTENT_BODY_CAP_MAX).contains(&n) => {}
+            (Some(TopicClass::Expiring), None, Some(_)) => {}
+            _ => return Err(Error::header("topic: class, body_cap and charter_hash disagree")),
         }
         Ok(())
     }
@@ -2788,6 +2855,9 @@ mod tests {
             op: RegOp::Topic,
             subject: "topic:team.alpha".into(),
             body: Body::Topic(TopicBody {
+                class: None,
+                body_cap: None,
+                charter_hash: None,
                 topic: "team.alpha".into(),
                 members: vec!["alice".into(), "bob".into()],
                 mode: TopicMode::Fanout,
@@ -2884,6 +2954,75 @@ mod tests {
         // An unknown key is refused too.
         m.push((t("inspectable"), Value::Bool(false)));
         assert!(Body::from_value(RegOp::Topic, &Value::Map(m)).is_err());
+    }
+
+    #[test]
+    fn topic_class_rules() {
+        let ok = |edit: fn(&mut Entry, &mut TopicBody)| with_topic(edit).validate().is_ok();
+        // A legacy topic (no class) is still valid, and so are both classes.
+        assert!(ok(|_, _| {}));
+        assert!(ok(|_, tb| {
+            tb.class = Some(TopicClass::Persistent);
+            tb.body_cap = Some(PERSISTENT_BODY_CAP_DEFAULT);
+            tb.charter_hash = Some([4; 32]);
+        }));
+        assert!(ok(|_, tb| {
+            tb.class = Some(TopicClass::Expiring);
+            tb.charter_hash = Some([4; 32]);
+        }));
+        // Each disagreement is refused.
+        assert!(!ok(|_, tb| tb.charter_hash = Some([4; 32])), "hash without class");
+        assert!(!ok(|_, tb| tb.body_cap = Some(140)), "cap without class");
+        assert!(
+            !ok(|_, tb| {
+                tb.class = Some(TopicClass::Persistent);
+                tb.charter_hash = Some([4; 32]);
+            }),
+            "persistent needs a cap"
+        );
+        assert!(
+            !ok(|_, tb| {
+                tb.class = Some(TopicClass::Persistent);
+                tb.body_cap = Some(0);
+                tb.charter_hash = Some([4; 32]);
+            }),
+            "zero cap"
+        );
+        assert!(
+            !ok(|_, tb| {
+                tb.class = Some(TopicClass::Persistent);
+                tb.body_cap = Some(PERSISTENT_BODY_CAP_MAX + 1);
+                tb.charter_hash = Some([4; 32]);
+            }),
+            "cap over the max"
+        );
+        assert!(
+            !ok(|_, tb| {
+                tb.class = Some(TopicClass::Expiring);
+                tb.body_cap = Some(140);
+                tb.charter_hash = Some([4; 32]);
+            }),
+            "expiring has no cap"
+        );
+        assert!(
+            !ok(|_, tb| tb.class = Some(TopicClass::Expiring)),
+            "class needs a charter hash"
+        );
+        // Round trip through the wire form keeps all three fields.
+        let e = with_topic(|_, tb| {
+            tb.class = Some(TopicClass::Persistent);
+            tb.body_cap = Some(140);
+            tb.charter_hash = Some([4; 32]);
+        });
+        let Body::Topic(back) = Body::from_value(RegOp::Topic, &e.body.to_value()).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(back.class, Some(TopicClass::Persistent));
+        assert_eq!(back.body_cap, Some(140));
+        assert_eq!(back.charter_hash, Some([4; 32]));
+        assert_eq!(TopicClass::parse("expiring"), Some(TopicClass::Expiring));
+        assert_eq!(TopicClass::parse("other"), None);
+        assert_eq!(EXPIRING_IDLE_SECS, 604_800);
     }
 
     #[test]

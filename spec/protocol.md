@@ -1501,7 +1501,8 @@ raw maps and grant nothing until their rules land.
   vectors.
 - `topic`: `body = { topic: tstr, members: [tstr], mode: "fanout" | "queue", sealed: bool,
   audited: bool, auditor_pk: COSE_Key / null, auditor_master: bstr 16 / null, wrap: bstr 32 /
-  null, max_age: uint?, max_count: uint? }`; `auditor_pk` is encoded as enrol's `kem_key` is,
+  null, max_age: uint?, max_count: uint?, class: "persistent" / "expiring"?, body_cap: uint?,
+  charter_hash: bstr 32? }`; `auditor_pk` is encoded as enrol's `kem_key` is,
   a bstr holding the deterministic COSE_Key bytes; subject `topic:<key>`; **signed by the owner
   alone**, who is the entry's subject-owner and **MUST** be in `members`. `topic` is a key of
   literal words only — no `*`, no `#` — so in §9.5's precedence it is the most specific entry
@@ -1512,7 +1513,13 @@ raw maps and grant nothing until their rules land.
   it, including the empty-list carve-out, and a deployment that wants topic creation to be an
   admin-only act writes `{ pattern: "#", publish: [], subscribe: [] }` and creates topics by
   `acl` entries alone. Everywhere else, creation is first-come and the ledger names who came
-  first. `mode`, `sealed`, `audited`, `auditor_pk`, `auditor_master` and `wrap` are fixed for
+  first. `class`, `body_cap` and `charter_hash` are optional and come together: a topic with no
+  `class` is an owner-membership topic as before; a `persistent` topic carries a `body_cap` of 1
+  to 4096 characters (140 by default) and a `charter_hash`; an `expiring` topic carries a
+  `charter_hash` and no `body_cap` (a persistent member belongs to at most 5 such topics, an
+  expiring topic is deleted after 7 days with no published message). Any other combination is
+  `bad_header`. `mode`, `sealed`, `audited`, `auditor_pk`, `auditor_master`, `wrap`, `class`,
+  `body_cap` and `charter_hash` are fixed for
   the life of the topic (§12.4); `members`, `max_age` and `max_count` are the only fields a
   later entry in the chain may change. So a topic's auditor master can never be rotated: a new
   auditor key means a new topic.
