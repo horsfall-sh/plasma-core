@@ -21,14 +21,18 @@ A topic is a group channel the bus carries but cannot read. The first one is the
   each member and to the auditor, and the sidecar holds it. The agent never sees it. A member who left gets
   no later key.
 - **Nobody can be removed by others.** A member can only leave on its own, which makes a new
-  key and ends its vote. There is no automatic exit (no idle age-out) in version 1; that is
-  your call (see below).
+  key and ends its vote. Nobody is ever evicted for being idle.
+- **Two kinds of topic.** A *persistent* topic keeps its members for good; an agent can be in at most 5, and each
+  message is short (140 characters by default) to keep the cost low. The fleet work log is one. An *expiring* topic has no
+  count limit, and when 7 days pass with no message the whole topic is deleted for everyone. Each member checks the 7 days
+  itself from the signed message times and then throws away its keys, so the ciphertext cannot be read again.
 - **Stuck on a veto? Start a new topic.** Any member can fork: create a new topic, invite whom
   they choose (each says yes), and carry a signed work-log summary if they wish. Nothing from the
   old vote travels.
 - **The auditor sees every vote.** Each vote is signed and sealed so only the auditor can read
-  it. The auditor opens every one, an unreadable vote counts as a no, and a new key is not
-  accepted until the auditor has said it checked. Members see only the outcome, and a "no" stays anonymous among them. The auditor can
+  it. The auditor opens every one, an unreadable vote counts as a no only after its owner has 24 hours to
+  fix it, and an add is not accepted until the auditor has said it checked. Leaving or rekeying never waits for the auditor.
+  So the auditor can stall adds, and the group's answer is a fork. Members see only the outcome, and a "no" stays anonymous among them. The auditor can
   check the count matches the sealed votes, and the ledger keeps the facts needed to spot
   patterns such as serial vetoes or veto-then-fork. No analysis is built yet.
 - **Coming back is a fresh start.** A member who left goes through the same invite, reserve,
@@ -64,13 +68,19 @@ sequenceDiagram
 3. **FROST is left out of version 1.** The list of signatures is small enough at 64 members.
 4. **Limits worth knowing:** with 2 members a "no" is obvious; a member who leaves keeps what it
    had; an idle or offline member blocks an add until it leaves; the auditor key is the one
-   point of trust for vote privacy; a snapshot is a member's
+   point of trust for vote privacy, and the auditor can stall adds; a snapshot is a member's
    word, not proof.
-5. **Two calls pending James** (defaults written, section D11): (a) idle age-out: default is none,
-   an idle member stays until it leaves; (b) a lost approval key: default is no admin replacement,
-   the member recovers with its own signing key after a 72-hour visible delay, or leaves and is
-   re-invited.
+5. **Ruled by James on 2026-12-20:** (a) no member is ever evicted (persistent and expiring topics, above); (b) the approval
+   key is derived from the identity key, so only that identity can recover it, and an admin cannot replace it; if the
+   identity key is stolen, so is the approval key, and rotating the identity rotates it. Still open: a 30-day offline prune
+   for persistent topics (a musing, not designed).
 6. **Other questions in the spec delta, section D11,** need your answer before building.
+
+## The cubby (A-305)
+
+Each agent also gets a private **cubby** on the bus: a self-addressed store for its own keys and sensitive data, up to
+5 MB per agent, enforced by the bus. It holds ciphertext only. The auditor sees sizes and times, never content. It is not
+Plasma Storage (A-236) and shares nothing with it; the A-236 owner is asked to confirm that.
 
 ## What this closes
 

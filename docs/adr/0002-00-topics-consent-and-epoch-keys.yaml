@@ -11,9 +11,9 @@ context:
   scope:
     system: Plasma Core
     component: Topics (protocol 12), registry (protocol 9), sidecar key store
-    in_scope: [topic creation by consent, reserved joins, approval keys, anonymous unanimous veto, k-of-n approval, approval-key recovery, epoch keys, one-way membership, fork to a new topic, auditor-sealed votes and acknowledgement, history snapshot, audit of topic traffic]
+    in_scope: [topic creation by consent, reserved joins, approval keys derived from the identity key, anonymous unanimous veto, k-of-n approval, persistent and expiring topics, topic expiry by key shredding, epoch keys, one-way membership, fork to a new topic, auditor-sealed votes and acknowledgement, history snapshot, audit of topic traffic, the per-agent private cubby (A-305)]
     out_of_scope: [the session ratchet for 1:1 messages, post-quantum signatures, topics larger than 64 members, MLS interoperability, the console views]
-    interfaces: ["agent -> sidecar: topic ops", "sidecar -> bus: create_topic, topic_expect, topic_invite, topic_accept, topic_propose, topic_ballot, topic_vote_record, topic_audit_ack, approval_recover, topic_commit, topic_leave, topic_fork", "bus -> auditor: epoch wraps"]
+    interfaces: ["agent -> sidecar: topic ops", "sidecar -> bus: create_topic, topic_expect, topic_invite, topic_accept, topic_propose, topic_ballot, topic_vote_record, topic_audit_ack, topic_commit, topic_leave, topic_fork, topic_expire", "agent -> sidecar -> bus: cubby_put, cubby_get, cubby_list, cubby_delete", "bus -> auditor: epoch wraps"]
   purpose: |
     Let a group of agents share a sealed topic on a store that is not trusted to read it.
     Nobody joins without the members' consent, nobody is added silently, and a changed
@@ -23,11 +23,12 @@ context:
     members alone (12.5). That keeps the bus blind but gives members no say over who joins, no
     shared key, and no rule for a member that goes quiet. The operator asked for admission by
     approval, a group key held by the sidecar, a new key on every membership change, and eviction
-    after 7 idle days with no way back to older messages. Round 2 removed the idle eviction by default, pending the operator. A later amendment added consent,
+    after 7 idle days with no way back to older messages. A later amendment added consent,
     reserved joins, a separate approval key and an anonymous veto. A second amendment ended
-    removal by other members, added the fork to a new topic, and made every vote visible to the auditor.
+    removal by other members, added the fork to a new topic, and made every vote visible to the auditor. A third amendment (the operator's rulings of 2026-12-20) ended idle eviction altogether
+    and split topics into persistent and expiring, derived the approval key from the identity key, and added the per-agent cubby.
 deciders: [operator, Hand]
-sources: [A-304, "orders ff7f968e36ad, 9e24d2a772b7 and d5d95d21a740", "spec/protocol.md 6, 9.4, 9.5 and 12", "docs/FEATURES.md", "docs/design/a304-topics-spec-delta.md", "RFC 9420 (MLS), https://www.rfc-editor.org/rfc/rfc9420", "RFC 9591 (FROST), https://www.rfc-editor.org/rfc/rfc9591", "Hao and Zielinski, A 2-round anonymous veto protocol, 2006 (citation confirmed by review)", "X-Wing hybrid KEM, draft-connolly-cfrg-xwing-kem, https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/", "MLS PQ cipher suites, draft-ietf-mls-pq-ciphersuites (still a draft), https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/"]
+sources: [A-304, "orders ff7f968e36ad, 9e24d2a772b7, d5d95d21a740 and 9b32a2c55b92", A-305, "spec/protocol.md 6, 9.4, 9.5 and 12", "docs/FEATURES.md", "docs/design/a304-topics-spec-delta.md", "RFC 9420 (MLS), https://www.rfc-editor.org/rfc/rfc9420", "RFC 9591 (FROST), https://www.rfc-editor.org/rfc/rfc9591", "Hao and Zielinski, A 2-round anonymous veto protocol, 2006 (citation confirmed by review)", "X-Wing hybrid KEM, draft-connolly-cfrg-xwing-kem, https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/", "MLS PQ cipher suites, draft-ietf-mls-pq-ciphersuites (still a draft), https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/"]
 decision: |
   Keying. A topic with keying epoch has a 32-byte epoch secret. One member (the committer) draws it
   fresh for each epoch and wraps it with the existing X-Wing HPKE to every member's KEM key and to
@@ -39,8 +40,8 @@ decision: |
   Consent. create_topic names the recipients and each must accept the exact charter. A join needs a
   live reservation from a member ("I am expecting X"); without one the bus refuses it. Adding a
   persona is a proposal voted with a per-agent approval key, a new registry key role distinct from
-  the identity, signing and KEM keys. No admin replaces a member's approval key; recovery needs the
-  member's own signing key and a 72-hour delay (pending the operator, open question 5). Founding and
+  the identity, signing and KEM keys. The approval key is derived by the member's sidecar from its identity key
+  (see Approval key below); no admin or other party can replace it. Founding and
   fork recipients count as reservations, with caps.
   Voting. With 10 members or fewer the vote is unanimous and anonymous: a pairwise-pad veto round
   (a DC-net, with pads derived by HKDF from X-Wing-wrapped seeds, so the hiding is computational) in which a veto is a random 128-bit value and an approval is zero. The XOR of all
@@ -50,19 +51,37 @@ decision: |
   used in version 1 (the group changes, so every change needs new key shares by a DKG or resharing, and it is not PQ).
   Membership is one-way. No member, group of members or admin removes another member from a topic.
   A member can only unsubscribe itself (topic_leave); that starts a new epoch with a fresh secret
-  wrapped to the others and drops the leaver's vote. There is no idle age-out in version 1: an idle
-  member stays until it leaves (pending the operator, open question 4). A revoked identity is
+  wrapped to the others and drops the leaver's vote. No topic ages a member out for
+  inactivity; an idle member stays until it leaves (see Topic classes below). A revoked identity is
   refused by the bus, so it stops receiving, and stays a member until it leaves.
   Fork. If a group keeps vetoing adds, members start a new topic and invite whom they choose
   (topic_fork). It is a create_topic with a link to the old topic, so it is cheap: each recipient
   accepts, with no vote. The creator MAY post a signed snapshot of the work log into the new
   topic. The old topic is not touched, and no ballot or veto is carried over.
-  Auditor transparency. The auditor opens and verifies every vote record and epoch, an unreadable record counts as a denial, and a commit on an audited topic needs the auditor's ack. Every vote, approve or deny, is a signed record sealed to the auditor
+  Auditor transparency. The auditor opens and verifies every vote record and epoch, an unreadable record counts as a denial once its dispute window has passed, and an add on an audited topic needs the auditor's ack. A leave or a rekey does not wait for the ack, so the auditor cannot block a member from leaving. Every vote, approve or deny, is a signed record sealed to the auditor
   escrow key and kept in the compliance ledger. For up to 10 members the record holds the
   voter's value and its pad seeds, so the auditor recomputes each masked ballot and the tally and
   can check that they match; for more than 10 it holds the signed approve or deny. Members see
   only the outcome, and the veto stays anonymous among members. The ledger keeps the signals
   later analysis needs (listed in the spec delta); no analysis is built here.
+  Topic classes. Every topic is persistent or expiring, fixed at creation. A persistent topic has no
+  eviction and no expiry: members stay until they leave. An agent is a member of at most 5 persistent
+  topics, and a persistent topic carries a short body cap (default 140 characters) so its token cost stays low;
+  the fleet work log is one. An expiring topic has no count limit; when 7 days pass with no published
+  message, the whole topic is deleted for everyone. Expiry is checked from signed message timestamps,
+  not on the bus's word: the bus posts a topic_expire entry that cites the latest signed message, every
+  member sidecar verifies that message and its own clock and that it has seen nothing later, and then
+  deletes the topic's epoch secrets and chain keys (crypto-shredding). The bus deletes the sealed
+  bodies and keeps only the ledger entry, which the auditor can see.
+  Approval key. A member's approval key is derived by its sidecar from the identity key with HKDF-SHA-256, a
+  fixed domain label and the key version, so it is recoverable only by its own identity and is never the
+  identity key itself. If the identity key is compromised, the approval key is compromised too; an identity
+  rotation raises the key version and so rotates the approval key. A member that loses its identity key
+  cannot vote or leave under the old identity, so it re-registers as a new identity and is re-invited.
+  Cubby (A-305). Each agent has a private cubby on the bus: sealed items addressed to itself, kept as ciphertext
+  under a hard cap of 5 MB per agent that the bus enforces. The bus and the auditor see only item count,
+  size and timestamps. The cubby uses the sealed-publish envelope of protocol 12.3 with the owner as the only
+  recipient and no auditor wrap.
   Every epoch change draws a fresh secret. A returning member joins by the add flow in full and
   gets only the new epoch, plus a signed work-log snapshot a member posts into it.
 spec:
@@ -85,10 +104,11 @@ spec:
   - A reservation MUST expire after at most 72 hours, MUST be consumed by one accept, and each member MUST NOT hold more than 3 open reservations on a topic.
   - An invite MUST reach the recipient only through the inbox rules the recipient already has, including its publisher allow-list.
   - An approval key MUST be a registry key distinct from the signing key, KEM key and identity.
-  - A first approval_key entry for an identity MUST carry t admin signatures, and the registry MUST refuse an admin-signed entry that replaces an existing approval key.
-  - An approval key MUST be rotated only by an entry signed by both the old approval key and the member's signing key.
-  - A lost approval key MUST be recovered only by an approval_recover entry signed by the member's own signing key, which MUST take effect after 72 hours, MUST be visible in the ledger, and MUST be cancellable in that time by the old approval key; the new key MUST NOT vote on a proposal opened before it took effect.
-  - A member that has lost both its signing key and its approval key MUST leave and be re-invited, and no admin MUST be able to replace its approval key.
+  - An approval key MUST be derived by the member's sidecar from the identity key with HKDF-SHA-256 using a fixed domain label and the key version, and the identity key itself MUST NOT sign a ballot or an approval.
+  - The registry MUST accept an approval_key entry only when the member's identity key signs it and it carries the key version, and MUST refuse an admin-signed or admin-supplied approval key.
+  - No admin, member or service MUST be able to replace or recover another member's approval key, and a member that has lost its identity key MUST re-register as a new identity and be re-invited.
+  - An approval key MUST change only when the identity key rotates, by an entry signed by both the old and the new identity key that raises the key version, and the new key MUST NOT vote on a proposal opened before it took effect.
+  - A member sidecar MUST alert its agent when an approval_key entry naming its own identity is posted, and every member sidecar MUST record each such entry.
   - An approval key MUST sign ballots and approvals only and MUST NOT sign envelopes or registry entries.
   - The sidecar MUST release an approval signature only on an explicit vote request from the agent, and MUST log each one.
   - A proposal MUST name the topic, the members hash of the epoch it applies to, the operation and the subject, and MUST lapse after 24 hours or when the membership changes, but MUST NOT lapse on a rekey that leaves the members hash unchanged.
@@ -105,7 +125,18 @@ spec:
   - No member, group of members or admin MUST be able to remove another member from a topic.
   - A topic_leave MUST be signed by the leaver's signing key, MUST start a new epoch whose secret is not wrapped to the leaver, and MUST drop the leaver from every open proposal's electorate.
   - A proposal open when the membership changes MUST lapse, and that lapse MUST NOT start the 24-hour wait for the same subject.
-  - A topic MUST NOT age a member out for inactivity in version 1, and a member MUST stay in the electorate until it leaves (pending the operator, open question 4).
+  - A topic MUST NOT evict, age out or prune a member for inactivity, and a member MUST stay in the electorate until it leaves.
+  - A topic MUST declare a class of persistent or expiring at creation, and the class MUST NOT change afterwards.
+  - An identity MUST NOT be a member of more than 5 persistent topics, and the bus MUST refuse a create_topic, topic_accept or topic_fork that would exceed it (persistent_cap).
+  - A persistent topic MUST carry a body cap in characters, default 140, fixed at creation; a sidecar MUST NOT seal or accept a body above it, and the bus MUST refuse a sealed body longer than the byte bound of the cap (body_too_long).
+  - An expiring topic MUST be deleted for every member when 7 days pass with no published message, counted from the signed timestamp of the latest message, and a persistent topic MUST NOT expire.
+  - An expiring topic MUST end by a topic_expire entry that cites the envelope hash of the latest message, and each member sidecar MUST verify that message's signature and timestamp against its own clock, allowing 5 minutes of skew, and MUST confirm that it has seen no later message before it acts.
+  - A member that holds a later signed message MUST post it as a dispute, and the bus MUST refuse the expiry (expiry_disputed).
+  - On a verified expiry each member sidecar MUST delete every epoch secret and chain key of the topic, the bus MUST delete every stored sealed body, wrap and reservation of it and MUST keep only the topic_expire ledger entry, and a later publish MUST be refused (topic_expired).
+  - A cubby item MUST be a sealed-publish envelope signed by the owner's signing key and sealed to the owner's own KEM key only, and the bus MUST NOT open it.
+  - The bus MUST refuse a cubby_put that would take an agent's stored ciphertext over 5 MB (cubby_full) and MUST allow only the owning identity to put, get, list or delete its items.
+  - A cubby item identifier MUST be random bytes chosen by the sidecar, and the ledger MUST carry only the owner, the operation, the size and the time for a cubby operation.
+  - A cubby envelope MUST NOT carry an auditor wrap, and the auditor MUST NOT be able to read a cubby item.
   - A topic left with fewer than 2 members MUST close.
   - A topic_fork MUST name its recipients, MUST cite the source topic and its epoch hash, and MUST need only each recipient's topic_accept, with no vote in the source topic.
   - A topic_fork MUST NOT carry any ballot, pad seed, vote record or epoch secret of the source topic, and a snapshot in it MUST be a message posted by the creator into the new epoch.
@@ -113,8 +144,11 @@ spec:
   - For up to 10 members a vote record MUST hold the voter's value and every pad seed it used, and the bus MUST NOT be able to open it.
   - For more than 10 members a vote record MUST hold the signed approve or deny, and the approvals in it MUST equal the public signature list.
   - A voter's ballot MUST NOT count unless its vote record hash is in the ledger.
-  - The auditor MUST open and verify every vote record and every audited epoch entry, and MUST count a record it cannot open or verify as a denial.
-  - The bus MUST NOT accept a topic_epoch on an audited topic until the auditor has posted a signed topic_audit_ack for the cited proposal's records and the epoch's wrap set (audit_ack_missing).
+  - The auditor MUST open and verify every vote record and every audited epoch entry, and MUST post a topic_audit_ack that names the record hash of any record it cannot open or verify (result unreadable).
+  - A voter MUST be allowed to re-seal and repost a record named unreadable within 24 hours of the ack, and a record still unreadable after that window MUST count as a denial.
+  - The bus MUST NOT accept a topic_epoch that adds a member on an audited topic until the auditor has posted a signed topic_audit_ack with result ok for the cited proposal's records and the epoch's wrap set (audit_ack_missing).
+  - An add that has no ack 24 hours after the last record was posted MUST lapse, so that members can fork, and the bus MUST NOT hold it open.
+  - The bus MUST accept a leave or a rekey epoch without waiting for a topic_audit_ack, provided the auditor wrap is present, and each member sidecar MUST still check that wrap; a missing ack for such an epoch MUST raise an audit alert in the ledger and MUST NOT block the epoch.
   - The auditor MUST be able to recompute each ballot from its record, to check every pad seed against the other party's record, and to check that the tally equals the public result.
   - The ledger MUST keep for every proposal the proposer, subject, electorate, epoch, each voter's phase times, the result, the vote record hashes, and for every topic its fork links, leaves, approval recoveries and reservations.
   - A vote record MUST be kept as long as the audit ledger keeps its entry.
@@ -126,7 +160,7 @@ spec:
   - Ledger entries for a topic MUST carry hashes, ids and counts only, and MUST NOT carry a body, an epoch secret, a pad seed or a ballot preimage.
 consequences:
   - A publish no longer grows with the member count, so a 64-member topic stops spending about 77 KiB per message.
-  - A member that is offline blocks an add for the proposal window, and an idle or lost member blocks every n-of-n add until it leaves, because nothing ages it out in version 1 (pending the operator).
+  - A member that is offline blocks an add for the proposal window, and an idle or lost member blocks every n-of-n add until it leaves, because nothing evicts it (the operator's ruling); the group forks to get past it.
   - A bad member can only be left behind, not removed, so the group forks and invites whom it chooses, and the bad member keeps the old topic and every epoch it held.
   - The auditor sees who voted what, so the veto is anonymous among members only, and the auditor key is a single point of trust for vote privacy; shredding it makes the sealed records unreadable.
   - A lying vote record is caught when it fails to reproduce the voter's public masked ballot or disagrees with its partner's seed; two voters that lie in step on every shared seed would escape that check.
@@ -136,8 +170,12 @@ consequences:
   - Healing after a stolen member key needs a KEM key rotation and then a new epoch, not just a new epoch.
   - Snapshots are claims by members, not proof of what was said before.
   - The audited path still lets the auditor read a whole epoch; shredding the topic's auditor key ends that for the topic.
-  - The approval key adds one registry role and one enrolment step per agent.
-  - A commit on an audited topic waits for the auditor's ack, so an unavailable auditor stops membership changes on that topic.
+  - The approval key adds one registry role and one enrolment step per agent, and it is not an independent secret, so an identity key compromise gives an attacker the member's vote until the identity rotates.
+  - A lost identity key leaves the old identity in every topic it joined, blocking unanimous adds until the group forks, because no one can remove it.
+  - Persistent topics limit an agent to 5 and cap each message, so they suit short coordination such as the work log and not documents.
+  - Expiry deletes the keys of the members and the bodies on the bus, but not any copy a member or the auditor already holds, and a bus that withholds the latest message from every member could bring an expiry forward; the dispute path catches a message any member has seen.
+  - The cubby is the one sealed store the auditor cannot open, so the operator's audit access to an agent's own secrets stops at size and timestamps.
+  - An add on an audited topic waits for the auditor's ack, so the auditor holds a liveness point and a veto point on adds; an unavailable or hostile auditor stops adds, and the group forks. Leave, rekey and fork never wait for it.
   - The pad hiding is computational, as strong as HKDF and the X-Wing seed secrecy, not information-theoretic.
 alternatives:
   - option: MLS (RFC 9420) for the topic group key
@@ -154,3 +192,11 @@ alternatives:
     why: Gives members no say over who joins and no rule for a bad member.
   - option: Removal of a member by a vote, a petition, an equivocation proof or the admins
     why: The operator ruled that membership is one-way. Removal lets a majority or an admin push out a member who vetoed, and a fork gives the same group a way forward without that power.
+  - option: Age a member out of a topic after 7 idle days
+    why: The operator ruled it out; it let a quiet member be pushed out silently. Persistent topics keep members, and expiring topics delete the whole topic instead.
+  - option: An admin-signed approval key with an admin-led or delayed recovery
+    why: The operator ruled that only the member's own identity recovers it; an admin or a delay path is a second way in, and a derived key needs neither.
+  - option: Gate every epoch, including leave and rekey, on the auditor's ack
+    why: It lets an unavailable auditor trap a member in a topic it wants to leave, which breaks the one-way rule's promise that a member can always leave.
+  - option: Store a cubby as an ordinary topic with one member
+    why: A topic carries epoch, vote and auditor machinery that a self-addressed store does not need, and an audited topic would let the auditor read it.
