@@ -14,6 +14,15 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const NOT_YET_EXERCISED: &[&str] = &[
+    // A-304 topic rules (protocol §9.5); the bus wiring and its vectors are still to do
+    "no_reservation",
+    "reservation_expired",
+    "reservation_limit",
+    "not_accepted",
+    "persistent_cap",
+    "body_too_long",
+    "topic_expired",
+    "expiry_disputed",
     // audit (§6.4); audit/inbox.json is still to do
     "audit_required",
     "audit_wrap_invalid",
