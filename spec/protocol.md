@@ -1546,6 +1546,20 @@ raw maps and grant nothing until their rules land.
   is evaluated **per delivered key** at publish time (§12.2), so `#` or `*.*.x` from an
   outsider matches group keys and receives none of them.
 
+#### Topic membership votes (A-304)
+
+A membership change to a topic is decided by its electorate (the live members) over a `proposal_hash`.
+With 10 members or fewer the vote is an anonymous unanimous veto: each pair of voters shares a pad
+derived by HKDF-SHA256 from a seed and the label `plasma-core/1/topic-veto`, the topic, the proposal
+id and hash, and both member ids (16 bytes). A voter's value is 16 zero bytes (approve) or 16 fresh
+nonzero bytes (veto), XORed with its pads; it posts a commit `H(x)` and then reveals `x`. The change is
+approved only if every voter committed and revealed, every reveal hashes to its commit, and the XOR of
+all reveals is zero. A missing post is a denial. Pads are deleted when the reveal closes. The auditor
+sees every sealed vote, so the veto is anonymous among members only. With more than 10 members the
+artifact is a set of approval-key signatures over `proposal_hash` from `k` distinct members, where
+`k = min(n, max(quorum_floor, floor(2n/3)+1))`. An add also needs the auditor's acknowledgement of the
+vote record; a leave or a fork does not.
+
 ### 9.6 The signer's registry view (key transparency)
 
 A signer never trusts the bus's description of a key; it trusts signatures and the log.

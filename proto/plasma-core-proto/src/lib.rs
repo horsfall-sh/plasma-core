@@ -26,6 +26,7 @@ pub mod space_record;
 pub mod svc;
 pub mod topic;
 pub mod topic_rules;
+pub mod topic_vote;
 pub mod validate;
 
 pub use header::{Enc, EncForm, Header, Kind, Typ};

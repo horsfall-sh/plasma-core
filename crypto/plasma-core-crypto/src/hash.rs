@@ -36,6 +36,39 @@ pub fn approval_seed(identity_secret: &[u8; 32], key_version: u64, identity_kid:
     out
 }
 
+const VETO_INFO: &[u8] = b"plasma-core/1/topic-veto";
+
+/// A-304 D5 veto pad: `HKDF(seed_ij, "plasma-core/1/topic-veto" || topic || proposal_id ||
+/// proposal_hash || id_i || id_j, 16)`. The label names the topic, proposal and both members, so a
+/// pad is never reused for another proposal or pair. `seed` is the pairwise seed `i` drew.
+pub fn veto_pad(
+    seed: &[u8; 32],
+    topic: &[u8],
+    proposal_id: &[u8; 16],
+    proposal_hash: &[u8; 32],
+    id_i: &[u8; 16],
+    id_j: &[u8; 16],
+) -> Zeroizing<[u8; 16]> {
+    let info = [VETO_INFO, topic, proposal_id, proposal_hash, id_i, id_j].concat();
+    let mut out = Zeroizing::new([0u8; 16]);
+    Hkdf::<Sha256>::new(None, seed)
+        .expand(&info, out.as_mut())
+        .expect("16 bytes is within HKDF-SHA256's limit");
+    out
+}
+
+/// `x_i = v_i XOR (XOR of the pads over all j != i)`. `v` is 16 zero bytes (approve) or 16 fresh
+/// nonzero random bytes (veto); the caller draws it. Pairwise pads cancel in the XOR over all voters.
+pub fn veto_share(v: &[u8; 16], pads: &[[u8; 16]]) -> [u8; 16] {
+    let mut x = *v;
+    for p in pads {
+        for (a, b) in x.iter_mut().zip(p) {
+            *a ^= b;
+        }
+    }
+    x
+}
+
 /// A key id: the first 16 bytes of SHA-256 over the key's deterministic COSE_Key bytes (§1).
 pub fn kid(cose_key_bytes: &[u8]) -> [u8; 16] {
     let h = sha256(cose_key_bytes);
@@ -108,6 +141,31 @@ mod tests {
         let mut ikm2 = ikm;
         ikm2[0] ^= 1;
         assert_ne!(*s1, *approval_seed(&ikm2, 1, &kid));
+    }
+
+    #[test]
+    fn veto_pads_cancel_and_are_separated() {
+        let (si, ti) = ([7u8; 32], [9u8; 32]);
+        let (a, b, c) = ([1u8; 16], [2u8; 16], [3u8; 16]);
+        let pid = [4u8; 16];
+        // pairs ab, ac, bc; the pad for a pair is the same for both ends
+        let ab = *veto_pad(&si, b"t", &pid, &ti, &a, &b);
+        let ac = *veto_pad(&ti, b"t", &pid, &ti, &a, &c);
+        let bc = *veto_pad(&si, b"t", &pid, &ti, &b, &c);
+        let zero = [0u8; 16];
+        let xa = veto_share(&zero, &[ab, ac]);
+        let xb = veto_share(&zero, &[ab, bc]);
+        let xc = veto_share(&zero, &[ac, bc]);
+        let all = xa.iter().zip(&xb).zip(&xc).all(|((p, q), r)| p ^ q ^ r == 0);
+        assert!(all, "an all-approve round XORs to zero");
+        let veto = [0x5au8; 16];
+        let xb2 = veto_share(&veto, &[ab, bc]);
+        let nonzero = xa.iter().zip(&xb2).zip(&xc).any(|((p, q), r)| p ^ q ^ r != 0);
+        assert!(nonzero, "one veto leaves a nonzero XOR");
+        // separation: another proposal, another pair order, another topic
+        assert_ne!(ab, *veto_pad(&si, b"t", &[5u8; 16], &ti, &a, &b));
+        assert_ne!(ab, *veto_pad(&si, b"t", &pid, &ti, &b, &a));
+        assert_ne!(ab, *veto_pad(&si, b"u", &pid, &ti, &a, &b));
     }
 
     #[test]
