@@ -38,6 +38,7 @@ pub const OPS: &[&str] = &[
     "status_set",
     "status_summary",
     "advance",
+    "topic_op",
 ];
 
 /// Ops §7.1 specifies that the request codec does not parse yet (§12 topics). Listed so the spec table and the code can be compared both ways; an op moves to

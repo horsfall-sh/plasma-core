@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const NOT_YET_EXERCISED: &[&str] = &[
-    // A-304 topic rules (protocol §9.5); the bus wiring and its vectors are still to do
+    // A-304 topic rules (protocol §9.5): each is refused by the bus-level test in core bus.rs
+    // (every_topic_and_cubby_code_is_refused_at_the_bus); no cross-implementation vector yet
     "no_reservation",
     "reservation_expired",
     "reservation_limit",

@@ -23,6 +23,7 @@ pub mod ops;
 pub mod quiesce;
 pub mod refusals;
 pub mod space_call;
+pub mod topics;
 #[cfg(target_arch = "wasm32")]
 pub mod spin_store;
 #[cfg(any(test, feature = "testkit"))]

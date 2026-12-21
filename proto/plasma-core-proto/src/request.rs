@@ -71,6 +71,8 @@ pub enum Op {
     Unquiesce,
     /// A-167: hand the active slot over (docs/design/a167-store-fence.md); switchers only.
     Advance,
+    /// A-304/A-305: one topic or cubby action (`action` names it, `params` is its CBOR map).
+    Topic,
     /// A-253: set the caller's own status row (state, ref, sequence). Signed under its own
     /// domain label ([`STATUS_SET_PURPOSE`]). Not a message: no inbox, no ack, wakes no one.
     StatusSet,
@@ -123,7 +125,11 @@ impl Op {
                 | Op::AuditImportSeal
         )
     }
-    pub const ALL: [Op; 31] = [
+    /// A-304's one op: outside the cross-implementation request vectors for now.
+    pub fn is_topic(self) -> bool {
+        matches!(self, Op::Topic)
+    }
+    pub const ALL: [Op; 32] = [
         Op::Send,
         Op::Pickup,
         Op::Ack,
@@ -155,6 +161,7 @@ impl Op {
         Op::StatusSet,
         Op::StatusSummary,
         Op::Advance,
+        Op::Topic,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -189,6 +196,7 @@ impl Op {
             Op::StatusSet => "status_set",
             Op::StatusSummary => "status_summary",
             Op::Advance => "advance",
+            Op::Topic => "topic_op",
         }
     }
     /// The two service ops, which exist only while the switch record is on.
@@ -414,6 +422,11 @@ pub enum Args {
         slot: String,
         epoch: u64,
     },
+    /// A-304/A-305: `action` is one of the topic or cubby actions; `params` is a CBOR map.
+    Topic {
+        action: String,
+        params: Vec<u8>,
+    },
 }
 
 /// The one body content type a v1 call carries (contract §3).
@@ -465,6 +478,7 @@ impl Args {
             Args::StatusSet { .. } => Op::StatusSet,
             Args::StatusSummary => Op::StatusSummary,
             Args::Advance { .. } => Op::Advance,
+            Args::Topic { .. } => Op::Topic,
         }
     }
 }
@@ -646,6 +660,10 @@ impl Request {
             Args::Advance { slot, epoch } => Value::Map(vec![
                 (ikey(1), Value::Text(slot.clone())),
                 (ikey(2), Value::Integer((*epoch).into())),
+            ]),
+            Args::Topic { action, params } => Value::Map(vec![
+                (ikey(1), Value::Text(action.clone())),
+                (ikey(2), Value::Bytes(params.clone())),
             ]),
             Args::Call {
                 path,
@@ -899,6 +917,11 @@ impl Request {
             | Args::AuditImportPut { .. }
             | Args::AuditImportSeal { .. }
             | Args::StatusSummary => {}
+            Args::Topic { action, params } => {
+                if action.is_empty() || action.len() > 32 || params.len() > 65536 {
+                    return Err(Error::header("topic_op.args"));
+                }
+            }
         }
         Ok(())
     }
@@ -1167,6 +1190,16 @@ fn parse_args(op: Op, am: &[(Value, Value)]) -> Result<Args, Error> {
                 epoch: uint(2, "advance.epoch")?,
             }
         }
+        Op::Topic => {
+            expect_keys(2, "topic_op.args")?;
+            Args::Topic {
+                action: text(1, "topic_op.action")?,
+                params: match get(2) {
+                    Some(Value::Bytes(b)) => b.clone(),
+                    _ => return Err(Error::header("topic_op.params")),
+                },
+            }
+        }
         Op::CheckpointPut => {
             expect_keys(1, "checkpoint_put.args")?;
             Args::CheckpointPut {
@@ -1388,6 +1421,10 @@ mod tests {
             Args::Advance {
                 slot: "green".into(),
                 epoch: 4,
+            },
+            Args::Topic {
+                action: "topic_create".into(),
+                params: vec![0xa0],
             },
         ];
         assert_eq!(all.len(), Op::ALL.len());

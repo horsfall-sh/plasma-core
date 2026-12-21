@@ -166,7 +166,7 @@ fn request_basic_vectors() {
     // the two service ops have their own file, `call/request.json`
     let base_ops = plasma_core_proto::request::Op::ALL
         .iter()
-        .filter(|o| !o.is_svc() && !o.is_switch() && !o.is_status() && !o.is_audit_store())
+        .filter(|o| !o.is_svc() && !o.is_switch() && !o.is_status() && !o.is_audit_store() && !o.is_topic())
         .count();
     assert_eq!(pos, base_ops);
     assert!(neg >= 25, "{neg} negatives");

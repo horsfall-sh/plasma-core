@@ -314,6 +314,8 @@ pub struct Bus<Q, B, P, L, C, R> {
     /// the registry it stays as constructed, empty, which refuses every audited send. Tests
     /// without an `audit_key` entry set it through `set_audit_akids_for_test` (testkit only).
     pub(crate) audit_akids: Vec<[u8; 16]>,
+    /// A-304/A-305: topics and cubbies, held in memory (see `topics.rs`).
+    pub(crate) topics: crate::topics::TopicBook,
 }
 
 /// Deterministic key of the stored response for an accepted send (exact retries return it).
@@ -792,6 +794,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             ledger_kid,
             salt_key,
             audit_akids: vec![],
+            topics: crate::topics::TopicBook::new(std::env::var(plasma_core_proto::worklog::FLAG_ENV).ok().as_deref()),
         }
     }
 
@@ -1011,6 +1014,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::StatusSet { state, ref_id, seq } => self.status_set(&auth, *state, ref_id, *seq, now).await,
             Args::StatusSummary => self.status_summary(now).await,
             Args::Advance { slot, epoch } => self.advance(&auth, request, slot, *epoch, now).await,
+            Args::Topic { action, params } => self.topic_op(&auth, action, params, now).await,
             _ => {
                 self.deny(&auth, "not_implemented", "subscriptions and check-ins land in M5", now)
                     .await
@@ -1792,6 +1796,24 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 .await;
         }
         Response::result(Value::Map(vec![(int(1), Value::Bool(true))]))
+    }
+
+    /// A-304/A-305 `topic_op`: one topic or cubby action. A refusal is a `deny` entry with the
+    /// rule's §15 code; an accepted action is one `registry` entry naming the action and no content.
+    async fn topic_op(&mut self, auth: &Authenticated<'_>, action: &str, params: &[u8], now: i64) -> Response {
+        match self.topics.run(&auth.caller, action, params, now) {
+            Err((code, detail)) => self.deny(auth, code, &detail, now).await,
+            Ok(fields) => {
+                let label = action.to_string();
+                if let Err(r) = self
+                    .append(now, Ev::Registry, &auth.caller, "ok", |e| e.labels = vec![label])
+                    .await
+                {
+                    return r;
+                }
+                Response::result(Value::Map(vec![(int(1), Value::Bool(true)), (int(2), fields)]))
+            }
+        }
     }
 
     /// A-253 `status_summary`: counts and one row per agent. Any authenticated caller; no message
@@ -12612,6 +12634,625 @@ mod tests {
                 Some("key_revoked")
             );
             assert_eq!(summary_code(&mut bus, &a, 3, T0, T0).await, None);
+        });
+    }
+
+    // ---- A-304 / A-305 topics on the bus (step 8) ----
+
+    /// Every code of the topic and cubby rules that these bus-level tests drive to a refusal.
+    const BUS_LEVEL_CODES: [&str; 21] = [
+        "no_reservation",
+        "reservation_expired",
+        "reservation_limit",
+        "not_accepted",
+        "persistent_cap",
+        "body_too_long",
+        "topic_expired",
+        "expiry_disputed",
+        "membership_requires_approval",
+        "stale_epoch",
+        "epoch_conflict",
+        "approval_invalid",
+        "approval_incomplete",
+        "audit_ack_missing",
+        "not_electorate",
+        "vote_record_missing",
+        "fork_limit",
+        "topic_closed",
+        "cubby_full",
+        "cubby_not_owner",
+        "feeder_not_allowed",
+    ];
+
+    fn tx(s: &str) -> Value {
+        Value::Text(s.to_string())
+    }
+
+    fn un(n: u64) -> Value {
+        Value::Integer(n.into())
+    }
+
+    fn by(b: &[u8]) -> Value {
+        Value::Bytes(b.to_vec())
+    }
+
+    fn names(v: &[&str]) -> Value {
+        Value::Array(v.iter().map(|s| tx(s)).collect())
+    }
+
+    /// One result field of an accepted `topic_op` reply (key 2 of the body).
+    fn field(r: &Response, name: &str) -> Value {
+        assert!(r.ok, "{r:?}");
+        let Value::Map(m) = &r.body else { panic!("{r:?}") };
+        let Some((_, Value::Map(f))) = m
+            .iter()
+            .find(|(k, _)| matches!(k, Value::Integer(i) if i128::from(*i) == 2))
+        else {
+            panic!("{r:?}")
+        };
+        f.iter()
+            .find(|(k, _)| matches!(k, Value::Text(s) if s == name))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("no field {name} in {r:?}"))
+    }
+
+    /// Drives `topic_op` on one bus, one fresh nonce per request, and records which of the
+    /// `BUS_LEVEL_CODES` it has seen refused.
+    struct Drv {
+        bus: TestBus,
+        n: u8,
+        hit: std::collections::BTreeSet<String>,
+    }
+
+    impl Drv {
+        fn new(bus: TestBus) -> Drv {
+            Drv {
+                bus,
+                n: 0,
+                hit: Default::default(),
+            }
+        }
+
+        async fn go(&mut self, id: &Id, action: &str, params: Vec<(&str, Value)>, now: i64) -> Response {
+            let map = Value::Map(params.into_iter().map(|(k, v)| (tx(k), v)).collect());
+            let mut buf = Vec::new();
+            ciborium::into_writer(&map, &mut buf).unwrap();
+            self.n = self.n.checked_add(1).expect("nonce space of one scenario");
+            let args = Args::Topic {
+                action: action.to_string(),
+                params: buf,
+            };
+            let req = request(id, args, self.n, now);
+            self.bus.handle("topic_op", &req, now, "192.0.2.1").await
+        }
+
+        async fn ok(&mut self, id: &Id, action: &str, params: Vec<(&str, Value)>, now: i64) -> Response {
+            let r = self.go(id, action, params, now).await;
+            assert!(r.ok, "{action}: {r:?}");
+            r
+        }
+
+        async fn no(&mut self, code: &str, id: &Id, action: &str, params: Vec<(&str, Value)>, now: i64) {
+            let r = self.go(id, action, params, now).await;
+            refused_with(&r, code);
+            if BUS_LEVEL_CODES.contains(&code) {
+                self.hit.insert(code.to_string());
+            }
+        }
+
+        /// `a` founds persistent topic `key` and `b` joins at epoch 2 (a veto round of one voter).
+        async fn pair(&mut self, a: &Id, b: &Id, key: &str, now: i64) {
+            let (an, bn) = (a.name, b.name);
+            self.ok(
+                a,
+                "topic_create",
+                vec![("key", tx(key)), ("class", tx("persistent"))],
+                now,
+            )
+            .await;
+            let r = self
+                .ok(a, "topic_reserve", vec![("key", tx(key)), ("invitee", tx(bn))], now)
+                .await;
+            let rid = field(&r, "reservation_id");
+            self.ok(b, "topic_accept", vec![("key", tx(key)), ("reservation_id", rid)], now)
+                .await;
+            self.ok(
+                a,
+                "topic_propose",
+                vec![("key", tx(key)), ("after", names(&[an, bn]))],
+                now,
+            )
+            .await;
+            self.ok(a, "topic_vote_record", vec![("key", tx(key)), ("proposal", un(0))], now)
+                .await;
+            let x = [0u8; 16];
+            let vote = vec![
+                ("key", tx(key)),
+                ("proposal", un(0)),
+                ("commit", by(&plasma_core_proto::topic_vote::veto_commit(&x))),
+                ("reveal", by(&x)),
+            ];
+            self.ok(a, "topic_vote", vote, now).await;
+            let ep = vec![
+                ("key", tx(key)),
+                ("n", un(2)),
+                ("after", names(&[an, bn])),
+                ("proposal", un(0)),
+            ];
+            self.ok(a, "topic_epoch", ep, now).await;
+        }
+    }
+
+    /// Create, reserve, accept, post, epoch, vote, leave and close, with every refusal on the way.
+    async fn sc_lifecycle() -> std::collections::BTreeSet<String> {
+        let (a, b, c) = (ident("alice", 1), ident("bob", 2), ident("carol", 3));
+        let mut d = Drv::new(bus(&[&a, &b, &c]).await);
+        let now = T0;
+        let x = [0u8; 16];
+        let commit = plasma_core_proto::topic_vote::veto_commit(&x);
+        let persistent = || vec![("key", tx("t.one")), ("class", tx("persistent"))];
+        d.no(
+            "topic_reserved",
+            &a,
+            "topic_create",
+            vec![("key", tx("fleet.worklog"))],
+            now,
+        )
+        .await;
+        d.ok(&a, "topic_create", persistent(), now).await;
+        d.no("topic_taken", &a, "topic_create", persistent(), now).await;
+        d.no("unknown_topic", &b, "topic_read", vec![("key", tx("no.such"))], now)
+            .await;
+        d.no("not_member", &b, "topic_read", vec![("key", tx("t.one"))], now)
+            .await;
+        let r = d
+            .ok(
+                &a,
+                "topic_post",
+                vec![("key", tx("t.one")), ("body", by(&[1; 10])), ("ts", un(now as u64))],
+                now,
+            )
+            .await;
+        assert_eq!(field(&r, "seq"), un(1));
+        d.no(
+            "stale_ts",
+            &a,
+            "topic_post",
+            vec![
+                ("key", tx("t.one")),
+                ("body", by(&[1; 10])),
+                ("ts", un(now as u64 + 1000)),
+            ],
+            now,
+        )
+        .await;
+        let long = vec![0u8; plasma_core_proto::topic_rules::max_sealed_bytes(140) as usize + 1];
+        d.no(
+            "body_too_long",
+            &a,
+            "topic_post",
+            vec![("key", tx("t.one")), ("body", by(&long)), ("ts", un(now as u64))],
+            now,
+        )
+        .await;
+        d.no(
+            "no_reservation",
+            &b,
+            "topic_accept",
+            vec![("key", tx("t.one")), ("reservation_id", by(&[9; 16]))],
+            now,
+        )
+        .await;
+        let r = d
+            .ok(
+                &a,
+                "topic_reserve",
+                vec![("key", tx("t.one")), ("invitee", tx("bob"))],
+                now,
+            )
+            .await;
+        let rid = field(&r, "reservation_id");
+        d.ok(
+            &b,
+            "topic_accept",
+            vec![("key", tx("t.one")), ("reservation_id", rid.clone())],
+            now,
+        )
+        .await;
+        // the reservation was consumed
+        d.no(
+            "no_reservation",
+            &b,
+            "topic_accept",
+            vec![("key", tx("t.one")), ("reservation_id", rid)],
+            now,
+        )
+        .await;
+        let epoch = |n: u64, after: &[&str], proposal: Option<u64>| {
+            let mut v = vec![("key", tx("t.one")), ("n", un(n)), ("after", names(after))];
+            if let Some(p) = proposal {
+                v.push(("proposal", un(p)));
+            }
+            v
+        };
+        d.no(
+            "not_accepted",
+            &a,
+            "topic_epoch",
+            epoch(2, &["alice", "carol"], None),
+            now,
+        )
+        .await;
+        d.no(
+            "approval_invalid",
+            &a,
+            "topic_epoch",
+            epoch(2, &["alice", "bob"], None),
+            now,
+        )
+        .await;
+        d.no(
+            "epoch_conflict",
+            &a,
+            "topic_epoch",
+            epoch(1, &["alice", "bob"], None),
+            now,
+        )
+        .await;
+        d.no("stale_epoch", &a, "topic_epoch", epoch(5, &["alice", "bob"], None), now)
+            .await;
+        let r = d
+            .ok(
+                &a,
+                "topic_propose",
+                vec![("key", tx("t.one")), ("after", names(&["alice", "bob"]))],
+                now,
+            )
+            .await;
+        assert_eq!(field(&r, "proposal"), un(0));
+        let vote = |with_commit: bool, with_reveal: bool| {
+            let mut v = vec![("key", tx("t.one")), ("proposal", un(0))];
+            if with_commit {
+                v.push(("commit", by(&commit)));
+            }
+            if with_reveal {
+                v.push(("reveal", by(&x)));
+            }
+            v
+        };
+        d.no("vote_record_missing", &a, "topic_vote", vote(true, false), now)
+            .await;
+        d.no("not_electorate", &b, "topic_vote", vote(true, true), now).await;
+        d.ok(
+            &a,
+            "topic_vote_record",
+            vec![("key", tx("t.one")), ("proposal", un(0))],
+            now,
+        )
+        .await;
+        d.ok(&a, "topic_vote", vote(true, false), now).await;
+        d.no(
+            "approval_incomplete",
+            &a,
+            "topic_epoch",
+            epoch(2, &["alice", "bob"], Some(0)),
+            now,
+        )
+        .await;
+        d.ok(&a, "topic_vote", vote(false, true), now).await;
+        let r = d.ok(&a, "topic_epoch", epoch(2, &["alice", "bob"], Some(0)), now).await;
+        assert_eq!(field(&r, "closed"), Value::Bool(false));
+        // the proposal belonged to epoch 1
+        d.no("stale_epoch", &a, "topic_vote", vote(true, true), now).await;
+        // a member cannot be dropped by another member, only by their own leave
+        d.no(
+            "membership_requires_approval",
+            &a,
+            "topic_epoch",
+            epoch(3, &["alice"], None),
+            now,
+        )
+        .await;
+        d.ok(&b, "topic_leave", vec![("key", tx("t.one"))], now).await;
+        let r = d.ok(&a, "topic_epoch", epoch(3, &["alice"], None), now).await;
+        assert_eq!(field(&r, "closed"), Value::Bool(true));
+        d.no(
+            "topic_closed",
+            &a,
+            "topic_post",
+            vec![("key", tx("t.one")), ("body", by(&[1; 4])), ("ts", un(now as u64))],
+            now,
+        )
+        .await;
+        // reservations: ten founding seats, then the limit; and a stale one
+        d.ok(
+            &a,
+            "topic_create",
+            vec![("key", tx("t.two")), ("class", tx("expiring"))],
+            now,
+        )
+        .await;
+        let r = d
+            .ok(
+                &a,
+                "topic_reserve",
+                vec![("key", tx("t.two")), ("invitee", tx("carol"))],
+                now,
+            )
+            .await;
+        let late = field(&r, "reservation_id");
+        for i in 0..9 {
+            let who = format!("guest{i}");
+            d.ok(
+                &a,
+                "topic_reserve",
+                vec![("key", tx("t.two")), ("invitee", tx(&who))],
+                now,
+            )
+            .await;
+        }
+        d.no(
+            "reservation_limit",
+            &a,
+            "topic_reserve",
+            vec![("key", tx("t.two")), ("invitee", tx("guest9"))],
+            now,
+        )
+        .await;
+        d.no(
+            "reservation_expired",
+            &c,
+            "topic_accept",
+            vec![("key", tx("t.two")), ("reservation_id", late)],
+            now + 72 * 3600 + 1,
+        )
+        .await;
+        d.hit
+    }
+
+    /// The persistent cap and a feeder-checked post.
+    async fn sc_caps_and_feeds() -> std::collections::BTreeSet<String> {
+        let (dv, er) = (ident("dave", 4), ident("erin", 5));
+        let mut d = Drv::new(bus(&[&dv, &er]).await);
+        let now = T0;
+        for k in ["p.a", "p.b", "p.c", "p.d", "p.e"] {
+            d.ok(
+                &dv,
+                "topic_create",
+                vec![("key", tx(k)), ("class", tx("persistent"))],
+                now,
+            )
+            .await;
+        }
+        d.no(
+            "persistent_cap",
+            &dv,
+            "topic_create",
+            vec![("key", tx("p.f")), ("class", tx("persistent"))],
+            now,
+        )
+        .await;
+        let feeders = Value::Array(vec![Value::Map(vec![
+            (tx("feed_id"), tx("bot")),
+            (tx("events"), names(&["done"])),
+        ])]);
+        d.ok(
+            &er,
+            "topic_create",
+            vec![("key", tx("f.log")), ("class", tx("persistent")), ("feeders", feeders)],
+            now,
+        )
+        .await;
+        let feed = |id: &str, event: &str, line: &str| {
+            Value::Map(vec![
+                (tx("feed_id"), tx(id)),
+                (tx("event"), tx(event)),
+                (tx("line"), tx(line)),
+            ])
+        };
+        let post = |f: Value| {
+            vec![
+                ("key", tx("f.log")),
+                ("body", by(&[1; 4])),
+                ("ts", un(now as u64)),
+                ("feed", f),
+            ]
+        };
+        let good =
+            plasma_core_proto::feeder::build(plasma_core_proto::feeder::Event::Done, "A-304", "alice", "abcdef012345")
+                .expect("a line that builds");
+        d.ok(&er, "topic_post", post(feed("bot", "done", &good)), now).await;
+        d.no(
+            "feeder_not_allowed",
+            &er,
+            "topic_post",
+            post(feed("bot", "merged", &good)),
+            now,
+        )
+        .await;
+        d.no(
+            "feeder_not_allowed",
+            &er,
+            "topic_post",
+            post(feed("other", "done", &good)),
+            now,
+        )
+        .await;
+        d.no(
+            "feeder_not_allowed",
+            &er,
+            "topic_post",
+            post(feed("bot", "done", "not a feed line")),
+            now,
+        )
+        .await;
+        d.hit
+    }
+
+    /// Forks, and the whole expiry path: due, grace, dispute, delete, tombstone.
+    async fn sc_fork_and_expiry() -> std::collections::BTreeSet<String> {
+        let a = ident("alice", 1);
+        let mut d = Drv::new(bus(&[&a]).await);
+        let now = T0;
+        let key = |k: &str| vec![("key", tx(k))];
+        d.ok(
+            &a,
+            "topic_create",
+            vec![("key", tx("x.e")), ("class", tx("expiring"))],
+            now,
+        )
+        .await;
+        for i in 1..=5 {
+            let nk = format!("x.f{i}");
+            d.ok(&a, "topic_fork", vec![("key", tx("x.e")), ("new_key", tx(&nk))], now)
+                .await;
+        }
+        d.no(
+            "fork_limit",
+            &a,
+            "topic_fork",
+            vec![("key", tx("x.e")), ("new_key", tx("x.f6"))],
+            now,
+        )
+        .await;
+        // not yet due
+        d.no("conflict", &a, "topic_expire", key("x.e"), now + 1000).await;
+        let due = now + 8 * 86_400;
+        d.ok(&a, "topic_expire", key("x.e"), due).await;
+        d.no("conflict", &a, "topic_expire_run", key("x.e"), due).await;
+        d.ok(
+            &a,
+            "topic_dispute",
+            vec![("key", tx("x.e")), ("newest_ts", un(now as u64 + 5))],
+            due,
+        )
+        .await;
+        d.no("expiry_disputed", &a, "topic_expire_run", key("x.e"), due + 3601)
+            .await;
+        // the dispute cleared the posted expiry: post it again and let it run
+        let again = due + 3700;
+        d.ok(&a, "topic_expire", key("x.e"), again).await;
+        let gone = again + 3601;
+        let r = d.ok(&a, "topic_expire_run", key("x.e"), gone).await;
+        assert_eq!(field(&r, "deleted"), Value::Bool(true));
+        d.no(
+            "topic_expired",
+            &a,
+            "topic_post",
+            vec![("key", tx("x.e")), ("body", by(&[1; 4])), ("ts", un(gone as u64))],
+            gone,
+        )
+        .await;
+        d.no("topic_expired", &a, "topic_read", key("x.e"), gone).await;
+        d.no(
+            "topic_taken",
+            &a,
+            "topic_create",
+            vec![("key", tx("x.e")), ("class", tx("expiring"))],
+            gone,
+        )
+        .await;
+        d.hit
+    }
+
+    /// The cubby: owner only, 5 MiB cap.
+    async fn sc_cubby() -> std::collections::BTreeSet<String> {
+        let (a, b) = (ident("alice", 1), ident("bob", 2));
+        let mut d = Drv::new(bus(&[&a, &b]).await);
+        let now = T0;
+        let item = |id: u8, body: &[u8]| vec![("id", by(&[id; 16])), ("body", by(body))];
+        d.ok(&a, "cubby_put", item(1, b"sealed"), now).await;
+        let r = d.ok(&a, "cubby_get", vec![("id", by(&[1; 16]))], now).await;
+        assert_eq!(field(&r, "body"), by(b"sealed"));
+        let r = d.ok(&a, "cubby_list", vec![], now).await;
+        let Value::Array(items) = field(&r, "items") else {
+            panic!("{r:?}")
+        };
+        assert_eq!(items.len(), 1);
+        // nobody else reads or writes the cubby of another
+        d.no(
+            "cubby_not_owner",
+            &b,
+            "cubby_get",
+            vec![("owner", tx("alice")), ("id", by(&[1; 16]))],
+            now,
+        )
+        .await;
+        d.no(
+            "cubby_not_owner",
+            &b,
+            "cubby_put",
+            vec![("owner", tx("alice")), ("id", by(&[2; 16])), ("body", by(b"x"))],
+            now,
+        )
+        .await;
+        d.no("unknown_topic", &b, "cubby_get", vec![("id", by(&[1; 16]))], now)
+            .await;
+        d.ok(&a, "cubby_delete", vec![("id", by(&[1; 16]))], now).await;
+        d.no("unknown_topic", &a, "cubby_get", vec![("id", by(&[1; 16]))], now)
+            .await;
+        // 87 items of 60000 bytes fit under 5 MiB; the 88th does not
+        let body = vec![7u8; 60_000];
+        for i in 0..87u8 {
+            d.ok(&a, "cubby_put", item(i + 2, &body), now).await;
+        }
+        d.no("cubby_full", &a, "cubby_put", item(200, &body), now).await;
+        d.hit
+    }
+
+    #[test]
+    fn every_topic_and_cubby_code_is_refused_at_the_bus() {
+        let mut seen = std::collections::BTreeSet::new();
+        seen.extend(block_on(sc_lifecycle()));
+        seen.extend(block_on(sc_caps_and_feeds()));
+        seen.extend(block_on(sc_fork_and_expiry()));
+        seen.extend(block_on(sc_cubby()));
+        let want: std::collections::BTreeSet<String> = BUS_LEVEL_CODES.iter().map(|s| s.to_string()).collect();
+        assert_eq!(seen, want, "missing: {:?}", want.difference(&seen).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_message_travels_a_topic_end_to_end() {
+        block_on(async {
+            let (a, b, c) = (ident("alice", 1), ident("bob", 2), ident("carol", 3));
+            let mut d = Drv::new(bus(&[&a, &b, &c]).await);
+            let now = T0;
+            d.pair(&a, &b, "chat.one", now).await;
+            let post = |body: &[u8]| vec![("key", tx("chat.one")), ("body", by(body)), ("ts", un(now as u64))];
+            d.ok(&a, "topic_post", post(b"hello"), now).await;
+            let r = d
+                .ok(&b, "topic_read", vec![("key", tx("chat.one")), ("after", un(0))], now)
+                .await;
+            let Value::Array(msgs) = field(&r, "messages") else {
+                panic!("{r:?}")
+            };
+            assert_eq!(msgs.len(), 1);
+            let Value::Map(m) = &msgs[0] else { panic!("{msgs:?}") };
+            let get = |k: &str| {
+                m.iter()
+                    .find(|(n, _)| matches!(n, Value::Text(s) if s == k))
+                    .unwrap()
+                    .1
+                    .clone()
+            };
+            assert_eq!(get("from"), tx("alice"));
+            assert_eq!(get("body"), by(b"hello"));
+            d.ok(&b, "topic_post", post(b"hi back"), now).await;
+            let r = d
+                .ok(&a, "topic_read", vec![("key", tx("chat.one")), ("after", un(1))], now)
+                .await;
+            let Value::Array(msgs) = field(&r, "messages") else {
+                panic!("{r:?}")
+            };
+            assert_eq!(msgs.len(), 1, "only the message after seq 1");
+            d.no("not_member", &c, "topic_read", vec![("key", tx("chat.one"))], now)
+                .await;
+            // each accepted action left one registry entry naming the action and no content
+            let log = entries(&d.bus).await;
+            assert!(
+                log.iter()
+                    .any(|e| e.outcome == "ok" && e.labels.iter().any(|l| l == "topic_post"))
+            );
         });
     }
 }
