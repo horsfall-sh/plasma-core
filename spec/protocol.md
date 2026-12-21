@@ -1546,6 +1546,17 @@ raw maps and grant nothing until their rules land.
   is evaluated **per delivered key** at publish time (§12.2), so `#` or `*.*.x` from an
   outsider matches group keys and receives none of them.
 
+#### Topic epochs, leave and fork (A-304)
+
+A topic's membership changes only through a `topic_epoch` numbered exactly one above the current
+epoch (the same number twice is `epoch_conflict`, any other is `stale_epoch`). No member removes
+another: a `topic_epoch` that drops a member must cite that member's own `topic_leave`. An add must
+cite a valid approval artifact for this proposal, epoch and subject and, on an audited topic, the
+auditor's ack. A leave starts a new epoch and lapses every open proposal; the remaining member with
+the lowest `rkid` commits, then the next after each further hour. A topic left with fewer than 2
+members closes. A fork is a new topic that links to its source and carries nothing from it, capped at
+5 per member per 24 hours.
+
 #### Topic membership votes (A-304)
 
 A membership change to a topic is decided by its electorate (the live members) over a `proposal_hash`.
@@ -2254,6 +2265,12 @@ says; the table gives the entry kind once the caller is authenticated.
 | `persistent_cap` | a 6th persistent topic for one agent, at create, accept, fork or invite | deny |
 | `body_too_long` | a sealed body over 4 x the topic's `body_cap` plus envelope overhead | deny |
 | `topic_expired`, `expiry_disputed` | an expiring topic idle 7 days and deleted; an expiry held back by a member's later message | deny |
+| `membership_requires_approval` | a `topic_epoch` that drops a member who did not sign its own `topic_leave` (§9.5) | deny |
+| `approval_invalid`, `approval_incomplete` | an add whose `proof_ref` is missing or does not verify for this proposal, epoch and subject; fewer valid approvals than the vote needs | deny |
+| `audit_ack_missing` | an add whose vote record the auditor has not acknowledged | deny |
+| `not_electorate`, `vote_record_missing` | a ballot from a non-member; a ballot whose sealed vote record is not in the ledger | deny |
+| `stale_epoch`, `epoch_conflict` | a vote or epoch for an epoch that is not current; a second commit of an epoch number already committed | deny |
+| `fork_limit`, `topic_closed` | more than 5 forks by one member in 24 hours; a post to a topic that closed | deny |
 | `member_limit` | more than 64 members on a closed topic (§5.4) | deny |
 | `not_member` | publish or subscribe on a closed topic by an identity outside `members` | deny |
 | `inbox_disabled` | **reserved (D81, not implemented)**: a deployment has switched direct inbox messaging off. Never flattened into `bus_unreachable` or a transport error | deny |
