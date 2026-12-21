@@ -147,7 +147,7 @@ pub fn ts_within_skew(ts: u64, bus_now: u64) -> bool {
 /// An expiring topic is due when 7 days have passed since its last published message
 /// (its signed `ts`, or its creation when none). Only a published message resets this.
 pub fn expiry_due(last_published_ts: u64, now: u64) -> bool {
-    now >= last_published_ts.saturating_add(EXPIRING_IDLE_SECS)
+    now >= last_published_ts.saturating_add(EXPIRING_IDLE_SECS as u64)
 }
 
 /// Where an expiry stands after `topic_expire` was posted.
@@ -252,8 +252,8 @@ mod tests {
     #[test]
     fn clock_and_expiry() {
         assert!(ts_within_skew(1000, 1300) && !ts_within_skew(1000, 1301));
-        assert!(!expiry_due(0, EXPIRING_IDLE_SECS - 1));
-        assert!(expiry_due(0, EXPIRING_IDLE_SECS));
+        assert!(!expiry_due(0, EXPIRING_IDLE_SECS as u64 - 1));
+        assert!(expiry_due(0, EXPIRING_IDLE_SECS as u64));
         assert_eq!(expiry_state(100, 100, 0, None), ExpiryState::Grace);
         assert_eq!(expiry_state(100, 100 + EXPIRY_GRACE_SECS, 0, None), ExpiryState::Delete);
         assert_eq!(
