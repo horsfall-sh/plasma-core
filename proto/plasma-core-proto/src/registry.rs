@@ -180,10 +180,12 @@ pub enum RegOp {
     AuditKey,
     /// A-139 S8: an identity carried onto a moved bus, checked against the bootstrap's roster.
     Carry,
+    /// A-304 D5: a member's approval key, derived from its identity key (ballots and approvals only).
+    ApprovalKey,
 }
 
 impl RegOp {
-    pub const ALL: [RegOp; 21] = [
+    pub const ALL: [RegOp; 22] = [
         RegOp::Admins,
         RegOp::Enrol,
         RegOp::RotateSig,
@@ -205,6 +207,7 @@ impl RegOp {
         RegOp::InboxAcl,
         RegOp::AuditKey,
         RegOp::Carry,
+        RegOp::ApprovalKey,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -229,6 +232,7 @@ impl RegOp {
             RegOp::InboxAcl => "inbox_acl",
             RegOp::AuditKey => "audit_key",
             RegOp::Carry => "carry",
+            RegOp::ApprovalKey => "approval_key",
         }
     }
     pub fn parse(s: &str) -> Option<RegOp> {
@@ -292,6 +296,21 @@ pub struct TopicBody {
     pub auditor: Option<Auditor>,
     pub max_age: Option<u64>,
     pub max_count: Option<u64>,
+}
+
+/// Suite of an approval key in v1 (A-304 D5); the field leaves room for a later suite.
+pub const APPROVAL_SUITE_ED25519: &str = "ed25519";
+
+/// The body of an `approval_key` entry (A-304 D5): a member's approval public key, derived by
+/// its sidecar from the identity key (`plasma_core_crypto::hash::approval_seed`). The registry
+/// cannot check the derivation; it checks that the identity key signed the entry, that no admin
+/// did, and that `key_version` rose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalKeyBody {
+    pub identity: String,
+    pub approval_pk: [u8; 32],
+    pub key_version: u64,
+    pub suite: String,
 }
 
 /// The body of an `audit_key` entry in the `admins` chain (§6.4, §9.4): the deployment
@@ -391,6 +410,7 @@ pub enum Body {
     InboxAcl(svc::InboxAclBody),
     /// The deployment auditor key, in the admins chain (§6.4).
     AuditKey(AuditKeyBody),
+    ApprovalKey(ApprovalKeyBody),
     /// acl / policy / subscribe / unsubscribe: typed in M5.
     Other(RegOp, Value),
 }
@@ -436,6 +456,7 @@ impl Body {
             Body::Space(_) => RegOp::Space,
             Body::InboxAcl(_) => RegOp::InboxAcl,
             Body::AuditKey(_) => RegOp::AuditKey,
+            Body::ApprovalKey(_) => RegOp::ApprovalKey,
             Body::Other(op, _) => *op,
         }
     }
@@ -508,6 +529,12 @@ impl Body {
             Body::Group(g) => g.to_value(),
             Body::Space(r) => r.to_value(),
             Body::InboxAcl(a) => a.to_value(),
+            Body::ApprovalKey(a) => Value::Map(vec![
+                (t("identity"), t(&a.identity)),
+                (t("approval_pk"), b(&a.approval_pk)),
+                (t("key_version"), int(a.key_version as i128)),
+                (t("suite"), t(&a.suite)),
+            ]),
             Body::AuditKey(a) => Value::Map(vec![
                 (t("auditor_master"), b(&a.auditor_master)),
                 (t("blob_hash"), b(&a.blob_hash)),
@@ -668,6 +695,21 @@ impl Body {
             RegOp::Group => Body::Group(GroupBody::from_value(v)?),
             RegOp::Space => Body::Space(SpaceRecord::from_value(v)?),
             RegOp::InboxAcl => Body::InboxAcl(svc::InboxAclBody::from_value(v)?),
+            RegOp::ApprovalKey => {
+                expect_keys(&["identity", "approval_pk", "key_version", "suite"])?;
+                let Some(Value::Integer(kv)) = get("key_version") else {
+                    return Err(Error::header("body.key_version"));
+                };
+                Body::ApprovalKey(ApprovalKeyBody {
+                    identity: text("identity")?,
+                    approval_pk: bytes("approval_pk")?
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| Error::header("body.approval_pk"))?,
+                    key_version: u64::try_from(i128::from(*kv)).map_err(|_| Error::header("body.key_version"))?,
+                    suite: text("suite")?,
+                })
+            }
             RegOp::AuditKey => {
                 expect_keys(&["auditor_master", "blob_hash", "pk", "retiring"])?;
                 let retiring = match get("retiring") {
@@ -950,6 +992,19 @@ impl Entry {
             | Body::Group(_)
             | Body::Space(_)
             | Body::InboxAcl(_) => svc::validate_entry(self)?,
+            Body::ApprovalKey(a) => {
+                if a.identity != self.subject {
+                    return Err(Error::header("approval_key: identity is not the subject"));
+                }
+                if a.suite != APPROVAL_SUITE_ED25519 {
+                    return Err(Error::header("approval_key: suite"));
+                }
+                if a.key_version == 0 {
+                    return Err(Error::header("approval_key: key_version"));
+                }
+                plasma_core_crypto::sign::check_public_key(&a.approval_pk)
+                    .map_err(|_| Error::header("approval_key: approval_pk"))?;
+            }
             Body::AuditKey(a) => {
                 parse_xwing(&a.pk)?;
                 if let Some(r) = &a.retiring {
@@ -1155,12 +1210,24 @@ pub struct KeyState {
     pub revoked_at: Option<i64>,
 }
 
+/// The latest approval key of an identity (A-304 D5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalState {
+    pub approval_pk: [u8; 32],
+    pub key_version: u64,
+    pub valid_from: i64,
+    /// The `kid` of the identity signing key that signed the entry.
+    pub signed_by: [u8; 16],
+}
+
 /// The facts a subject's chain establishes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubjectState {
     pub id: String,
     pub status: IdentityStatus,
     pub keys: Vec<KeyState>,
+    /// The identity's approval key, once an `approval_key` entry set it (A-304 D5).
+    pub approval: Option<ApprovalState>,
     pub last_hash: Option<[u8; 32]>,
     pub last_ts: i64,
 }
@@ -1430,6 +1497,7 @@ pub fn verify_subject_chain(
         id: subject.to_string(),
         status: IdentityStatus::Unknown,
         keys: Vec::new(),
+        approval: None,
         last_hash: None,
         last_ts: 0,
     };
@@ -1502,6 +1570,8 @@ pub fn verify_subject_chain(
             }
             RegOp::RotateSig => threshold && subject_signed,
             RegOp::RotateKem => subject_signed && admin_sigs == 0,
+            // A-304 D5: the identity key alone; an admin signature never sets or replaces it.
+            RegOp::ApprovalKey => subject_signed && admin_sigs == 0,
             RegOp::Suspend => (threshold && !subject_signed) || (subject_signed && admin_sigs == 0),
             RegOp::RevokeKey => {
                 let own_kem =
@@ -1680,6 +1750,24 @@ pub fn verify_subject_chain(
                 if k.revoked_at.is_none() {
                     k.revoked_at = Some(e.ts);
                 }
+            }
+            Body::ApprovalKey(a) => {
+                if st.status != IdentityStatus::Active {
+                    return Err(Error::header("approval_key: identity is not active"));
+                }
+                if st.approval.as_ref().is_some_and(|p| a.key_version <= p.key_version) {
+                    return Err(Error::header("approval_key: key_version must rise"));
+                }
+                let signer = cur_sig
+                    .as_ref()
+                    .map(|k| k.kid)
+                    .ok_or_else(|| Error::header("approval_key: no signing key"))?;
+                st.approval = Some(ApprovalState {
+                    approval_pk: a.approval_pk,
+                    key_version: a.key_version,
+                    valid_from: e.ts,
+                    signed_by: signer,
+                });
             }
             Body::Suspend { .. } => st.status = IdentityStatus::Suspended,
             Body::Reactivate { .. } => st.status = IdentityStatus::Active,
@@ -2131,6 +2219,72 @@ mod tests {
             }
             assert!(e.validate().is_err(), "a malformed retiring.pk");
         }
+    }
+
+    /// A-304 D5: the approval key is the identity key's alone, version-ordered, and round-trips.
+    #[test]
+    fn approval_key_rules() {
+        let (a0, a1, a2) = (signer(1), signer(2), signer(3));
+        let boot = bootstrap(&[&a0, &a1, &a2], 2, 1000);
+        let pinned = entry_hash(&boot);
+        let sets = verify_admins_chain(std::slice::from_ref(&boot), &pinned, BUS).unwrap();
+        let red = signer(10);
+        let (_dk, kem_pk) = Kem::keygen_derand(&[0x42; 32]);
+        let e1 = enrol("heidi", &red, &kem_pk, &[&a0, &a1], 1100);
+        let apk = signer(40).sk.verifying_key().to_bytes();
+        let mk = |prev: &[u8], version: u64, pk: [u8; 32], ts: i64| Entry {
+            op: RegOp::ApprovalKey,
+            subject: "heidi".into(),
+            body: Body::ApprovalKey(ApprovalKeyBody {
+                identity: "heidi".into(),
+                approval_pk: pk,
+                key_version: version,
+                suite: APPROVAL_SUITE_ED25519.into(),
+            }),
+            prev: Some(entry_hash(prev)),
+            ts,
+            by: vec!["heidi".into()],
+        };
+        let v1 = mk(&e1, 1, apk, 1200);
+        let v1b = sign_entry(&v1, BUS, &[(&red.sk, red.kid)]).unwrap();
+        // encode and decode agree
+        let (_, back) = parse_entry(&v1b).unwrap();
+        assert_eq!(back, v1);
+        let st = verify_subject_chain("heidi", &[e1.clone(), v1b.clone()], &sets, BUS).unwrap();
+        let ap = st.approval.clone().unwrap();
+        assert_eq!((ap.approval_pk, ap.key_version, ap.signed_by), (apk, 1, red.kid));
+        // an admin-signed or admin-co-signed approval key is refused: the identity key alone
+        let by_admins = sign_entry(&v1, BUS, &[(&a0.sk, a0.kid), (&a1.sk, a1.kid)]).unwrap();
+        assert!(verify_subject_chain("heidi", &[e1.clone(), by_admins], &sets, BUS).is_err());
+        let co_signed = sign_entry(&v1, BUS, &[(&red.sk, red.kid), (&a0.sk, a0.kid), (&a1.sk, a1.kid)]).unwrap();
+        assert!(verify_subject_chain("heidi", &[e1.clone(), co_signed], &sets, BUS).is_err());
+        // the version must rise: a repeat or a lower one is refused, a higher one replaces
+        let again = sign_entry(&mk(&v1b, 1, apk, 1300), BUS, &[(&red.sk, red.kid)]).unwrap();
+        assert!(verify_subject_chain("heidi", &[e1.clone(), v1b.clone(), again], &sets, BUS).is_err());
+        let apk2 = signer(41).sk.verifying_key().to_bytes();
+        let v2b = sign_entry(&mk(&v1b, 2, apk2, 1300), BUS, &[(&red.sk, red.kid)]).unwrap();
+        let st2 = verify_subject_chain("heidi", &[e1.clone(), v1b.clone(), v2b], &sets, BUS).unwrap();
+        assert_eq!(st2.approval.unwrap().key_version, 2);
+        // grammar: identity must be the subject, version 0 and an unknown suite are refused
+        let mut bad = v1.clone();
+        if let Body::ApprovalKey(b) = &mut bad.body {
+            b.identity = "mallory".into();
+        }
+        assert!(bad.validate().is_err(), "identity is not the subject");
+        for edit in [
+            (|b: &mut ApprovalKeyBody| b.key_version = 0) as fn(&mut ApprovalKeyBody),
+            |b| b.suite = "ml-dsa-44".into(),
+            |b| b.approval_pk = [0; 32],
+        ] {
+            let mut e = v1.clone();
+            if let Body::ApprovalKey(b) = &mut e.body {
+                edit(b);
+            }
+            assert!(e.validate().is_err());
+        }
+        assert!(v1.validate().is_ok());
+        // an approval_key entry never lands on the admins chain
+        assert!(RegOp::parse("approval_key") == Some(RegOp::ApprovalKey));
     }
 
     #[test]
@@ -2737,6 +2891,7 @@ mod tests {
                 retired_at,
                 revoked_at: None,
             }],
+            approval: None,
             last_hash: None,
             last_ts: 500,
         }

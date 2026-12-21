@@ -2,7 +2,9 @@
 
 //! Hashes and identifiers (protocol §1, §5.3, §10.2).
 
+use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
@@ -14,6 +16,24 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut m = hmac::Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
     m.update(msg);
     m.finalize().into_bytes().into()
+}
+
+/// HKDF salt for the approval key (A-304 D5).
+pub const APPROVAL_SALT: &[u8] = b"plasma-core/1/approval-key";
+/// HKDF info prefix for the approval key (A-304 D5).
+pub const APPROVAL_INFO: &[u8] = b"plasma-core/1/approval/v";
+
+/// The Ed25519 seed of a member's approval key (A-304 D5):
+/// `HKDF-Expand(HKDF-Extract(salt = "plasma-core/1/approval-key", IKM = identity secret key),
+/// info = "plasma-core/1/approval/v" ‖ key_version(8, big-endian) ‖ identity kid, 32)`.
+/// Run by the member's sidecar only; the registry cannot check the derivation.
+pub fn approval_seed(identity_secret: &[u8; 32], key_version: u64, identity_kid: &[u8; 16]) -> Zeroizing<[u8; 32]> {
+    let info = [APPROVAL_INFO, &key_version.to_be_bytes(), identity_kid.as_slice()].concat();
+    let mut out = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(Some(APPROVAL_SALT), identity_secret)
+        .expand(&info, out.as_mut())
+        .expect("32 bytes is within HKDF-SHA256's limit");
+    out
 }
 
 /// A key id: the first 16 bytes of SHA-256 over the key's deterministic COSE_Key bytes (§1).
@@ -69,6 +89,25 @@ mod tests {
             hex::encode(hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
+    }
+
+    /// A-304 D5 vector: ikm = 00..1f, kid = 00..0f, version 1; the other tests vary one input.
+    #[test]
+    fn approval_seed_is_pinned_and_separated() {
+        let ikm: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let kid: [u8; 16] = core::array::from_fn(|i| i as u8);
+        let s1 = approval_seed(&ikm, 1, &kid);
+        assert_eq!(
+            hex::encode(*s1),
+            "2fb336bdc1dc197af426976a0546ea701d44c77b098f0112c5d57c04c3dc5966"
+        );
+        assert_ne!(*s1, *approval_seed(&ikm, 2, &kid));
+        let mut kid2 = kid;
+        kid2[0] ^= 1;
+        assert_ne!(*s1, *approval_seed(&ikm, 1, &kid2));
+        let mut ikm2 = ikm;
+        ikm2[0] ^= 1;
+        assert_ne!(*s1, *approval_seed(&ikm2, 1, &kid));
     }
 
     #[test]
