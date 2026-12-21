@@ -131,7 +131,7 @@ mod tests {
                         *veto_pad(&seed(lo, hi), b"t", &pid, &ph, &ids[lo], &ids[hi])
                     })
                     .collect();
-                let v = if vetoes[i] { [0xa5u8; 16] } else { [0u8; 16] };
+                let v = if vetoes[i] { [0xa5u8 ^ i as u8; 16] } else { [0u8; 16] }; // vetoes are fresh random values, never equal
                 let x = veto_share(&v, &pads);
                 VetoPosts {
                     commit: Some(veto_commit(&x)),
