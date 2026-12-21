@@ -1,0 +1,27 @@
+# A-304 build notes (folded in from red-keep's round-3 review, no new design round)
+
+Source: ravens relay of the six non-gating items, plus the A-236 cubby check. Design sha 1296233f.
+
+(a) Vote record re-seal (D8/D4). A re-sealed topic_vote_record MUST carry the same proposal_hash,
+    voter and ballot hash already posted. It replaces only the record hash, once. It is never a
+    second vote; the bus refuses a re-seal whose ballot differs.
+(b) Approval key rotation (D5). Follows the ADR: a new key_version is accepted only after an identity
+    signing-key rotation. Step 1 enforces it: the signing key of an approval_key entry must differ
+    from the key that signed the previous one. Limit: the registry cannot check the HKDF derivation
+    either way; it checks the identity signature, no admin signature, and a rising version.
+(c) Identity secret online (D5). The sidecar derives the approval key, so it holds the identity secret in
+    memory for the session. It reads it from the sidecar's own key file (mode 0600, never on the bus,
+    never logged) and zeroizes derived seeds after use. The signing-key vs approval-key separation
+    rests on that file and process; stated as a trust limit.
+(d) Cubby replay (D14). Each item carries a sealed monotonic counter inside the seal. The owner's
+    sidecar refuses a get whose counter is below the highest it has seen for that id.
+(e) Expiry shredding (D11 item 11, D13). Crypto-shredding leaves the auditor copy and any sidecar
+    state backups. Backups follow shredding: a restored backup must replay the expire ledger entries
+    before use.
+(f) persistent_cap at invite time tells the inviter that the recipient is at 5. Confirmed as intended
+    (the inviter needs to know why the invite fails).
+
+A-305 cubby vs A-236 Plasma Storage (D11 item 13): checked against docs/design/a236-plasma-storage.md.
+A-236 is gateway-mediated drops to RustFS with named readers, per-drop AES-256-GCM keys wrapped with P-256,
+its own classes and ledger events. The cubby is bus-held, owner-only, 5 MB, ciphertext only. They share no
+quota, key, store or code path. Confirmed separate. Note for A-234: the two use different wrap primitives.

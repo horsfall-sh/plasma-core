@@ -1762,6 +1762,14 @@ pub fn verify_subject_chain(
                     .as_ref()
                     .map(|k| k.kid)
                     .ok_or_else(|| Error::header("approval_key: no signing key"))?;
+                // ADR 0002-00 (red-keep note b): a new version only follows an identity-key
+                // rotation, so the signing key must differ from the one that signed the last
+                // approval_key. The registry still cannot check the derivation itself.
+                if st.approval.as_ref().is_some_and(|p| p.signed_by == signer) {
+                    return Err(Error::header(
+                        "approval_key: no identity rotation since the last version",
+                    ));
+                }
                 st.approval = Some(ApprovalState {
                     approval_pk: a.approval_pk,
                     key_version: a.key_version,
@@ -2262,9 +2270,31 @@ mod tests {
         let again = sign_entry(&mk(&v1b, 1, apk, 1300), BUS, &[(&red.sk, red.kid)]).unwrap();
         assert!(verify_subject_chain("heidi", &[e1.clone(), v1b.clone(), again], &sets, BUS).is_err());
         let apk2 = signer(41).sk.verifying_key().to_bytes();
-        let v2b = sign_entry(&mk(&v1b, 2, apk2, 1300), BUS, &[(&red.sk, red.kid)]).unwrap();
-        let st2 = verify_subject_chain("heidi", &[e1.clone(), v1b.clone(), v2b], &sets, BUS).unwrap();
-        assert_eq!(st2.approval.unwrap().key_version, 2);
+        let same_key_v2 = sign_entry(&mk(&v1b, 2, apk2, 1300), BUS, &[(&red.sk, red.kid)]).unwrap();
+        assert!(
+            verify_subject_chain("heidi", &[e1.clone(), v1b.clone(), same_key_v2], &sets, BUS).is_err(),
+            "a higher version without an identity rotation"
+        );
+        // after rotate_sig the new identity key may post version 2
+        let red2 = signer(11);
+        let kem_kid = st.current_kem().unwrap().kid;
+        let pop = make_pop(&red2.sk, "heidi", &red2.kid, &kem_kid, 1250, BUS).unwrap();
+        let rot = Entry {
+            op: RegOp::RotateSig,
+            subject: "heidi".into(),
+            body: Body::RotateSig {
+                new_key: red2.cose.clone(),
+                pop,
+            },
+            prev: Some(entry_hash(&v1b)),
+            ts: 1250,
+            by: vec!["heidi".into(), "admin0".into(), "admin1".into()],
+        };
+        let rot_b = sign_entry(&rot, BUS, &[(&red.sk, red.kid), (&a0.sk, a0.kid), (&a1.sk, a1.kid)]).unwrap();
+        let v2b = sign_entry(&mk(&rot_b, 2, apk2, 1300), BUS, &[(&red2.sk, red2.kid)]).unwrap();
+        let st2 = verify_subject_chain("heidi", &[e1.clone(), v1b.clone(), rot_b, v2b], &sets, BUS).unwrap();
+        let ap2 = st2.approval.unwrap();
+        assert_eq!((ap2.key_version, ap2.signed_by), (2, red2.kid));
         // grammar: identity must be the subject, version 0 and an unknown suite are refused
         let mut bad = v1.clone();
         if let Body::ApprovalKey(b) = &mut bad.body {
