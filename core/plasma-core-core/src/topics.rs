@@ -312,7 +312,9 @@ impl TopicBook {
         h.update(caller.as_bytes());
         h.update(invitee.as_bytes());
         h.update(self.counter.to_be_bytes());
-        let id = id16(&format!("{:x}", h.finalize()));
+        let digest = h.finalize();
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&digest[..16]);
         let t = &mut self.topics[i];
         let founding = t.epoch == 1 && t.members.len() == 1;
         t.res
