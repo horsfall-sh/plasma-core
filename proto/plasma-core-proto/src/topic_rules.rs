@@ -47,7 +47,7 @@ impl Refuse {
 }
 
 /// One open reservation: `holder` expects `invitee`; it is consumed by one accept.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Reservation {
     pub id: [u8; 16],
     pub holder: String,
@@ -63,7 +63,7 @@ impl Reservation {
 }
 
 /// The open reservations of one topic.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Reservations {
     open: Vec<Reservation>,
 }

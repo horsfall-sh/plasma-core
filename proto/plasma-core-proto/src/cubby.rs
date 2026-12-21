@@ -6,6 +6,11 @@
 
 /// Hard cap per agent: 5 MB of stored ciphertext, envelope headers included.
 pub const CUBBY_CAP_BYTES: u64 = 5 * 1024 * 1024;
+/// What an item is charged on top of its body: its id, time, index entry and row (D14: headers
+/// count).
+pub const ITEM_OVERHEAD_BYTES: u64 = 256;
+/// The most items in one cubby.
+pub const CUBBY_ITEMS_MAX: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refuse {
@@ -23,7 +28,7 @@ impl Refuse {
 }
 
 /// One stored item. `id` is random bytes chosen by the sidecar, never a label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Item {
     pub id: [u8; 16],
     pub size: u64,
@@ -72,6 +77,20 @@ pub fn used(items: &[Item]) -> u64 {
     items.iter().map(|i| i.size).sum()
 }
 
+/// The size an item of `body_len` bytes is charged and listed at.
+pub fn stored_size(body_len: u64) -> u64 {
+    body_len.saturating_add(ITEM_OVERHEAD_BYTES)
+}
+
+/// A new item needs a free place; replacing one does not.
+pub fn check_count(items: &[Item], id: &[u8; 16]) -> Result<(), Refuse> {
+    if items.len() >= CUBBY_ITEMS_MAX && !items.iter().any(|i| &i.id == id) {
+        Err(Refuse::Full)
+    } else {
+        Ok(())
+    }
+}
+
 /// A put is refused if it would take the owner over the cap; a replace counts as the new size minus
 /// the old. A refused put changes nothing.
 pub fn check_put(items: &[Item], id: &[u8; 16], new_size: u64) -> Result<(), Refuse> {
@@ -116,6 +135,24 @@ mod tests {
         assert_eq!(check_put(&items, &[1; 16], CUBBY_CAP_BYTES), Ok(()));
         assert_eq!(check_put(&items, &[1; 16], CUBBY_CAP_BYTES + 1), Err(Refuse::Full));
         assert_eq!(check_put(&items, &[2; 16], 1), Err(Refuse::Full));
+    }
+
+    #[test]
+    fn an_item_is_charged_for_its_row_and_the_count_is_capped() {
+        assert_eq!(stored_size(0), ITEM_OVERHEAD_BYTES);
+        assert_eq!(stored_size(u64::MAX), u64::MAX);
+        let mut items: Vec<Item> = (0..CUBBY_ITEMS_MAX as u32 - 1)
+            .map(|n| {
+                let mut id = [0; 16];
+                id[..4].copy_from_slice(&n.to_be_bytes());
+                Item { id, size: 1, ts: 1 }
+            })
+            .collect();
+        assert_eq!(check_count(&items, &[9; 16]), Ok(()));
+        items.push(item(9, 1, 1));
+        assert_eq!(check_count(&items, &[8; 16]), Err(Refuse::Full));
+        // a replacement takes no new place
+        assert_eq!(check_count(&items, &[9; 16]), Ok(()));
     }
 
     #[test]

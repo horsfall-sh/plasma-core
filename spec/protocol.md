@@ -851,7 +851,7 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 | `advance` | `{1: slot "blue"/"green" (takes over), 2: epoch uint}`; switch identities only. The active slot appends one `failover` ledger entry and advances the store fence from `epoch` in one transaction, advance last. A stale epoch appends nothing. `docs/a167-quiesce-wire.md` | `{1: epoch uint, the new one}` |
 | `status_set` | `{1: state "working"/"idle"/"blocked", 2: ref tstr (1 to 64 of `A-Za-z0-9._:-`; empty exactly for `idle`), 3: seq uint}`. Signed under the domain purpose `status-set-v1` instead of `req` (the COSE envelope and content type are unchanged), so a signature made for any other call is no set and a set is no other call. Replaces the caller's own row if `seq` is strictly higher than the stored row's; otherwise `conflict` (a deny entry). A wrong, revoked or unenrolled key is refused before this, and counted, like any unauthenticated request (§7.4). Not a message: no inbox, no ack, wakes no one. Not ledgered. `docs/design/a253-status-checkin.md` | `{1: stored bool}` |
 | `status_summary` | `{}` | any authenticated caller: counts and one row per agent, no content; a row older than the silent threshold (default 1800 s) reads `silent`; an agent that never called `status_set` has no row and is not listed. Not ledgered | `{1: {1: active, 2: idle, 3: blocked, 4: silent}, 2: [{1: name, 2: state, 3: ref, 4: age_s}]}` |
-| `topic_op` | `{1: action tstr, 2: params bstr (a CBOR map, text keys)}`; any authenticated caller, the action's own rules apply (§12.7 to §12.15 and the cubby): `topic_create`, `topic_reserve`, `topic_accept`, `topic_post`, `topic_read`, `topic_leave`, `topic_propose`, `topic_vote_record`, `topic_vote`, `topic_audit_ack`, `topic_epoch`, `topic_fork`, `topic_expire`, `topic_dispute`, `topic_expire_run`, `cubby_put`, `cubby_get`, `cubby_list`, `cubby_delete`. Each accepted action appends one `registry` ledger entry naming the action and no content. A refusal carries the §15 code of the rule it broke | `{1: ok}` plus the action's own fields |
+| `topic_op` | `{1: action tstr, 2: params bstr (a CBOR map, text keys)}`; any authenticated caller, the action's own rules apply (§12.7 to §12.15 and the cubby): `topic_create`, `topic_reserve`, `topic_accept`, `topic_post`, `topic_read`, `topic_leave`, `topic_propose`, `topic_vote_record`, `topic_vote`, `topic_audit_ack`, `topic_epoch`, `topic_fork`, `topic_expire`, `topic_dispute`, `topic_expire_run`, `cubby_put`, `cubby_get`, `cubby_list`, `cubby_delete`. Each accepted action appends one `registry` ledger entry with the caller, the time, the action and, for a cubby put, the stored size; no content. The entry is appended before the change is made, and topic and cubby state is held in the bus's stores, so it outlives a request and a restart. A refusal carries the §15 code of the rule it broke | `{1: ok}` plus the action's own fields |
 | `checkin` | `{1: status tstr, 2: task_class tstr}` | **DEPRECATED (A-253):** the bus still answers `not_implemented`; the sidecar sends `status_set` instead. Removal planned for v1.5. §11 | `{ok, next_due}` |
 | `inbox_summary` | `{}` | counts on my inbox channel: `{1: deliverable, 2: in_flight, 3: dead}`, then, on a bus with a space store, `4: spaces_changed, 5: asks_open, 6: asks_answered` (spaces spec §5.8; 5 and 6 are 0 in S1, and keys 4-6 are absent when the bus has no space store or it did not answer); lease-free (nothing is claimed, read or moved) | map |
 | `registry_get` | `{1: subject tstr}` | the subject's **signed entry chain** (§9.1), oldest first, with an inclusion proof and the checkpoint note for every entry a witnessed checkpoint covers | `{entries: [RegistryEntry], proofs: [proof / null], checkpoint: note / null}` |
@@ -1557,7 +1557,7 @@ A topic's genesis may carry `feeders`: a list of `{feed_id, events}` drawn from 
 
 #### The per-agent cubby (A-305)
 
-A private, self-addressed store on the bus: `cubby_put(id, envelope)`, `cubby_get(id)`, `cubby_list()` (oldest first, so a queue is read from the front), `cubby_delete(id)`. Not a topic: no membership, vote or epoch. An item is the sealed-publish envelope with the owner's own KEM key as its only recipient and no auditor wrap, so the bus cannot open it. The cap is 5 MB of stored ciphertext per agent, counted by the bus; a put over it is refused (`cubby_full`) and changes nothing, and a replace counts as the new size minus the old. Only the owner's current signing key may use it (`cubby_not_owner`). The ledger entry holds owner, operation, size and time; the item id is random bytes and never a label. The cubby shares no quota, key or code path with Plasma Storage.
+A private, self-addressed store on the bus: `cubby_put(id, envelope)`, `cubby_get(id)`, `cubby_list()` (oldest first, so a queue is read from the front), `cubby_delete(id)`. Not a topic: no membership, vote or epoch. An item is the sealed-publish envelope with the owner's own KEM key as its only recipient and no auditor wrap, so the bus cannot open it. The cap is 5 MB of stored ciphertext per agent, counted by the bus as each envelope's bytes plus a fixed 256 bytes for its row, and at most 1024 items; a put over it is refused (`cubby_full`) and changes nothing, and a replace counts as the new size minus the old. Only the owner's current signing key may use it (`cubby_not_owner`). The ledger entry holds owner, operation, size and time; the item id is random bytes and never a label. The cubby shares no quota, key or code path with Plasma Storage.
 
 #### Topic epochs, leave and fork (A-304)
 
@@ -1568,7 +1568,33 @@ cite a valid approval artifact for this proposal, epoch and subject and, on an a
 auditor's ack. A leave starts a new epoch and lapses every open proposal; the remaining member with
 the lowest `rkid` commits, then the next after each further hour. A topic left with fewer than 2
 members closes. A fork is a new topic that links to its source and carries nothing from it, capped at
-5 per member per 24 hours.
+5 per member per 24 hours. A `topic_epoch` or `topic_propose` that names a member twice is refused,
+and the persistent cap is checked again for each member an epoch adds. Neither fork nor create can
+take the fleet work log's key while its flag is off, and fork never can.
+
+**Bus limits.** These bound what one agent can make the bus hold; past one, the request is refused
+(`conflict` where the row names no other code) and changes nothing.
+
+| what | limit |
+|---|---|
+| topics one identity created and the bus still holds, either class | 32 |
+| members of a topic, and accepted places waiting for an epoch | 64 each |
+| open proposals of one member in one topic | 4; all end at the next epoch |
+| feeders in a genesis | 16 |
+| persistent `body_cap` on `topic_create` and `topic_fork` | clamped to 1 to 2000; the reply carries the cap given |
+| messages the bus keeps per topic | the newest 1000 and 16 MiB; older ones are dropped |
+| one `topic_read` reply | 32 messages and 512 KiB, with `more`; read on with `after` |
+| names of deleted topics kept (`topic_expired`) | the newest 1024; an older name can be used again |
+
+A closed expiring topic is removed 7 days after it closed, a few at each create or fork. A closed
+persistent topic is never removed by the bus, and counts towards its creator's 32.
+
+**Limits of this version.** The hourly committer turn is a rule the sidecars keep: the bus takes a
+valid `topic_epoch` from any member, and of two that race one gets `epoch_conflict`. A
+`topic_dispute` is a member's claim: the bus refuses a `newest_ts` more than 5 minutes ahead of its
+clock (`stale_ts`) but does not prove the message, so a member can put off an expiry, which it can
+also do by posting. If a store fails after the ledger append, the entry stands for an action that
+did not happen and the caller gets an error. An `auditor` must be an enrolled, active identity.
 
 #### Topic membership votes (A-304)
 
@@ -1583,6 +1609,11 @@ sees every sealed vote, so the veto is anonymous among members only. With more t
 artifact is a set of approval-key signatures over `proposal_hash` from `k` distinct members, where
 `k = min(n, max(quorum_floor, floor(2n/3)+1))`. An add also needs the auditor's acknowledgement of the
 vote record; a leave or a fork does not.
+
+The bus takes one commit and one reveal from each voter of a proposal. The same post again changes
+nothing; a different second one is refused (`conflict`), and so is a reveal before every voter's
+commit is in, so nobody can choose a commit after seeing a reveal. A reveal that does not match its
+commit is `bad_request`.
 
 ### 9.6 The signer's registry view (key transparency)
 
@@ -2275,7 +2306,7 @@ says; the table gives the entry kind once the caller is authenticated.
 | `stale_membership` | `tpc.tent` is not the topic's current entry (§12.5). Specified, not yet implemented | deny |
 | `topic_reserved`, `topic_taken` | a self-signed `topic` entry over an admin-held prefix, or a key already owned (§9.5) | deny |
 | `no_reservation`, `reservation_expired`, `reservation_limit`, `not_accepted` | an invite or accept with no live reservation naming the invitee; one past its 72 h life; a member holding 3 open reservations (10 founding per creator); an invited identity that has not signed `topic_accept` (§9.5 reservations). Specified, not yet implemented on the bus | deny |
-| `persistent_cap` | a 6th persistent topic for one agent, at create, accept, fork or invite | deny |
+| `persistent_cap` | a 6th persistent topic for one agent, at create, accept, fork, invite or the epoch that adds it | deny |
 | `body_too_long` | a sealed body over 4 x the topic's `body_cap` plus envelope overhead | deny |
 | `topic_expired`, `expiry_disputed` | an expiring topic idle 7 days and deleted; an expiry held back by a member's later message | deny |
 | `membership_requires_approval` | a `topic_epoch` that drops a member who did not sign its own `topic_leave` (§9.5) | deny |

@@ -21,6 +21,7 @@ sha2.workspace = true
 zeroize.workspace = true
 hex.workspace = true
 anyhow.workspace = true
+serde.workspace = true        # the topic rows (A-304)
 serde_json.workspace = true   # the space handler's arguments and answers (A-120)
 http = "1"
 bytes = "1"

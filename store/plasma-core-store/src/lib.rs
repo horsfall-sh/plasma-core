@@ -120,6 +120,12 @@ pub type QuiesceDecide<'a> = dyn FnMut(Option<&[u8]>, Option<&[u8]>) -> QuiesceW
 /// A-253: the decision over a status row: the stored row in, the row to store out (`None` keeps it).
 pub type StatusDecide<'a> = dyn FnMut(Option<&[u8]>) -> Option<Vec<u8>> + 'a;
 
+/// A-304: the topic rows one decision writes, by slot. `None` deletes the row.
+pub type TopicWrites = Vec<(String, Option<Vec<u8>>)>;
+
+/// A-304: the decision over the topic rows asked for, in the order they were asked for.
+pub type TopicDecide<'a> = dyn FnMut(&[Option<Vec<u8>>]) -> TopicWrites + 'a;
+
 /// The queue: inboxes, subscriptions and shared queues, with leases.
 ///
 /// Every method is atomic with respect to the others for the same channel.
@@ -129,6 +135,12 @@ pub trait QueueStore {
     async fn status_apply(&mut self, agent: &str, decide: &mut StatusDecide<'_>) -> Result<(), StoreError>;
     /// A-253: every status row, as (agent, row), ordered by agent.
     async fn status_rows(&self) -> Result<Vec<(String, Vec<u8>)>, StoreError>;
+    /// A-304: the topic rows of `slots`, in that order. Topic rows are not messages: they never
+    /// enter a queue or the ledger.
+    async fn topic_rows(&self, slots: &[String]) -> Result<Vec<Option<Vec<u8>>>, StoreError>;
+    /// A-304: read the topic rows of `slots`, ask `decide`, write what it returns, all in one
+    /// write transaction.
+    async fn topic_apply(&mut self, slots: &[String], decide: &mut TopicDecide<'_>) -> Result<(), StoreError>;
     /// A-167: the quiesce row of `slot`, if any.
     async fn quiesce_row(&self, slot: &str) -> Result<Option<Vec<u8>>, StoreError>;
     /// A-167: read the row of `slot` and the journal of `key`, ask `decide`, write what it

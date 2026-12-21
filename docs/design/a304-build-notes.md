@@ -21,6 +21,17 @@ Source: ravens relay of the six non-gating items, plus the A-236 cubby check. De
 (f) persistent_cap at invite time tells the inviter that the recipient is at 5. Confirmed as intended
     (the inviter needs to know why the invite fails).
 
+(g) State (goldcloaks review of 7bb4611e). The served bus is built anew for each request, so topics and
+    cubbies are rows in the queue store. A request reads its rows, decides, appends the ledger entry,
+    then decides again inside the write transaction. Limits: the shared book row serializes topic
+    writes; a failure, or a lost race, after the append leaves an entry for an action that did not happen.
+(h) Bounds. The numbers are in spec/protocol.md, "Topic epochs, leave and fork". The per-creator cap counts
+    topics the creator has since left, and closed persistent topics, which the bus never deletes.
+(i) Not enforced by the bus, stated as limits in the spec: the committer turn (a sidecar rule; races
+    end in `epoch_conflict`), and the truth of a dispute's `newest_ts` (only its clock skew is checked).
+(j) A page read is not one transaction with the rows before it: a message dropped from the ring in
+    between is missing from the page, never replaced by another.
+
 A-305 cubby vs A-236 Plasma Storage (D11 item 13): checked against docs/design/a236-plasma-storage.md.
 A-236 is gateway-mediated drops to RustFS with named readers, per-drop AES-256-GCM keys wrapped with P-256,
 its own classes and ledger events. The cubby is bus-held, owner-only, 5 MB, ciphertext only. They share no

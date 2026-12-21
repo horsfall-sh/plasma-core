@@ -89,6 +89,11 @@ pub fn check_epoch_change(
     proof: Proof,
     acked: bool,
 ) -> Result<Outcome, Refuse> {
+    // A member named twice would cancel a veto (its share is XORed twice) and pass the member
+    // floor alone, so a list with a duplicate is no approval of anything.
+    if after.iter().enumerate().any(|(i, m)| after[..i].contains(m)) {
+        return Err(Refuse::ApprovalInvalid);
+    }
     // No member removes another: every dropped member cites its own leave.
     for m in before {
         if !after.contains(m) && !leaves.contains(m) {
@@ -213,6 +218,17 @@ mod tests {
             check_epoch_change(&b, &a, &[], Proof::Valid, true),
             Ok(Outcome::Accepted)
         );
+    }
+
+    #[test]
+    fn a_member_named_twice_is_refused() {
+        // with a valid proof and an ack, and also where nothing is added
+        for after in [&[A, B, C, C][..], &[A, B, B], &[A, A]] {
+            assert_eq!(
+                check_epoch_change(&[A, B], after, &[B], Proof::Valid, true),
+                Err(Refuse::ApprovalInvalid)
+            );
+        }
     }
 
     #[test]

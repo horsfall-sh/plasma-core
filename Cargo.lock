@@ -2054,6 +2054,7 @@ dependencies = [
  "plasma-core-crypto",
  "plasma-core-proto",
  "plasma-core-store",
+ "serde",
  "serde_json",
  "sha2",
  "spin-sdk",

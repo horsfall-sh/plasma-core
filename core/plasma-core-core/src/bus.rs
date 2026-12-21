@@ -314,8 +314,8 @@ pub struct Bus<Q, B, P, L, C, R> {
     /// the registry it stays as constructed, empty, which refuses every audited send. Tests
     /// without an `audit_key` entry set it through `set_audit_akids_for_test` (testkit only).
     pub(crate) audit_akids: Vec<[u8; 16]>,
-    /// A-304/A-305: topics and cubbies, held in memory (see `topics.rs`).
-    pub(crate) topics: crate::topics::TopicBook,
+    /// A-304: the work-log topic flag, read once at start (see `topics.rs`).
+    pub(crate) worklog_on: bool,
 }
 
 /// Deterministic key of the stored response for an accepted send (exact retries return it).
@@ -794,7 +794,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             ledger_kid,
             salt_key,
             audit_akids: vec![],
-            topics: crate::topics::TopicBook::new(std::env::var(plasma_core_proto::worklog::FLAG_ENV).ok().as_deref()),
+            worklog_on: crate::topics::worklog_on(|k| std::env::var(k).ok()),
         }
     }
 
@@ -1798,21 +1798,89 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         Response::result(Value::Map(vec![(int(1), Value::Bool(true))]))
     }
 
-    /// A-304/A-305 `topic_op`: one topic or cubby action. A refusal is a `deny` entry with the
-    /// rule's §15 code; an accepted action is one `registry` entry naming the action and no content.
+    /// A-304/A-305 `topic_op`: one topic or cubby action over the topic rows of the store, so the
+    /// next request, on another bus instance, sees it. A refusal is a `deny` entry with the rule's
+    /// §15 code; an accepted action is one `registry` entry naming the action (and for a cubby the
+    /// item's size) and no content. The entry is written before the rows change.
     async fn topic_op(&mut self, auth: &Authenticated<'_>, action: &str, params: &[u8], now: i64) -> Response {
-        match self.topics.run(&auth.caller, action, params, now) {
-            Err((code, detail)) => self.deny(auth, code, &detail, now).await,
-            Ok(fields) => {
-                let label = action.to_string();
-                if let Err(r) = self
-                    .append(now, Ev::Registry, &auth.caller, "ok", |e| e.labels = vec![label])
-                    .await
-                {
-                    return r;
+        use crate::topics;
+        let unreadable = |d: String| Response::error("store_unavailable", &d, Some(1));
+        let env = topics::Env {
+            worklog_on: self.worklog_on,
+            auditor_ok: topics::auditor(action, params).is_none_or(|a| {
+                let active = plasma_core_proto::validate::IdentityStatus::Active;
+                self.view().subjects.iter().any(|s| s.id == a && s.status == active)
+            }),
+        };
+        let slots = topics::slots(&auth.caller, action, params);
+        let rows = match self.queue.topic_rows(&slots).await {
+            Ok(r) => r,
+            Err(e) => return store_err(e),
+        };
+        let first = match topics::step(env, &auth.caller, action, params, now, &rows) {
+            Ok(s) => s,
+            Err(d) => return unreadable(d),
+        };
+        let accepted = first.done.is_ok();
+        let mut done = first.done;
+        if let Ok(fields) = done {
+            let fields = if action == "topic_read" {
+                let page = match self.queue.topic_rows(&first.fetch).await {
+                    Ok(r) => r,
+                    Err(e) => return store_err(e),
+                };
+                match topics::with_messages(fields, &page) {
+                    Ok(f) => f,
+                    Err(d) => return unreadable(d),
                 }
-                Response::result(Value::Map(vec![(int(1), Value::Bool(true)), (int(2), fields)]))
+            } else {
+                fields
+            };
+            let (label, size) = (action.to_string(), first.entry.map(|e| e.size));
+            if let Err(r) = self
+                .append(now, Ev::Registry, &auth.caller, "ok", |e| {
+                    e.labels = vec![label];
+                    e.blen = size;
+                })
+                .await
+            {
+                return r;
             }
+            done = Ok(fields);
+        }
+        if !first.writes.is_empty() {
+            // decided again over the rows as they are inside the write transaction: another
+            // request may have changed them since the read above
+            let mut again = None;
+            let applied = self
+                .queue
+                .topic_apply(
+                    &slots,
+                    &mut |rows| match topics::step(env, &auth.caller, action, params, now, rows) {
+                        Ok(s) => {
+                            let writes = if s.done.is_ok() == accepted { s.writes } else { vec![] };
+                            again = Some(Ok(s.done));
+                            writes
+                        }
+                        Err(d) => {
+                            again = Some(Err(d));
+                            vec![]
+                        }
+                    },
+                )
+                .await;
+            if let Err(e) = applied {
+                return store_err(e);
+            }
+            match again {
+                Some(Ok(d)) => done = d,
+                Some(Err(d)) => return unreadable(d),
+                None => return unreadable("the topic rows were not decided".to_string()),
+            }
+        }
+        match done {
+            Err((code, detail)) => self.deny(auth, code, &detail, now).await,
+            Ok(fields) => Response::result(Value::Map(vec![(int(1), Value::Bool(true)), (int(2), fields)])),
         }
     }
 
@@ -12696,10 +12764,27 @@ mod tests {
             .unwrap_or_else(|| panic!("no field {name} in {r:?}"))
     }
 
-    /// Drives `topic_op` on one bus, one fresh nonce per request, and records which of the
-    /// `BUS_LEVEL_CODES` it has seen refused.
+    /// The served bus is built anew for every request, over the stores (`serve` in lib.rs): so is
+    /// this one. Nothing but the stores, the config and the flag is carried over.
+    fn reopened(old: TestBus) -> TestBus {
+        let on = old.worklog_on;
+        let stores = (
+            old.queue,
+            old.blobs,
+            old.payloads,
+            old.ledger,
+            old.counters,
+            old.registry,
+        );
+        let mut new = Bus::new(old.cfg, old.ledger_key, stores);
+        new.worklog_on = on;
+        new
+    }
+
+    /// Drives `topic_op`, a new bus over the same stores and one fresh nonce per request, and
+    /// records which of the `BUS_LEVEL_CODES` it has seen refused.
     struct Drv {
-        bus: TestBus,
+        bus: Option<TestBus>,
         n: u8,
         hit: std::collections::BTreeSet<String>,
     }
@@ -12707,7 +12792,7 @@ mod tests {
     impl Drv {
         fn new(bus: TestBus) -> Drv {
             Drv {
-                bus,
+                bus: Some(bus),
                 n: 0,
                 hit: Default::default(),
             }
@@ -12723,7 +12808,10 @@ mod tests {
                 params: buf,
             };
             let req = request(id, args, self.n, now);
-            self.bus.handle("topic_op", &req, now, "192.0.2.1").await
+            let mut bus = reopened(self.bus.take().expect("a bus"));
+            let r = bus.handle("topic_op", &req, now, "192.0.2.1").await;
+            self.bus = Some(bus);
+            r
         }
 
         async fn ok(&mut self, id: &Id, action: &str, params: Vec<(&str, Value)>, now: i64) -> Response {
@@ -13313,11 +13401,294 @@ mod tests {
             d.no("not_member", &c, "topic_read", vec![("key", tx("chat.one"))], now)
                 .await;
             // each accepted action left one registry entry naming the action and no content
-            let log = entries(&d.bus).await;
+            let log = entries(d.bus.as_ref().expect("a bus")).await;
             assert!(
                 log.iter()
                     .any(|e| e.outcome == "ok" && e.labels.iter().any(|l| l == "topic_post"))
             );
+        });
+    }
+
+    fn create(key: &str, class: &str) -> Vec<(&'static str, Value)> {
+        vec![("key", tx(key)), ("class", tx(class))]
+    }
+
+    /// `who` holds a place in `key` that `by` reserved, not yet a member.
+    async fn accepted(d: &mut Drv, by_: &Id, who: &Id, key: &str, now: i64) {
+        let reserve = vec![("key", tx(key)), ("invitee", tx(who.name))];
+        let r = d.ok(by_, "topic_reserve", reserve, now).await;
+        let rid = field(&r, "reservation_id");
+        d.ok(
+            who,
+            "topic_accept",
+            vec![("key", tx(key)), ("reservation_id", rid)],
+            now,
+        )
+        .await;
+    }
+
+    /// goldcloaks 1: topics and cubbies live in the stores, not in one bus instance.
+    #[test]
+    fn topics_and_cubbies_outlive_the_bus_instance() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let topic = |action: &str, p: Vec<(&str, Value)>| {
+                let map = Value::Map(p.into_iter().map(|(k, v)| (tx(k), v)).collect());
+                let mut params = Vec::new();
+                ciborium::into_writer(&map, &mut params).unwrap();
+                Args::Topic {
+                    action: action.to_string(),
+                    params,
+                }
+            };
+            let mut one = bus(&[&a]).await;
+            for (n, args) in [
+                topic("topic_create", create("t.kept", "persistent")),
+                topic(
+                    "topic_post",
+                    vec![("key", tx("t.kept")), ("body", by(b"hi")), ("ts", un(T0 as u64))],
+                ),
+                topic("cubby_put", vec![("id", by(&[1; 16])), ("body", by(b"sealed"))]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = one
+                    .handle("topic_op", &request(&a, args, n as u8 + 1, T0), T0, "192.0.2.1")
+                    .await;
+                assert!(r.ok, "{r:?}");
+            }
+            let mut two = reopened(one);
+            let read = request(&a, topic("topic_read", vec![("key", tx("t.kept"))]), 11, T0);
+            let r = two.handle("topic_op", &read, T0, "192.0.2.1").await;
+            let Value::Array(msgs) = field(&r, "messages") else {
+                panic!("{r:?}")
+            };
+            assert_eq!(msgs.len(), 1);
+            let get = request(&a, topic("cubby_get", vec![("id", by(&[1; 16]))]), 12, T0);
+            let r = two.handle("topic_op", &get, T0, "192.0.2.1").await;
+            assert_eq!(field(&r, "body"), by(b"sealed"));
+        });
+    }
+
+    /// goldcloaks 2: the work-log key is never forked to, flag off or on; it is created with the
+    /// flag on only.
+    #[test]
+    fn the_worklog_key_is_not_forked_to() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let mut d = Drv::new(bus(&[&a]).await);
+            d.ok(&a, "topic_create", create("t.src", "persistent"), T0).await;
+            let fork = || vec![("key", tx("t.src")), ("new_key", tx("fleet.worklog"))];
+            for on in [false, true] {
+                d.bus.as_mut().expect("a bus").worklog_on = on;
+                d.no("topic_reserved", &a, "topic_fork", fork(), T0).await;
+            }
+            let r = d.ok(&a, "topic_create", vec![("key", tx("fleet.worklog"))], T0).await;
+            assert_eq!(field(&r, "body_cap"), un(140));
+        });
+    }
+
+    /// goldcloaks 3 and 4: `after` names each member once, and the veto takes one post per voter
+    /// per phase, reveals only once every commit is in.
+    #[test]
+    fn the_vote_takes_one_post_per_voter_and_phase() {
+        block_on(async {
+            let (a, b, c) = (ident("alice", 1), ident("bob", 2), ident("carol", 3));
+            let mut d = Drv::new(bus(&[&a, &b, &c]).await);
+            let key = "t.vote";
+            d.pair(&a, &b, key, T0).await;
+            accepted(&mut d, &a, &c, key, T0).await;
+            let twice = names(&["alice", "bob", "carol", "carol"]);
+            let all = names(&["alice", "bob", "carol"]);
+            let p = vec![("key", tx(key)), ("after", twice.clone())];
+            d.no("bad_request", &a, "topic_propose", p, T0).await;
+            let p = vec![("key", tx(key)), ("after", all.clone())];
+            let r = d.ok(&a, "topic_propose", p, T0).await;
+            let id = field(&r, "proposal");
+            for who in [&a, &b] {
+                let p = vec![("key", tx(key)), ("proposal", id.clone())];
+                d.ok(who, "topic_vote_record", p, T0).await;
+            }
+            let x = [5u8; 16];
+            let good = plasma_core_proto::topic_vote::veto_commit(&x);
+            let other = plasma_core_proto::topic_vote::veto_commit(&[6; 16]);
+            let post = |phase: &'static str, v: &[u8]| vec![("key", tx(key)), ("proposal", id.clone()), (phase, by(v))];
+            d.no("conflict", &b, "topic_vote", post("reveal", &x), T0).await;
+            d.ok(&a, "topic_vote", post("commit", &good), T0).await;
+            d.no("conflict", &a, "topic_vote", post("reveal", &x), T0).await;
+            d.no("conflict", &a, "topic_vote", post("commit", &other), T0).await;
+            // the same post again changes nothing
+            d.ok(&a, "topic_vote", post("commit", &good), T0).await;
+            d.ok(&b, "topic_vote", post("commit", &good), T0).await;
+            d.no("bad_request", &a, "topic_vote", post("reveal", &[6; 16]), T0)
+                .await;
+            d.ok(&a, "topic_vote", post("reveal", &x), T0).await;
+            d.no("conflict", &a, "topic_vote", post("commit", &other), T0).await;
+            d.ok(&b, "topic_vote", post("reveal", &x), T0).await;
+            let ep = |after: &Value| {
+                vec![
+                    ("key", tx(key)),
+                    ("n", un(3)),
+                    ("after", after.clone()),
+                    ("proposal", id.clone()),
+                ]
+            };
+            d.no("bad_request", &a, "topic_epoch", ep(&twice), T0).await;
+            d.ok(&a, "topic_epoch", ep(&all), T0).await;
+            // the proposal ended with its epoch
+            d.no("stale_epoch", &a, "topic_vote", post("reveal", &x), T0).await;
+        });
+    }
+
+    /// goldcloaks 5, and the dispute's clock skew.
+    #[test]
+    fn a_post_in_the_grace_voids_the_expiry() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let mut d = Drv::new(bus(&[&a]).await);
+            let key = || vec![("key", tx("x.live"))];
+            d.ok(&a, "topic_create", create("x.live", "expiring"), T0).await;
+            let due = T0 + 8 * 86_400;
+            d.ok(&a, "topic_expire", key(), due).await;
+            let ahead = |s: i64| vec![("key", tx("x.live")), ("newest_ts", un((due + s) as u64))];
+            d.no("stale_ts", &a, "topic_dispute", ahead(301), due).await;
+            let post = vec![
+                ("key", tx("x.live")),
+                ("body", by(b"still here")),
+                ("ts", un(due as u64 + 10)),
+            ];
+            d.ok(&a, "topic_post", post, due + 10).await;
+            d.no("conflict", &a, "topic_dispute", ahead(0), due + 10).await;
+            d.no("conflict", &a, "topic_expire_run", key(), due + 3700).await;
+            d.no("conflict", &a, "topic_expire", key(), due + 3700).await;
+            let r = d.ok(&a, "topic_read", key(), due + 3700).await;
+            let Value::Array(msgs) = field(&r, "messages") else {
+                panic!("{r:?}")
+            };
+            assert_eq!(msgs.len(), 1);
+        });
+    }
+
+    /// goldcloaks 6: an identity that joined others since it accepted is over the cap at the epoch.
+    #[test]
+    fn the_persistent_cap_holds_at_the_epoch_change() {
+        block_on(async {
+            let (a, b) = (ident("alice", 1), ident("bob", 2));
+            let mut d = Drv::new(bus(&[&a, &b]).await);
+            d.ok(&a, "topic_create", create("t.cap", "persistent"), T0).await;
+            accepted(&mut d, &a, &b, "t.cap", T0).await;
+            for k in ["b.1", "b.2", "b.3", "b.4", "b.5"] {
+                d.ok(&b, "topic_create", create(k, "persistent"), T0).await;
+            }
+            let after = || names(&["alice", "bob"]);
+            d.ok(&a, "topic_propose", vec![("key", tx("t.cap")), ("after", after())], T0)
+                .await;
+            let named = || vec![("key", tx("t.cap")), ("proposal", un(0))];
+            d.ok(&a, "topic_vote_record", named(), T0).await;
+            let x = [0u8; 16];
+            let mut vote = named();
+            vote.push(("commit", by(&plasma_core_proto::topic_vote::veto_commit(&x))));
+            vote.push(("reveal", by(&x)));
+            d.ok(&a, "topic_vote", vote, T0).await;
+            let mut ep = named();
+            ep.push(("n", un(2)));
+            ep.push(("after", after()));
+            d.no("persistent_cap", &a, "topic_epoch", ep, T0).await;
+        });
+    }
+
+    /// goldcloaks 7: topics per creator and proposals per member are bounded, and a read is a page.
+    #[test]
+    fn topics_proposals_and_reads_are_bounded() {
+        block_on(async {
+            let (a, b) = (ident("alice", 1), ident("bob", 2));
+            let mut d = Drv::new(bus(&[&a, &b]).await);
+            for i in 0..crate::topics::TOPICS_PER_CREATOR_MAX {
+                d.ok(&a, "topic_create", create(&format!("x.n{i}"), "expiring"), T0)
+                    .await;
+            }
+            d.no("conflict", &a, "topic_create", create("x.over", "expiring"), T0)
+                .await;
+            // the cap is the creator's own
+            d.ok(&b, "topic_create", create("x.over", "expiring"), T0).await;
+            let propose = || vec![("key", tx("x.n0")), ("after", names(&["alice"]))];
+            for _ in 0..crate::topics::PROPOSALS_PER_MEMBER_MAX {
+                d.ok(&a, "topic_propose", propose(), T0).await;
+            }
+            d.no("conflict", &a, "topic_propose", propose(), T0).await;
+            let page = crate::topics::READ_MESSAGES_MAX as u64;
+            for _ in 0..=page {
+                let post = vec![("key", tx("x.n0")), ("body", by(b"m")), ("ts", un(T0 as u64))];
+                d.ok(&a, "topic_post", post, T0).await;
+            }
+            for (after, n, more) in [(0, page, true), (page, 1, false)] {
+                let r = d
+                    .ok(&a, "topic_read", vec![("key", tx("x.n0")), ("after", un(after))], T0)
+                    .await;
+                let Value::Array(msgs) = field(&r, "messages") else {
+                    panic!("{r:?}")
+                };
+                assert_eq!((msgs.len() as u64, field(&r, "more")), (n, Value::Bool(more)));
+            }
+        });
+    }
+
+    /// goldcloaks 8 and 10, and the clamp: a `feed` that is no map, an auditor who is not enrolled
+    /// and a body cap out of bounds.
+    #[test]
+    fn a_malformed_feed_an_unknown_auditor_and_a_large_cap() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let mut d = Drv::new(bus(&[&a]).await);
+            let with = |k: &str, name: &'static str, v: Value| {
+                let mut p = create(k, "persistent");
+                p.push((name, v));
+                p
+            };
+            d.no(
+                "bad_request",
+                &a,
+                "topic_create",
+                with("t.a", "auditor", tx("nobody")),
+                T0,
+            )
+            .await;
+            for (k, asked, given) in [("t.big", 1_000_000, 2000), ("t.zero", 0, 1)] {
+                let r = d.ok(&a, "topic_create", with(k, "body_cap", un(asked)), T0).await;
+                assert_eq!(field(&r, "body_cap"), un(given));
+            }
+            let post = vec![
+                ("key", tx("t.big")),
+                ("body", by(b"m")),
+                ("ts", un(T0 as u64)),
+                ("feed", tx("bot")),
+            ];
+            d.no("bad_request", &a, "topic_post", post, T0).await;
+        });
+    }
+
+    /// goldcloaks 9: a cubby entry carries the size, and a row that does not decode is no empty book.
+    #[test]
+    fn a_cubby_entry_has_its_size_and_a_broken_row_is_not_an_empty_one() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let mut d = Drv::new(bus(&[&a]).await);
+            d.ok(&a, "cubby_put", vec![("id", by(&[1; 16])), ("body", by(b"four"))], T0)
+                .await;
+            let log = entries(d.bus.as_ref().expect("a bus")).await;
+            let e = log
+                .iter()
+                .find(|e| e.labels.iter().any(|l| l == "cubby_put"))
+                .expect("an entry");
+            assert_eq!((e.actor.as_str(), e.ts, e.blen), ("alice", T0, Some(260)));
+            d.ok(&a, "topic_create", create("t.x", "persistent"), T0).await;
+            let q = &mut d.bus.as_mut().expect("a bus").queue;
+            q.topic_apply(&[], &mut |_| vec![("book".to_string(), Some(vec![0xff]))])
+                .await
+                .unwrap();
+            d.no("store_unavailable", &a, "topic_create", create("t.y", "persistent"), T0)
+                .await;
         });
     }
 }

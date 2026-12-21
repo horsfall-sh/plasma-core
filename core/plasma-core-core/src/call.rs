@@ -1291,8 +1291,10 @@ mod tests {
         fn record_step(txn: &[u8; 16], rec: &StepRecord) -> ();
         fn nonce_once(sender: &str, nonce: &[u8; 16], now: i64, ttl_s: i64) -> bool;
         fn status_apply(agent: &str, decide: &mut plasma_core_store::StatusDecide<'_>) -> ();
+        fn topic_apply(slots: &[String], decide: &mut plasma_core_store::TopicDecide<'_>) -> ();
         fn quiesce_apply(slot: &str, key: &str, decide: &mut plasma_core_store::QuiesceDecide<'_>) -> ();
         ref:
+        fn topic_rows(slots: &[String]) -> Vec<Option<Vec<u8>>>;
         fn quiesce_row(slot: &str) -> Option<Vec<u8>>;
         fn status_rows() -> Vec<(String, Vec<u8>)>;
         fn peek(channel: &str, max: usize, now: i64) -> Vec<MsgId>;
@@ -1407,6 +1409,50 @@ mod tests {
                     );
                 }
             }
+        })
+    }
+
+    /// A-304: a `topic_create` answered with an error changed nothing, whichever store op failed:
+    /// the same create then succeeds, which it would not if the key had been taken.
+    #[test]
+    fn a_topic_action_that_failed_in_a_store_changed_nothing() {
+        block_on(async {
+            let create = |fx: &mut FaultyFx| {
+                let map = Value::Map(vec![
+                    (Value::Text("key".into()), Value::Text("t.sweep".into())),
+                    (Value::Text("class".into()), Value::Text("persistent".into())),
+                ]);
+                let mut params = Vec::new();
+                ciborium::into_writer(&map, &mut params).unwrap();
+                fx.nonce += 1;
+                let args = Args::Topic {
+                    action: "topic_create".into(),
+                    params,
+                };
+                testkit::request(fx.bus_id, &fx.alice, args, fx.nonce, T0 + 1)
+            };
+            let (mut at, mut failed) = (0, 0);
+            loop {
+                let trip = Trip::default();
+                let mut fx = faulty_fx(&trip).await;
+                let req = create(&mut fx);
+                trip.arm(at, false);
+                let r = fx.bus.handle("topic_op", &req, T0 + 1, "t").await;
+                if trip.seen() <= at {
+                    assert!(r.ok, "no op failed: {r:?}");
+                    break;
+                }
+                if !r.ok {
+                    failed += 1;
+                    trip.arm(usize::MAX, false);
+                    let req = create(&mut fx);
+                    let r = fx.bus.handle("topic_op", &req, T0 + 1, "t").await;
+                    assert!(r.ok, "op {at} failed and left something behind: {r:?}");
+                }
+                at += 1;
+            }
+            // at least the rows' read, the ledger append and the write
+            assert!(failed >= 3, "{failed} of {at}");
         })
     }
 

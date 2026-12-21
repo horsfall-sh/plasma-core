@@ -23,6 +23,7 @@ fn rec(sender: &str, step: u64, seq: u64, prev: Option<Hash>, msg_id: MsgId, rcp
 }
 
 pub async fn queue<S: QueueStore>(mut s: S) -> Result<(), String> {
+    topics(&mut s).await?;
     let e = |m: &str| -> String { m.to_string() };
     // enqueue is idempotent; claim is FIFO and bounded
     s.enqueue("inbox:a", id(1), 100).await.map_err(|x| x.to_string())?;
@@ -1045,6 +1046,49 @@ pub async fn counter<S: CounterStore>(mut s: S) -> Result<(), String> {
 
 /// F4 (§8.5): `strikes` versus `delivery`, `hold`, and the two dead-letter rules. Only a backend
 /// with F4 support runs this (mem, Turso, spin); the others keep the trait defaults.
+/// A-304: the topic rows. A read answers in the order asked, more slots than one statement takes;
+/// `topic_apply` hands the decision the same rows and writes, replaces and deletes what it says.
+async fn topics<S: QueueStore>(s: &mut S) -> Result<(), String> {
+    let m = |x: StoreError| x.to_string();
+    let slots: Vec<String> = (0..250).map(|i| format!("log/t/{i}")).collect();
+    if s.topic_rows(&slots).await.map_err(m)? != vec![None; 250] {
+        return Err("topics: an unwritten slot must read as none".into());
+    }
+    if !s.topic_rows(&[]).await.map_err(m)?.is_empty() {
+        return Err("topics: no slots, no rows".into());
+    }
+    let all: Vec<_> = slots
+        .iter()
+        .map(|k| (k.clone(), Some(k.clone().into_bytes())))
+        .collect();
+    s.topic_apply(&[], &mut |_| all.clone()).await.map_err(m)?;
+    // asked for out of order, with one unknown slot among them
+    let ask = ["log/t/249", "log/t/x", "log/t/0"].map(String::from);
+    let want = vec![Some(b"log/t/249".to_vec()), None, Some(b"log/t/0".to_vec())];
+    if s.topic_rows(&ask).await.map_err(m)? != want {
+        return Err("topics: rows must come back in the order asked".into());
+    }
+    let mut seen = Vec::new();
+    s.topic_apply(&ask, &mut |rows| {
+        seen = rows.to_vec();
+        vec![(ask[0].clone(), None), (ask[2].clone(), Some(b"new".to_vec()))]
+    })
+    .await
+    .map_err(m)?;
+    if seen != want {
+        return Err("topics: the decision must see the rows a read sees".into());
+    }
+    if s.topic_rows(&ask).await.map_err(m)? != vec![None, None, Some(b"new".to_vec())] {
+        return Err("topics: a decision replaces and deletes".into());
+    }
+    let gone: Vec<_> = slots.iter().map(|k| (k.clone(), None)).collect();
+    s.topic_apply(&[], &mut |_| gone.clone()).await.map_err(m)?;
+    if s.topic_rows(&slots).await.map_err(m)? != vec![None; 250] {
+        return Err("topics: every row deleted".into());
+    }
+    Ok(())
+}
+
 pub async fn queue_f4<S: QueueStore>(mut s: S) -> Result<(), String> {
     let ch = "inbox:h";
     let m = |x: StoreError| x.to_string();

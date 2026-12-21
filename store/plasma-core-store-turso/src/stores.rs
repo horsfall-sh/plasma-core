@@ -245,7 +245,71 @@ impl TursoQueue {
     }
 }
 
+/// A-304: the most topic slots one statement names.
+const TOPIC_SLOTS_PER_READ: usize = 100;
+
+/// A-304: `n` numbered topic keys for an `IN (…)` list.
+fn topic_marks(n: usize) -> String {
+    (1..=n)
+        .map(|i| format!("'topic_' || ?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A-304: the topic rows of `slots`, in that order.
+async fn topic_read(c: &Connection, slots: &[String]) -> Result<Vec<Option<Vec<u8>>>, StoreError> {
+    let mut found = std::collections::BTreeMap::new();
+    for part in slots.chunks(TOPIC_SLOTS_PER_READ) {
+        let sql = format!("SELECT key, value FROM meta WHERE key IN ({})", topic_marks(part.len()));
+        let names = part.iter().map(|s| Value::Text(s.clone())).collect();
+        for r in rows(c, &sql, names).await? {
+            found.insert(text(&r, 0)?, blob(&r, 1)?);
+        }
+    }
+    Ok(slots
+        .iter()
+        .map(|s| found.get(&format!("topic_{s}")).cloned())
+        .collect())
+}
+
 impl QueueStore for TursoQueue {
+    async fn topic_rows(&self, slots: &[String]) -> Result<Vec<Option<Vec<u8>>>, StoreError> {
+        topic_read(&self.0, slots).await
+    }
+
+    async fn topic_apply(&mut self, slots: &[String], decide: &mut TopicDecide<'_>) -> Result<(), StoreError> {
+        let tx = Tx::begin(&self.0).await?;
+        let done = async {
+            let read = topic_read(&self.0, slots).await?;
+            let mut gone = Vec::new();
+            for (slot, row) in decide(&read) {
+                let Some(b) = row else {
+                    gone.push(Value::Text(slot));
+                    continue;
+                };
+                exec(
+                    &self.0,
+                    "INSERT INTO meta(key, value) VALUES ('topic_' || ?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    vec![Value::Text(slot), Value::Blob(b)],
+                )
+                .await?;
+            }
+            for part in gone.chunks(TOPIC_SLOTS_PER_READ) {
+                let sql = format!("DELETE FROM meta WHERE key IN ({})", topic_marks(part.len()));
+                exec(&self.0, &sql, part.to_vec()).await?;
+            }
+            Ok::<(), StoreError>(())
+        }
+        .await;
+        match done {
+            Ok(()) => tx.commit().await,
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
     async fn status_apply(&mut self, agent: &str, decide: &mut StatusDecide<'_>) -> Result<(), StoreError> {
         let tx = Tx::begin(&self.0).await?;
         let done = async {

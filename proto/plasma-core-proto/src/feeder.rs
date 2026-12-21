@@ -16,7 +16,7 @@ pub const RATE_WINDOW_SECS: i64 = 3600;
 pub const LINE_PREFIX: &str = "[feed] ";
 
 /// The closed event list. A new kind is a protocol change, not a config string.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     Sent,
     Done,
@@ -65,7 +65,7 @@ impl Refuse {
 }
 
 /// One genesis entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Feeder {
     pub feed_id: String,
     pub events: Vec<Event>,
