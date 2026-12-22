@@ -1435,6 +1435,7 @@ mod tests {
             loop {
                 let trip = Trip::default();
                 let mut fx = faulty_fx(&trip).await;
+                fx.bus.cfg.topics_enabled = true;
                 let req = create(&mut fx);
                 trip.arm(at, false);
                 let r = fx.bus.handle("topic_op", &req, T0 + 1, "t").await;

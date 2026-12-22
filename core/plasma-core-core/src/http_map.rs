@@ -44,6 +44,7 @@ pub const VARS: &[&str] = &[
     "read_timer_s",
     "audit_mode",
     "hold_enabled",
+    "topics_enabled",
     "audit_canary",
     "slot",
     "info_token",
@@ -207,6 +208,17 @@ where
             ));
         }
     };
+    // A-304: `topic_op` answers `not_implemented` until this is `true`; read as `hold_enabled` is
+    cfg.topics_enabled = match optional("topics_enabled", read("topics_enabled").await)?.trim() {
+        "" | "false" => false,
+        "true" => true,
+        other => {
+            return Err(config_invalid(
+                "topics_enabled",
+                format!("{other:?} is not true or false"),
+            ));
+        }
+    };
     // §6.4: the agents whose signers frame while `audit_mode = accept`; comma-separated
     cfg.audit_canary = list(&optional("audit_canary", read("audit_canary").await)?)
         .into_iter()
@@ -323,6 +335,7 @@ mod tests {
         ("read_timer_s", "62"),
         ("audit_mode", "off"),
         ("hold_enabled", "true"),
+        ("topics_enabled", "true"),
         ("audit_canary", "erin, frank"),
         ("slot", "blue"),
         ("info_token", "info-secret-token\n"),
@@ -395,6 +408,7 @@ mod tests {
         assert_eq!((c.tick_period_s, c.ack_timer_s, c.read_timer_s), (0, 61, 62));
         assert!(matches!(c.audit_mode, AuditMode::Off));
         assert!(c.hold_enabled, "the F4 cutover gate loads");
+        assert!(c.topics_enabled, "the topics switch loads");
         assert_eq!(
             c.audit_canary.iter().map(String::as_str).collect::<Vec<_>>(),
             ["erin", "frank"]
@@ -422,6 +436,7 @@ mod tests {
             (want.tick_period_s, want.ack_timer_s, want.read_timer_s)
         );
         assert!(matches!(c.audit_mode, AuditMode::Off));
+        assert!(!c.topics_enabled, "unset topics_enabled is off");
         assert!(d.info_token.is_none(), "unset info_token fails closed");
     }
 
@@ -480,6 +495,7 @@ mod tests {
             ("tick_period_s", "x"),
             ("audit_readers", "erin"),
             ("audit_mode", "of"),
+            ("topics_enabled", "1"),
             ("info_token", "has space"),
         ] {
             let set: Vec<_> = ALL.iter().map(|&(k, v)| (k, if k == name { bad } else { v })).collect();

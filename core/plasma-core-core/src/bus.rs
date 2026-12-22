@@ -47,6 +47,9 @@ pub struct Config {
     /// F4 cutover gate: `hold` answers `not_implemented` (v5.2 behaviour) until this is set.
     /// Flipped last, after every ledger verifier is on v5.3 (contract v5.3 note, protocol.md).
     pub hold_enabled: bool,
+    /// A-304: `topic_op` refuses every topic and cubby action with `not_implemented` until this is
+    /// set. The work-log flag opens one topic key and does nothing without it.
+    pub topics_enabled: bool,
     /// `entry_hash` of the `admins` bootstrap entry (§9.4), pinned in deployment config.
     pub bootstrap_pin: [u8; 32],
     /// Identities allowed to call `ledger_get` and `checkpoint_put` (§10.3). Empty admits nobody.
@@ -191,6 +194,7 @@ impl Config {
             max_deliveries: 5,
             dead_after_s: 86_400,
             hold_enabled: false,
+            topics_enabled: false,
             bootstrap_pin,
             auditors: vec![],
             switchers: vec![],
@@ -1804,6 +1808,12 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
     /// item's size) and no content. The entry is written before the rows change.
     async fn topic_op(&mut self, auth: &Authenticated<'_>, action: &str, params: &[u8], now: i64) -> Response {
         use crate::topics;
+        // the switch comes before any read of a topic row: off, no topic or cubby state is touched
+        if !self.cfg.topics_enabled {
+            return self
+                .deny(auth, "not_implemented", "topics are not enabled on this bus", now)
+                .await;
+        }
         let unreadable = |d: String| Response::error("store_unavailable", &d, Some(1));
         let env = topics::Env {
             worklog_on: self.worklog_on,
@@ -12802,7 +12812,9 @@ mod tests {
     }
 
     impl Drv {
-        fn new(bus: TestBus) -> Drv {
+        /// Over `bus` with the topics switch on.
+        fn new(mut bus: TestBus) -> Drv {
+            bus.cfg.topics_enabled = true;
             Drv {
                 bus: Some(bus),
                 n: 0,
@@ -13454,6 +13466,7 @@ mod tests {
                 }
             };
             let mut one = bus(&[&a]).await;
+            one.cfg.topics_enabled = true;
             for (n, args) in [
                 topic("topic_create", create("t.kept", "persistent")),
                 topic(
@@ -13624,6 +13637,165 @@ mod tests {
             vote.push(("commit", by(&commit("t.bind", 1, 1, &list, &a, &x))));
             vote.push(("reveal", by(&x)));
             d.ok(&a, "topic_vote", vote, T0).await;
+        });
+    }
+
+    /// The bus over the same stores as `serve` (lib.rs) builds it for a request: the config is what
+    /// `load_config` makes of the deployment's variables, with `topics_enabled` set to `switch` or
+    /// left unset.
+    async fn configured(old: TestBus, switch: Option<&str>) -> TestBus {
+        use crate::http_map::{VarError, load_config};
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let pin = hex(&old.cfg.bootstrap_pin);
+        let key = hex(&old.ledger_key.to_bytes());
+        let d = load_config(|name| {
+            let v = match name {
+                "bus_id" => Some(BUS),
+                "bootstrap_pin" => Some(pin.as_str()),
+                "ledger_key" => Some(key.as_str()),
+                "tick_period_s" => Some("0"),
+                "topics_enabled" => switch,
+                _ => None,
+            };
+            std::future::ready(v.map(str::to_string).ok_or(VarError::Undefined))
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let mut cfg = d.cfg;
+        cfg.bootstrap_exempt = old.cfg.bootstrap_exempt.clone();
+        let mut new = reopened(old);
+        new.cfg = cfg;
+        new
+    }
+
+    /// Every action `topic_op` knows.
+    const TOPIC_ACTIONS: [&str; 19] = [
+        "topic_create",
+        "topic_reserve",
+        "topic_accept",
+        "topic_post",
+        "topic_read",
+        "topic_leave",
+        "topic_propose",
+        "topic_vote_record",
+        "topic_vote",
+        "topic_audit_ack",
+        "topic_epoch",
+        "topic_fork",
+        "topic_expire",
+        "topic_dispute",
+        "topic_expire_run",
+        "cubby_put",
+        "cubby_get",
+        "cubby_list",
+        "cubby_delete",
+    ];
+
+    fn topic_args(action: &str, p: Vec<(&str, Value)>) -> Args {
+        let map = Value::Map(p.into_iter().map(|(k, v)| (tx(k), v)).collect());
+        let mut params = Vec::new();
+        ciborium::into_writer(&map, &mut params).unwrap();
+        Args::Topic {
+            action: action.to_string(),
+            params,
+        }
+    }
+
+    /// The switch, through the served path: unset or `false`, every topic and cubby action is
+    /// refused, the work-log flag changes nothing, and what is stored stays as it was.
+    #[test]
+    fn topics_off_refuses_every_topic_and_cubby_action() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let mut b = configured(bus(&[&a]).await, Some("true")).await;
+            let mut n = 0u8;
+            let mut req = |args: Args| {
+                n += 1;
+                request(&a, args, n, T0)
+            };
+            // state from a time when the switch was on
+            let r = req(topic_args("topic_create", create("t.kept", "persistent")));
+            assert!(b.handle("topic_op", &r, T0, "192.0.2.1").await.ok);
+            let put = |body: &[u8]| topic_args("cubby_put", vec![("id", by(&[1; 16])), ("body", by(body))]);
+            let r = req(put(b"kept"));
+            assert!(b.handle("topic_op", &r, T0, "192.0.2.1").await.ok);
+            for switch in [None, Some(""), Some("false")] {
+                for action in TOPIC_ACTIONS {
+                    b = configured(b, switch).await;
+                    b.worklog_on = true;
+                    let args = match action {
+                        "cubby_put" => put(b"changed"),
+                        "cubby_get" | "cubby_delete" => topic_args(action, vec![("id", by(&[1; 16]))]),
+                        "topic_create" => topic_args(action, create("fleet.worklog", "persistent")),
+                        _ => topic_args(action, vec![("key", tx("t.kept"))]),
+                    };
+                    let r = b.handle("topic_op", &req(args), T0, "192.0.2.1").await;
+                    refused_with(&r, "not_implemented");
+                }
+            }
+            // each refusal is an authenticated deny in the ledger; none is an accepted action
+            let log = entries(&b).await;
+            let ok = log
+                .iter()
+                .filter(|e| e.outcome == "ok" && e.labels.iter().any(|l| TOPIC_ACTIONS.contains(&l.as_str())));
+            assert_eq!(ok.count(), 2);
+            // on again: the topic is there, empty, and the cubby item is unchanged
+            b = configured(b, Some("true")).await;
+            let r = b
+                .handle(
+                    "topic_op",
+                    &req(topic_args("topic_read", vec![("key", tx("t.kept"))])),
+                    T0,
+                    "192.0.2.1",
+                )
+                .await;
+            assert_eq!(field(&r, "messages"), Value::Array(vec![]));
+            let r = b
+                .handle(
+                    "topic_op",
+                    &req(topic_args("cubby_get", vec![("id", by(&[1; 16]))])),
+                    T0,
+                    "192.0.2.1",
+                )
+                .await;
+            assert_eq!(field(&r, "body"), by(b"kept"));
+            let r = b
+                .handle(
+                    "topic_op",
+                    &req(topic_args("topic_read", vec![("key", tx("fleet.worklog"))])),
+                    T0,
+                    "192.0.2.1",
+                )
+                .await;
+            refused_with(&r, "unknown_topic");
+        });
+    }
+
+    /// `topics_enabled = true` in the deployment config: topics and cubbies work.
+    #[test]
+    fn topics_on_works() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let mut b = bus(&[&a]).await;
+            for (n, args) in [
+                topic_args("topic_create", create("t.on", "persistent")),
+                topic_args(
+                    "topic_post",
+                    vec![("key", tx("t.on")), ("body", by(b"hi")), ("ts", un(T0 as u64))],
+                ),
+                topic_args("topic_read", vec![("key", tx("t.on"))]),
+                topic_args("cubby_put", vec![("id", by(&[1; 16])), ("body", by(b"sealed"))]),
+                topic_args("cubby_list", vec![]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                b = configured(b, Some("true")).await;
+                let r = b
+                    .handle("topic_op", &request(&a, args, n as u8 + 1, T0), T0, "192.0.2.1")
+                    .await;
+                assert!(r.ok, "{r:?}");
+            }
         });
     }
 

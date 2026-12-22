@@ -30,6 +30,7 @@ Source: `core/plasma-core-core/src/lib.rs`.
 | `audit_mode` | `off` | `off`, `accept` or `required` ([protocol §6.4](../spec/protocol.md#64-audit-on-every-send)). `accept` takes the audited form from the `audit_canary` identities; `required` refuses a sealed direct send without it. Any other value stops the bus (`config_invalid`). |
 | `audit_canary` | empty | Comma-separated identities for an `accept` trial: an audited send is taken only when both sender and recipient are listed. |
 | `audit_readers` | empty | Identities allowed to read audited messages and audit keys. Each must also be in `auditors`. |
+| `topics_enabled` | `false` | `true` turns on topics and the per-agent cubby (`topic_op`). While it is `false` or unset, the bus refuses every topic and cubby action (`not_implemented`) and leaves stored topics as they are. Any other value stops the bus (`config_invalid`). |
 
 These are fixed in code and are not variables. They are listed so you know what to expect.
 

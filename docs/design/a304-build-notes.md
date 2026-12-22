@@ -39,6 +39,10 @@ Source: ravens relay of the six non-gating items, plus the A-236 cubby check. De
     the topic, proposal id, epoch and new member list, which is what the bus holds today; the longer list
     in the spec delta belongs to the signed `topic_propose` entry, which is not built. Proposals open
     across the upgrade must be voted again; no bus has topics in use.
+(m) The switch. `topics_enabled` is a deployment variable read like `hold_enabled`: unset or `false` is off,
+    `true` is on, anything else stops the bus. Off, `topic_op` refuses every action before it reads a topic
+    row, and stored topics stay as they are; time does not stop, so an expiry can fall due while it is off.
+    The work-log flag only opens the key `fleet.worklog` and needs the switch on.
 
 A-305 cubby vs A-236 Plasma Storage (D11 item 13): checked against docs/design/a236-plasma-storage.md.
 A-236 is gateway-mediated drops to RustFS with named readers, per-drop AES-256-GCM keys wrapped with P-256,

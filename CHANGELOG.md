@@ -10,6 +10,11 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+### Added
+
+- `topics_enabled`: the bus side of topics and the per-agent cubby (`topic_op`) is off unless this
+  deployment variable is `true`.
+
 ### Changed
 
 - Licence is AGPL-3.0-only (LICENSE, NOTICE, manifests, SPDX headers, CLA template, licence
