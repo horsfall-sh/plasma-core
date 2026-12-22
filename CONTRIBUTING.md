@@ -98,6 +98,8 @@ was will be asked to update it.
 
 ## The release gate
 
+How a version is chosen, tagged and published is in [RELEASING.md](RELEASING.md).
+
 `./ci.sh` is the gate a release must pass. It first checks the environment and exits **70**
 (not run, nothing judged) when a tool is missing, listing every missing tool at once.
 

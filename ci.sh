@@ -140,6 +140,10 @@ ws_version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)".*/\
 for t in $(git tag --points-at HEAD 'v*' 2>/dev/null); do
   [ "${t}" = "v${ws_version}" ] || { echo "ci: tag ${t} does not match Cargo.toml version ${ws_version}" >&2; false; }
 done
+gate "release check (ci/release-check.sh)"
+# The check runs at publication (RELEASING.md), against the remote published to. Here only its
+# tests run, so it cannot rot unused.
+ci/release-check-test.sh
 gate "fmt"
 cargo fmt --all -- --check
 gate "fmt: console UI"

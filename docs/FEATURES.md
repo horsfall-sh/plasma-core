@@ -191,4 +191,5 @@ script test is matched as a whole word on a line that is not a comment.
 | Feature | Status | Evidence | Notes |
 |---|---|---|---|
 | Published test vectors with canaries that must fail | IMPLEMENTED | `proto/plasma-core-proto/tests/vectors.rs::canary_vectors_all_verify_red`, `crypto/plasma-core-crypto/tests/vectors.rs::primitive_rfc_vectors` | |
+| A publication is refused when its version is already tagged or has no changelog entry | IMPLEMENTED | `ci/release-check-test.sh::a version tagged on the remote is refused` | The check is run by hand before the tag; `RELEASING.md`. |
 | Requirement-to-test matrix | PARTIAL | `conformance/matrix.md` | Kept by hand; nothing checks its rows against the tests. |

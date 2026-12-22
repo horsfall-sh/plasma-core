@@ -14,6 +14,8 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 - `topics_enabled`: the bus side of topics and the per-agent cubby (`topic_op`) is off unless this
   deployment variable is `true`.
+- `RELEASING.md`: the publication rules, and `ci/release-check.sh`, which refuses a version that
+  is already tagged or has no changelog entry.
 
 ### Changed
 
