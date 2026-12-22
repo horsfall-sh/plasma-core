@@ -50,6 +50,8 @@ cases() {
                                                            t "a version with no changelog entry is refused" 1 "$d"
   d=$(mk "$s"); sed -i 's/ - 2026-01-02//' "$d/repo/CHANGELOG.md"; commit "$d"
                                                            t "an entry without a date is refused" 1 "$d"
+  d=$(mk "$s"); sed -i 's/ - 2026-01-02/ - TBD/' "$d/repo/CHANGELOG.md"; commit "$d"
+                                                           t "an entry with a placeholder for its date is refused" 1 "$d"
   d=$(mk "$s"); sed -i '/^- a change$/d' "$d/repo/CHANGELOG.md"; commit "$d"
                                                            t "an entry without items is refused" 1 "$d"
   d=$(mk "$s"); sed -i 's/ - 2026-01-02//' "$d/repo/CHANGELOG.md"; commit "$d"
