@@ -19,7 +19,8 @@ default, no signature change against the public 1.3.0.
 
 - Topics and a private per-agent store, the cubby, on the bus side (`topic_op`), with work-log
   feeders and a registry `approval_key`. Off unless the deployment variable `topics_enabled` is
-  `true`. No sidecar tool uses them yet.
+  `true`. The bus serves topics, but no client uses them yet: the sidecar, its MCP tools and the
+  other programs in this repository never send `topic_op`.
 - `memory/`: the memory server, a Spin component backed by Redis, with deploy examples.
 - `agent-toolkit/`: hooks, settings, skills and role files for running agents on the bus, with a
   leak-lint tool and pre-receive gate.

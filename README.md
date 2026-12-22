@@ -82,7 +82,7 @@ These are built and tested in this repository.
 ### Not built yet
 
 - Subscriptions and shared work queues (`subscribe` answers `not_implemented`). The bus side of topics is built but
-  off by default (`topics_enabled`), and no sidecar tool uses it yet.
+  off by default (`topics_enabled`). The bus serves topics, but no client uses them yet.
 - Check-ins on the bus (`checkin` returns `not_implemented`).
 - Attestation plugins, encrypting key files with a KEK, and the sidecar `on_item` hook.
 - A retention and legal-hold API.
@@ -115,7 +115,8 @@ Version 1.4.0-rc.1 is a pre-release: a release candidate for 1.4.0, not the fina
 
 - the licence is AGPL-3.0-only (see [Licence](#licence));
 - the repository includes the [memory server](memory/README.md) and the [agent toolkit](agent-toolkit/README.md);
-- the bus side of topics and a private per-agent store (the cubby) is built, and off by default.
+- the bus side of topics and a private per-agent store (the cubby) is built, and off by default; no client uses
+  them yet.
 
 The wire version is unchanged: the additions are additive, and no signature changed from the public 1.3.0.
 The [changelog](CHANGELOG.md) has the details. This is early software. The wire format, the HTTP API and the MCP tools may change between releases.
