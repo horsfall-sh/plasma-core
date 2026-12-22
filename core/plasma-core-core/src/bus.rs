@@ -4106,6 +4106,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             } else {
                 None
             };
+            // A-282: taken now, `p` borrows the envelope that moves into the message
+            let snd = p.header.snd.clone();
             let Ok(message) = (Message { envelope, body }).encode() else {
                 unbuildable.push(*id);
                 continue;
@@ -4139,7 +4141,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 break;
             }
             size += item_size;
-            senders.push((*id, p.header.snd));
+            senders.push((*id, snd));
             built.push((*id, message_v, index, proof));
         }
         // built and unbuildable together are exactly the entries looked at: a prefix of the
