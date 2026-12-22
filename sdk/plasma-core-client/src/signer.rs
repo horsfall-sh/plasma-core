@@ -297,6 +297,8 @@ pub struct SendReceipt {
     pub index: Option<u64>,
     /// `acked_by_bus` or `queued`.
     pub state: &'static str,
+    /// A-282: what waits between us and the recipient, as of this send, without it.
+    pub pair: Option<String>,
 }
 
 /// What a restart found and did (client-api §4.2).
@@ -410,11 +412,11 @@ enum Posted {
     Acked {
         msg_id: [u8; 32],
         index: u64,
+        /// The bus's pair counts, as sent.
+        pair: Option<Value>,
     },
     /// Still `pending`: the bus is unreachable or busy, and `flush` will carry it.
-    Queued {
-        msg_id: [u8; 32],
-    },
+    Queued { msg_id: [u8; 32] },
 }
 
 /// plasma-core-core's default lease, until Stage 1a returns it in the pickup response.
@@ -1037,6 +1039,11 @@ impl<L: BusLink> Signer<L> {
         self.refuse_if_halted()?;
         let (txn, step, seq) = (header.txn, header.step, header.seq);
         let payload = header.encode()?;
+        // whom the pair line names
+        let peer = match &header.rcp {
+            Rcp::Inbox(to) => to.clone(),
+            Rcp::Topic(_) => String::new(),
+        };
 
         self.journal.reserve(&txn, step, now)?;
         let (id, envelope) = match self.sign_and_persist(&txn, step, seq, &payload, body, now) {
@@ -1066,12 +1073,13 @@ impl<L: BusLink> Signer<L> {
             true,
         )?;
         Ok(match posted {
-            Posted::Acked { msg_id, index } => SendReceipt {
+            Posted::Acked { msg_id, index, pair } => SendReceipt {
                 msg_id,
                 txn,
                 step,
                 index: Some(index),
                 state: ACKED_BY_BUS,
+                pair: pair.and_then(|c| crate::pairs::line(&peer, &c)),
             },
             Posted::Queued { msg_id } => SendReceipt {
                 msg_id,
@@ -1079,6 +1087,7 @@ impl<L: BusLink> Signer<L> {
                 step,
                 index: None,
                 state: QUEUED,
+                pair: None,
             },
         })
     }
@@ -2107,6 +2116,7 @@ impl<L: BusLink> Signer<L> {
         Ok(Posted::Acked {
             msg_id: s.msg_id,
             index,
+            pair: bus::field(m, 5).cloned(),
         })
     }
 
@@ -2466,6 +2476,7 @@ impl<L: BusLink> Signer<L> {
             return Err(Error::Bus(bus::Error::Reply("pickup has no items".into())));
         };
         let items = items.clone();
+        self.note_pairs(&crate::pairs::from_pickup(&m), now);
         // S0.4 clock measurement: `lease_until` is the bus clock at the claim plus the lease,
         // so `lease_until − lease_s − local midpoint` is the offset. Only a short call with no
         // wait is used, because a long poll moves the claim away from the midpoint.
@@ -2512,6 +2523,23 @@ impl<L: BusLink> Signer<L> {
         }
         self.annotate(&mut out.items, false)?;
         Ok(out)
+    }
+
+    /// A-282: keep this pickup's pair lines for `summary`. A reading aid: a journal that cannot
+    /// take it does not fail the pickup.
+    fn note_pairs(&mut self, lines: &[(String, String)], now: i64) {
+        let kept = if lines.is_empty() {
+            self.journal.delete_meta(crate::pairs::META_KEY).map(|_| ())
+        } else {
+            let mut b = Vec::new();
+            match ciborium::ser::into_writer(&(now, lines), &mut b) {
+                Ok(()) => self.journal.set_meta(crate::pairs::META_KEY, &b),
+                Err(_) => Ok(()),
+            }
+        };
+        if let Err(e) = kept {
+            self.health.journal_trouble = Some((now, "note_pairs", e.to_string()));
+        }
     }
 
     /// Fill in the S0.4 timing facts of items about to be shown: the clock, the dead limit,

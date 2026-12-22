@@ -826,8 +826,8 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 
 | op | args | effect | response |
 |---|---|---|---|
-| `send` | the Message map itself, `{1: Envelope, 2: body?}` (§5), not wrapped | validate (§7.4), enqueue to `rcp`, ledger `send` | `{msg_id, accepted_at, index}` (`index`: the `send` ledger entry's `i`, §10.1) |
-| `pickup` | `{1: channel tstr, 2: max uint ≤ 16, 3: wait_ms uint ≤ 30000}` | atomic claim with lease (§8.5); the caller **MUST** own the channel (`not_holder`) | `{items: [{msg_id, delivery, lease_until, Message, index, proof?}], next: bool, checkpoint: note / null}` (`proof`: inclusion proof of the `send` entry against the witnessed checkpoint returned as `checkpoint`, once one covers it, §10.2) |
+| `send` | the Message map itself, `{1: Envelope, 2: body?}` (§5), not wrapped | validate (§7.4), enqueue to `rcp`, ledger `send` | `{msg_id, accepted_at, index, counts?}` (`index`: the `send` ledger entry's `i`, §10.1; `counts`, key 5: the pair counter, §8.5; absent for a `receipt`, when the counts cannot be worked out, and on a retry answered from the ledger) |
+| `pickup` | `{1: channel tstr, 2: max uint ≤ 16, 3: wait_ms uint ≤ 30000}` | atomic claim with lease (§8.5); the caller **MUST** own the channel (`not_holder`) | `{items: [{msg_id, delivery, lease_until, Message, index, proof?}], next: bool, checkpoint: note / null, pairs?: [[peer tstr, counts]]}` (`pairs`, key 4: the caller's pairs with something to report, §8.5, absent when there are none; `proof`: inclusion proof of the `send` entry against the witnessed checkpoint returned as `checkpoint`, once one covers it, §10.2) |
 | `ack` | `{1: channel tstr, 2: msg_id, 3: delivery uint}` | delete if caller holds it on this channel at this delivery (§8.5) | `{ok}` |
 | `nack` | `{1: channel tstr, 2: msg_id, 3: delivery, 4: reason tstr}` | release the lease early, redeliver later to the same channel | `{ok}` |
 | `hold` | `{1: channel tstr, 2: msg_id, 3: delivery uint}` | the claimant has the entry journaled and is still processing it: reset its strikes and renew its lease (§8.5); same checks as `ack` | `{ok, lease_until}` (`lease_until`: uint, unix seconds) |
@@ -1179,6 +1179,21 @@ A `send` for a `(txn, step)` that is already taken with a **different** `msg_id`
   subscription entry belongs to one subscriber. A shared work queue (version 1.x) delivers
   each entry to exactly one member at a time; failover to another member happens only after
   `3 × lease_s` and is a ledger event (`failover`).
+
+- **Pair counter.** A reading aid on top of delivery, never a gate on it. For each pair of
+  identities the bus keeps one small record of the inbox messages between them (times and a
+  try count, no content) and each side's last send. `counts` is `[waiting, in_progress,
+  expired, oldest_waiting_s / null]`, over both directions, without the message being sent:
+  `waiting`, accepted and never claimed; `in_progress`, claimed at least once and not acked;
+  `expired`, past a dead-letter limit since the caller's own previous send to that peer,
+  whether or not the entry has been moved yet (on a first send, every one still recorded);
+  `oldest_waiting_s`, the age of the oldest waiting one. A message its recipient answered with
+  a `reply`, or acked, is in none of them. A freeze-held message is waiting. A `receipt` is not
+  counted. A caller is told only about its own pairs. A store fault leaves the counts out or
+  stale and fails no call. Messages accepted before the counter existed are not counted.
+  A record is kept for 7 days after its message was acked or passed its limit; of the acked and
+  answered ones at most 50 per direction, and at most 512 records per pair and 64 peers per
+  identity, so the counts of a pair busier than that are a floor.
 
 Processing is **exactly-once by the client**: the signer journals each delivery and the agent
 acks after processing; a redelivery with the same `msg_id` is recognised by the journal

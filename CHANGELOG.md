@@ -10,6 +10,15 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+### Added
+
+- A pair counter. A send's result says what waits between the sender and the recipient:
+  `bob: 2 waiting, 1 in progress, 3 expired since your last send, oldest waiting 5 h`. The
+  summary shows the same line for every peer with something to report, with the age of the
+  reading. Counts and ages only; an answered message is in none of them. Additive on the wire:
+  an older client ignores it, and an older bus answers without it. Messages sent before the bus
+  is updated are not counted.
+
 ### Changed
 
 - The sidecar renews the lease on every message its agent has not finished (`hold`): seen or not,

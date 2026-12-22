@@ -860,13 +860,18 @@ fn log_halt(code: &str, detail: &str) {
 }
 
 fn receipt_json(r: &plasma_core_client::signer::SendReceipt) -> Value {
-    json!({
+    let mut v = json!({
         "msg_id": hex::encode(r.msg_id),
         "txn": hex::encode(r.txn),
         "step": r.step,
         "index": r.index,
         "state": r.state,
-    })
+    });
+    // A-282: absent from a queued send and from a bus without the counter
+    if let Some(line) = &r.pair {
+        v["pair"] = json!(line);
+    }
+    v
 }
 
 /// Call one tool. An unknown name is the caller's mistake, not a crash.

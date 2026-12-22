@@ -63,6 +63,12 @@ fn fetch(msg: MsgId, offset: u64, max_bytes: u32) -> Chunk  // one bounded slice
 fn done(msg: MsgId) -> ()                     // marks processed; the sidecar acks the bus
 fn defer(msg: MsgId, reason: &str) -> ()      // nack: redeliver later to me
 fn summary() -> Summary                       // pending, in-flight, owed replies, hand-offs where I am next
+//   SendReceipt and Summary carry the pair counter (protocol §8.5) as one line per peer:
+//   `bob: 2 waiting, 1 in progress, 3 expired since your last send, oldest waiting 5 h`.
+//   The send's line is as of that send, without it; a queued send has none. `summary` shows
+//   the last `pickup`'s reading with its age (`pairs: [{peer, line, age_s}]`), and only peers
+//   with something to report. It makes no bus call. The words are the client's: the bus
+//   answers counts only, so nothing a peer wrote can reach the line.
 
 // transactions
 fn txn_open(kind: &str, refs: Refs) -> TxnId

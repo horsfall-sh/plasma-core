@@ -11,6 +11,7 @@
 //! `not_implemented` until M5.
 
 use crate::call::{Forward, NoForward};
+use crate::pairs;
 use crate::quiesce::{self, Journal, Row, Slot, Who};
 use crate::refusals::{self, Source};
 use crate::space_call::NoSpaces;
@@ -3617,11 +3618,28 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Ok(i) => i,
             Err(r) => return r,
         };
+        // A-282: the pair's record, before a release below looks for it. Best effort: without
+        // it the send still succeeds, with no counts in its result.
+        let sent = pairs::Sent {
+            from: &h.snd,
+            to: rcp,
+            id: plan.msg_id,
+            dead_at: (!held).then(|| self.dead_at(h, now)),
+            answers: h.reply_to.filter(|_| h.kind == plasma_core_proto::Kind::Reply),
+        };
+        // a §8.8 receipt is the client's own traffic, not a message the agent sent
+        let counts = match h.kind {
+            plasma_core_proto::Kind::Receipt => None,
+            _ => pairs::on_send(&mut self.queue, sent, now, self.cfg.max_deliveries).await,
+        };
         let mut result = vec![
             (int(1), bytes(&plan.msg_id)),
             (int(2), int(now as i128)),
             (int(3), int(index as i128)),
         ];
+        if let Some(c) = counts {
+            result.push((int(5), c.to_value()));
+        }
         if held {
             // a thaw may have cleared the switch between this send's check and its hold
             // append, after its last look at the list: then this send releases itself.
@@ -3970,6 +3988,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             .await
             .map_err(store_err)?;
         if moved {
+            pairs::update(&mut self.queue, &h.snd, rcp, |p| p.released(&id, dead_at)).await;
             let (peer, txn, step, seq) = (h.rcp.to_string(), h.txn, h.step, h.seq);
             self.append(now, Ev::Send, &h.snd, "released", |e| {
                 e.peer = Some(peer);
@@ -4025,10 +4044,12 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 Ok(s) => s,
                 Err(e) => return store_err(e),
             };
-            if let Some(snd) = snd
-                && let Err(r) = self.notice(&snd, "dead", id, now).await
-            {
-                return r;
+            if let Some(snd) = snd {
+                let max = self.cfg.max_deliveries;
+                pairs::update(&mut self.queue, &snd, &auth.caller, |p| p.cleared(&id, now, max)).await;
+                if let Err(r) = self.notice(&snd, "dead", id, now).await {
+                    return r;
+                }
             }
             if let Err(e) = self.watch_done(&id).await {
                 return store_err(e);
@@ -4055,6 +4076,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         // (msg_id, message, index, proof), in claim order
         let mut built: Vec<([u8; 32], Value, Value, Value)> = Vec::new();
         let mut unbuildable: Vec<[u8; 32]> = Vec::new();
+        // A-282: who sent each built item, for the pair's record
+        let mut senders: Vec<([u8; 32], String)> = Vec::new();
         let (mut size, mut capped) = (0usize, false);
         for id in &peeked {
             let envelope = match self.blobs.get(id).await {
@@ -4115,6 +4138,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 break;
             }
             size += item_size;
+            senders.push((*id, p.header.snd));
             built.push((*id, message_v, index, proof));
         }
         // built and unbuildable together are exactly the entries looked at: a prefix of the
@@ -4128,6 +4152,21 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Ok(c) => c,
             Err(e) => return store_err(e),
         };
+        // one row write per sender, however many of its messages this pickup took
+        let mut by_sender: std::collections::BTreeMap<&str, Vec<([u8; 32], i64)>> = Default::default();
+        for c in &claimed {
+            if let Some((_, snd)) = senders.iter().find(|(id, _)| *id == c.msg_id) {
+                by_sender.entry(snd).or_default().push((c.msg_id, c.lease_until));
+            }
+        }
+        for (snd, got) in by_sender {
+            pairs::update(&mut self.queue, snd, &auth.caller, |p| {
+                for (id, lease_until) in &got {
+                    p.picked(id, *lease_until, now);
+                }
+            })
+            .await;
+        }
         let mut items = Vec::new();
         for c in &claimed {
             // an id another pickup took between the peek and the claim is simply not in `claimed`
@@ -4193,14 +4232,24 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             items.push(Value::Map(item));
         }
         let more = capped || more_after_claim(self.queue.stats(&ch, now).await);
-        Response::result(Value::Map(vec![
+        let mut result = vec![
             (int(1), Value::Array(items)),
             (int(2), Value::Bool(more)),
             (
                 int(3),
                 tree.map(|(_, note, _)| Value::Text(note)).unwrap_or(Value::Null),
             ),
-        ]))
+        ];
+        // A-282: the caller's pairs with something to report, for its summary
+        let lines = pairs::lines(&self.queue, &auth.caller, now, self.cfg.max_deliveries).await;
+        if !lines.is_empty() {
+            let lines = lines
+                .into_iter()
+                .map(|(peer, c)| Value::Array(vec![Value::Text(peer), c.to_value()]))
+                .collect();
+            result.push((int(4), Value::Array(lines)));
+        }
+        Response::result(Value::Map(result))
     }
 
     async fn ack(&mut self, auth: &Authenticated<'_>, request: &[u8], now: i64) -> Response {
@@ -4236,6 +4285,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         if let Err(e) = self.watch_done(msg_id).await {
             return store_err(e);
         }
+        self.pair_change(msg_id, &auth.caller, |p| p.done(msg_id, now)).await;
         self.ledgered_request(auth, request, now, Ev::Ack, &ch, Some(*msg_id))
             .await
     }
@@ -4273,6 +4323,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
         if let Err(e) = self.watch_done(msg_id).await {
             return store_err(e);
         }
+        self.pair_change(msg_id, &auth.caller, |p| p.put_off(msg_id, now)).await;
         self.ledgered_request(auth, request, now, Ev::Nack, &ch, Some(*msg_id))
             .await
     }
@@ -4312,6 +4363,8 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
                 };
             }
         };
+        self.pair_change(msg_id, &auth.caller, |p| p.held(msg_id, held.lease_until))
+            .await;
         // pair review 4fd6727f (a): ledger first, then mark. The flag is set only once `hold` is in
         // the ledger, so a failed append is retried as a first hold, and a failed mark answers
         // store_unavailable rather than ok (a retry ledgers again; a repeat is legal, §8.5).
@@ -4330,6 +4383,14 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             (int(1), Value::Bool(true)),
             (int(2), int(held.lease_until as i128)),
         ]))
+    }
+
+    /// A-282: change the record of the pair a message in `rcp`'s inbox belongs to. Best
+    /// effort: a fault leaves the counts stale, never fails the call that made the change.
+    async fn pair_change(&mut self, id: &[u8; 32], rcp: &str, change: impl Fn(&mut pairs::Pair)) {
+        if let Ok(Some(snd)) = self.sender_of(id).await {
+            pairs::update(&mut self.queue, &snd, rcp, change).await;
+        }
     }
 
     /// §8.5 rule 2: an inbox entry is dead-lettered by age `dead_after` from `now` (its send, or

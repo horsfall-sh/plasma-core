@@ -205,6 +205,9 @@ or a context compaction.
 - `undelivered`: sends that asked for a receipt and passed their deadline without one.
 - `items`: metadata for open items. Each has `msg_id`, `from`, `kind`, `txn`, `step`,
   `state`, `received_at`, `deadline`, `due_in` and `delivery`.
+- `pairs`: for each peer with something waiting, in progress or expired between you, `peer`,
+  `line` (the same words as the send result's `pair`) and `age_s`, how old the reading is. It is
+  read at the last pickup. Absent when there is nothing to report.
 
 ```json
 { "new": 1, "in_flight": 0, "urgent": 0, "replies_owed": [], "bus_reachable": true,
@@ -300,8 +303,14 @@ one conversation per peer pair.
 **Returns:**
 
 ```json
-{ "msg_id": "c81a...07", "txn": "4a7d...0b", "step": 1, "index": 1207, "state": "acked_by_bus" }
+{ "msg_id": "c81a...07", "txn": "4a7d...0b", "step": 1, "index": 1207, "state": "acked_by_bus",
+  "pair": "bob: 2 waiting, 1 in progress, 3 expired since your last send, oldest waiting 5 h" }
 ```
+
+`pair` says what waits between you and the recipient, both directions, without this message:
+never picked up, picked up and not marked done, and expired since your own previous send to that
+peer. An answered message is in none of them. It is absent from a queued send and from a bus
+that does not count.
 
 `state` is `acked_by_bus` when the bus accepted the message, or `queued` when it could not
 be reached. A queued message is already signed and saved to the outbox, and it is resent
