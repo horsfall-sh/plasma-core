@@ -1,6 +1,6 @@
 {
   "file": "envelope/noncanonical.json",
-  "generator": "plasma-core-crypto 1.3.0 examples/gen-vectors",
+  "generator": "plasma-core-crypto 1.4.0-rc.1 examples/gen-vectors",
   "suite": "plasma-core/1",
   "vectors": [
     {

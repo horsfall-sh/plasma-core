@@ -10,10 +10,27 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+## [1.4.0-rc.1] - 2026-12-22
+
+A release candidate for 1.4.0. Wire version unchanged: additive since 1.3.0, topics off by
+default, no signature change against the public 1.3.0.
+
 ### Added
 
-- `topics_enabled`: the bus side of topics and the per-agent cubby (`topic_op`) is off unless this
-  deployment variable is `true`.
+- Topics and a private per-agent store, the cubby, on the bus side (`topic_op`), with work-log
+  feeders and a registry `approval_key`. Off unless the deployment variable `topics_enabled` is
+  `true`. No sidecar tool uses them yet.
+- `memory/`: the memory server, a Spin component backed by Redis, with deploy examples.
+- `agent-toolkit/`: hooks, settings, skills and role files for running agents on the bus, with a
+  leak-lint tool and pre-receive gate.
+- The deployment audit: `audit_mode` `accept` and `required`, off by default. Audit reads
+  (`audit_get`, `audit_window`; MCP tools `bus_audit_get`, `bus_audit_window`,
+  `bus_audit_key_get`) for the identities in `audit_readers`, each read ledgered first.
+- Import of earlier history under seal (`audit_import_put`, `audit_import_seal`;
+  `tools/plasma-core-import`).
+- `plasma-core-smoke audit-enrol`, and `--gen-master` for the offline auditor key tool.
+- `docs/FEATURES.md`, the feature list, with a check in `ci.sh`.
+- Documentation-only examples in `docs/examples/`, and the knowledge store in `knowledge/`.
 - `RELEASING.md`: the publication rules, and `ci/release-check.sh`, which refuses a version that
   is already tagged or has no changelog entry.
 
@@ -21,6 +38,16 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 - Licence is AGPL-3.0-only (LICENSE, NOTICE, manifests, SPDX headers, CLA template, licence
   gates). No code behaviour change.
+- `GET /v1/info` needs a bearer token, the new secret variable `info_token`. While it is empty or
+  unset the bus answers 401 to everyone. `bus-upgrade` sends the token.
+
+### Fixed
+
+- plasma-agent: a symlinked config is refused, the home directory is read-only, patch size and
+  the wall-clock time of a model call are capped, and git timeouts and error output are handled.
+- The registry roster rejects reserved subjects and bounds the input it decodes.
+- Fixes to the sidecar, the store server and descriptor passing, and recall now fails closed
+  when a fetch fails.
 
 ## [1.3.0] - 2026-12-14
 

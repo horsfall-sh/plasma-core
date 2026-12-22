@@ -18,6 +18,11 @@ A publication is any push of new release content to the public repository. Each 
 
 MAJOR is the wire version (see [CHANGELOG.md](CHANGELOG.md)); a test holds the two equal.
 
+## Wording
+
+Commit messages and pages on `integration/next` say "the maintainer" and "a reviewer", not the
+name of a person or an agent. The licence files keep the licensor's name.
+
 ## A published tag is permanent
 
 A published tag never moves, is never deleted and its version is never used again. A bad
