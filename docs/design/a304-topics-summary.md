@@ -70,7 +70,7 @@ sequenceDiagram
    had; an idle or offline member blocks an add until it leaves; the auditor key is the one
    point of trust for vote privacy, and the auditor can stall adds; a snapshot is a member's
    word, not proof.
-5. **Ruled by James on 2026-12-20:** (a) no member is ever evicted (persistent and expiring topics, above); (b) the approval
+5. **Ruled by the operator on 2026-12-20:** (a) no member is ever evicted (persistent and expiring topics, above); (b) the approval
    key is derived from the identity key, so only that identity can recover it, and an admin cannot replace it; if the
    identity key is stolen, so is the approval key, and rotating the identity rotates it. Still open: a 30-day offline prune
    for persistent topics (a musing, not designed).

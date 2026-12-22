@@ -1829,7 +1829,7 @@ pub fn verify_subject_chain(
                     .as_ref()
                     .map(|k| k.kid)
                     .ok_or_else(|| Error::header("approval_key: no signing key"))?;
-                // ADR 0002-00 (red-keep note b): a new version only follows an identity-key
+                // ADR 0002-00 (security review note b): a new version only follows an identity-key
                 // rotation, so the signing key must differ from the one that signed the last
                 // approval_key. The registry still cannot check the derivation itself.
                 if st.approval.as_ref().is_some_and(|p| p.signed_by == signer) {

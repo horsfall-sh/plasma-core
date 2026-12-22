@@ -1,6 +1,6 @@
-# A-304 build notes (folded in from red-keep's round-3 review, no new design round)
+# A-304 build notes (folded in from the round-3 security review, no new design round)
 
-Source: ravens relay of the six non-gating items, plus the A-236 cubby check. Design sha 1296233f.
+Source: relay of the six non-gating items, plus the A-236 cubby check. Design sha 1296233f.
 
 (a) Vote record re-seal (D8/D4). A re-sealed topic_vote_record MUST carry the same proposal_hash,
     voter and ballot hash already posted. It replaces only the record hash, once. It is never a
@@ -21,7 +21,7 @@ Source: ravens relay of the six non-gating items, plus the A-236 cubby check. De
 (f) persistent_cap at invite time tells the inviter that the recipient is at 5. Confirmed as intended
     (the inviter needs to know why the invite fails).
 
-(g) State (goldcloaks review of 7bb4611e). The served bus is built anew for each request, so topics and
+(g) State (QA review of 7bb4611e). The served bus is built anew for each request, so topics and
     cubbies are rows in the queue store. A request reads its rows, decides, appends the ledger entry,
     then decides again inside the write transaction. Limits: the shared book row serializes topic
     writes; a failure, or a lost race, after the append leaves an entry for an action that did not happen.
@@ -33,7 +33,7 @@ Source: ravens relay of the six non-gating items, plus the A-236 cubby check. De
     between is missing from the page, never replaced by another.
 (k) Three statements join the store server's allowlist (read, write and delete of `topic_` rows in `meta`).
     A store server older than this build refuses them, so it is upgraded before a bus that uses topics.
-(l) Veto binding (red-keep's note on c8bd06e6). The commit was `H(x)`, so a voter could post the vetoer's
+(l) Veto binding (security review note on c8bd06e6). The commit was `H(x)`, so a voter could post the vetoer's
     commit and later its reveal, and the two cancelled. The commit now covers the topic, the proposal hash
     and the voter's id, and the bus refuses a commit equal to another voter's. `proposal_hash` here covers
     the topic, proposal id, epoch and new member list, which is what the bus holds today; the longer list

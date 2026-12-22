@@ -139,7 +139,7 @@ flood an inbox.
 
 New registry role: **approval key** (`approval_key`, subject = identity). Ed25519 in version 1
 with a `suite` field so a hybrid PQ signature can replace it when that FEATURES.md row lands.
-**Round 3 (James, 2026-12-20): the approval key is recoverable only by its own identity.** It is
+**Round 3 (operator ruling, 2026-12-20): the approval key is recoverable only by its own identity.** It is
 **derived from the identity key**, with a fixed label and a key version, and is never the identity key itself:
 
 ```
@@ -272,7 +272,7 @@ takes that back.
 **Who commits.** The leaver cannot commit its own exit without holding the group's attention,
 so after a `topic_leave` the lowest `rkid` among remaining members commits;
 if it does not within 1 hour, the next does. The first accepted commit wins (`epoch_conflict`
-for the others). **No member is ever evicted for idleness, in any class** (James, 2026-12-20; §D13): an idle member stays in
+for the others). **No member is ever evicted for idleness, in any class** (operator ruling, 2026-12-20; §D13): an idle member stays in
 the electorate until it leaves. A revoked identity is refused by the bus (it receives nothing new)
 and stays a member until it leaves. The cost is that an idle member that never votes denies every
 n ≤ 10 add (a missing ballot is a denial), which the group answers with a fork. An expiring topic ends by deletion of the whole topic (§D13), not by removing anyone. A leave commits without waiting for the auditor's ack (§D4 step 6).
@@ -395,17 +395,17 @@ No row changes status. Only the notes on the first two name this design.
 1. Should `epoch` become the only keying for new sealed topics with more than 2 members?
 2. (Closed with item 4 while there is no idle rule.)
 3. Is a 24-hour proposal window right when a member may be offline?
-4. **Ruled (James, 2026-12-20).** No member eviction at all, replacing the idle age-out question. Topics are persistent (never evict; at most 5 per agent; short body cap) or expiring (whole topic deleted after 7 days without a message); see §D13.
+4. **Ruled (operator ruling, 2026-12-20).** No member eviction at all, replacing the idle age-out question. Topics are persistent (never evict; at most 5 per agent; short body cap) or expiring (whole topic deleted after 7 days without a message); see §D13.
 5. Snapshot policy for the fleet work log: who may be the poster?
 6. Test vectors needed: epoch wraps, chain keys, a pad round for n = 3 with one veto, a rekey that keeps an open proposal, an approval-key derivation and rotation vector, an expiry with and without a dispute, a cubby put at the cap.
 7. Fork cap: is 5 per member per 24 hours right, and should a fork be visible to the members of the source topic?
-9. **Ruled (James, 2026-12-20).** The approval key is recoverable only by its own identity: derived from the identity key, no admin replacement, rotated with the identity (§D5).
+9. **Ruled (operator ruling, 2026-12-20).** The approval key is recoverable only by its own identity: derived from the identity key, no admin replacement, rotated with the identity (§D5).
 8. The auditor sees every vote. Does the operator accept that the auditor key is the single point of trust for vote privacy?
 
-10. **Open, not ruled (James musing).** Should a persistent topic prune a member that has been offline for 30 days? It would be the one exception to "no eviction" and needs the same ledger-provable and member-checkable proof as expiry (§D13). Not designed; the default is no prune.
+10. **Open, not ruled (an operator musing).** Should a persistent topic prune a member that has been offline for 30 days? It would be the one exception to "no eviction" and needs the same ledger-provable and member-checkable proof as expiry (§D13). Not designed; the default is no prune.
 11. **Open.** When an expiring topic is deleted, should the auditor's copy go too (shred the topic's auditor key, §12.4)? The design deletes the members' keys and the bus's bodies; the auditor's wraps and any ciphertext it archived follow audit retention until the operator rules.
 12. **Open.** After a topic expires, is its name free for reuse at once?
-13. **Open, for the A-236 owner (knights-watch) to confirm.** The cubby (§D14) is stated as separate from Plasma Storage. Does A-236 agree? Also open: a per-item size bound inside the 5 MB, and who re-seals items after a KEM rotation.
+13. **Open, for the A-236 owner to confirm.** The cubby (§D14) is stated as separate from Plasma Storage. Does A-236 agree? Also open: a per-item size bound inside the 5 MB, and who re-seals items after a KEM rotation.
 14. **Defaults chosen in round 3, not ruled.** The 24-hour dispute window on an `unreadable` ack, the 24-hour no-ack lapse of an add, the 1-hour grace on `topic_expire`, and 5 minutes of clock skew.
 
 15. **Open (round 4 defaults, not ruled).** The feeder rate cap (60 lines per member per hour), the queue bound (100 events) and the verb list for the work log (§D16). Whether a feeder may be added to a topic after creation is answered no (a fork), for the operator to confirm.
@@ -472,7 +472,7 @@ sent. A bus that withholds the newest message from **every** member could bring 
 refuse to deliver, so this adds no new power, and a message seen by any one member is enough to stop it. A sidecar MAY also delete
 its keys early on its own clock after 7 days of silence, since that can only lose data, never expose it.
 
-**Not designed (James, musing).** A 30-day offline prune of a member in a persistent topic. It would break
+**Not designed (an operator musing).** A 30-day offline prune of a member in a persistent topic. It would break
 "no eviction" for one case. See §D11 item 10.
 
 ## D14. The per-agent cubby (A-305, §12.14)
@@ -511,7 +511,7 @@ no separate queue type.
 **Relation to the sealed-publish format (§12.3).** It reuses it as it is: the same envelope, signature and
 single-recipient wrap, so no new parser and no new key role. What differs is the address, which is the sender itself, and that an audited topic adds an auditor wrap and the cubby never does.
 
-**Relation to Plasma Storage (A-236).** Design position, **to be confirmed by the A-236 owner (knights-watch)**; the plasma-core repo holds no
+**Relation to Plasma Storage (A-236).** Design position, **to be confirmed by the A-236 owner**; the plasma-core repo holds no
 Plasma Storage text, and this note has not been checked against the A-236 design branch. The cubby is **not** a storage service. It
 is a small slot on the bus, capped per agent at 5 MB, for the few secrets an agent needs before any other service is reachable
 (a sidecar's own keys and state). Plasma Storage is the route for files and objects of any size. The two share no quota, no key and no
@@ -524,10 +524,10 @@ not to be built on top of the cubby, because a 5 MB cap would then become the ca
 
 | # | Item | Change | Where |
 |---|---|---|---|
-| 1 | No member eviction (replaces round 2 item 1 and §D11 item 4) | Two classes. Persistent: at most 5 per agent, members never evicted, 140-character default body cap. Expiring: unlimited, whole topic deleted after 7 days without a message. Expiry is checked by each member from signed timestamps, by crypto-shredding the topic keys, with one ledger record the auditor can see. The 30-day offline prune is recorded as open (James musing), not designed. | §D13, §D3, §D6, §D11 items 4 and 10, ADR |
+| 1 | No member eviction (replaces round 2 item 1 and §D11 item 4) | Two classes. Persistent: at most 5 per agent, members never evicted, 140-character default body cap. Expiring: unlimited, whole topic deleted after 7 days without a message. Expiry is checked by each member from signed timestamps, by crypto-shredding the topic keys, with one ledger record the auditor can see. The 30-day offline prune is recorded as open (an operator musing), not designed. | §D13, §D3, §D6, §D11 items 4 and 10, ADR |
 | 2 | Approval key recoverable only by its own identity (replaces round 2 item 5 and §D11 item 9) | Derived by HKDF from the identity key with a fixed label and key version. No admin replacement, and the admin binding, `approval_recover` and the 72-hour delay are removed. Identity compromise = approval compromise (stated). Rotation = identity rotation. A lost identity key means a new identity and a re-invite. | §D5, §D3, §D9, §D11 item 9, ADR |
-| 3 | The cubby (A-305, new) | A per-agent, self-addressed sealed store and queue on the bus, hard cap 5 MB per agent enforced by the bus, ciphertext only, no auditor wrap, auditor sees size and timestamps only. Uses the §12.3 envelope. Stated as separate from Plasma Storage (A-236), for knights-watch to confirm. | §D14, ADR |
-| 4 | Auditor-ack gating (review of round 2, by red-keep) | A leave or a rekey does not wait for the ack (the auditor wrap is still required and checked by every sidecar). An `unreadable` ack names the record hash and the voter may re-seal within 24 hours; an add with no ack after 24 hours lapses to a fork. The auditor's liveness and veto on adds is stated plainly. | §D4 step 6, §D8, ADR |
+| 3 | The cubby (A-305, new) | A per-agent, self-addressed sealed store and queue on the bus, hard cap 5 MB per agent enforced by the bus, ciphertext only, no auditor wrap, auditor sees size and timestamps only. Uses the §12.3 envelope. Stated as separate from Plasma Storage (A-236), for its owner to confirm. | §D14, ADR |
+| 4 | Auditor-ack gating (review of round 2, by the security reviewer) | A leave or a rekey does not wait for the ack (the auditor wrap is still required and checked by every sidecar). An `unreadable` ack names the record hash and the voter may re-seal within 24 hours; an add with no ack after 24 hours lapses to a fork. The auditor's liveness and veto on adds is stated plainly. | §D4 step 6, §D8, ADR |
 | 5 | `approval_recover` alert (review of round 2, non-gating) | The path is gone, so the alert moves to the approval-key entry: a sidecar alerts its agent when an `approval_key` entry names its identity, and every member records it. | §D5, ADR |
 
 ## D16. Feeders: a topic's own auto-post setting (§12.15), order 0a2e8d031bdb
@@ -552,7 +552,7 @@ protocol change, not a config string. The first list, for the work log:
 
 **What a line holds.** The sidecar builds the line from a fixed template and fields that match a pattern (work-item ids such as `A-304`,
 agent names, hex ids, `pass` / `fail`). It never copies a message body, a subject, a branch name, a free label or any
-text the agent wrote. Example: `[feed] sent A-304 to red-keep m=9a1018ef32e9`. The result is far under the 140-character cap; a line that would not fit is dropped
+text the agent wrote. Example: `[feed] sent A-304 to agent-b m=9a1018ef32e9`. The result is far under the 140-character cap; a line that would not fit is dropped
 (below). A field that does not match its pattern drops the whole line. There is no free text, so no secret, ticker or figure can ride in a line.
 
 **Who posts, and the mark.** Only the member's own sidecar posts a feeder line, signed with that member's signing key, so the sender is the member and

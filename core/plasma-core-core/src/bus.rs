@@ -13451,7 +13451,7 @@ mod tests {
         .await;
     }
 
-    /// goldcloaks 1: topics and cubbies live in the stores, not in one bus instance.
+    /// QA 1: topics and cubbies live in the stores, not in one bus instance.
     #[test]
     fn topics_and_cubbies_outlive_the_bus_instance() {
         block_on(async {
@@ -13496,7 +13496,7 @@ mod tests {
         });
     }
 
-    /// goldcloaks 2: the work-log key is never forked to, flag off or on; it is created with the
+    /// QA 2: the work-log key is never forked to, flag off or on; it is created with the
     /// flag on only.
     #[test]
     fn the_worklog_key_is_not_forked_to() {
@@ -13514,7 +13514,7 @@ mod tests {
         });
     }
 
-    /// goldcloaks 3 and 4: `after` names each member once, and the veto takes one post per voter
+    /// QA 3 and 4: `after` names each member once, and the veto takes one post per voter
     /// per phase, reveals only once every commit is in.
     #[test]
     fn the_vote_takes_one_post_per_voter_and_phase() {
@@ -13572,7 +13572,7 @@ mod tests {
         });
     }
 
-    /// Red-keep note A: a voter cannot cancel a veto by copying the vetoer's commit and reveal.
+    /// Security review note A: a voter cannot cancel a veto by copying the vetoer's commit and reveal.
     #[test]
     fn a_copied_commit_is_refused() {
         block_on(async {
@@ -13799,7 +13799,7 @@ mod tests {
         });
     }
 
-    /// goldcloaks 5, and the dispute's clock skew.
+    /// QA 5, and the dispute's clock skew.
     #[test]
     fn a_post_in_the_grace_voids_the_expiry() {
         block_on(async {
@@ -13828,7 +13828,7 @@ mod tests {
         });
     }
 
-    /// goldcloaks 6: an identity that joined others since it accepted is over the cap at the epoch.
+    /// QA 6: an identity that joined others since it accepted is over the cap at the epoch.
     #[test]
     fn the_persistent_cap_holds_at_the_epoch_change() {
         block_on(async {
@@ -13856,7 +13856,7 @@ mod tests {
         });
     }
 
-    /// goldcloaks 7: topics per creator and proposals per member are bounded, and a read is a page.
+    /// QA 7: topics per creator and proposals per member are bounded, and a read is a page.
     #[test]
     fn topics_proposals_and_reads_are_bounded() {
         block_on(async {
@@ -13892,7 +13892,7 @@ mod tests {
         });
     }
 
-    /// goldcloaks 8 and 10, and the clamp: a `feed` that is no map, an auditor who is not enrolled
+    /// QA 8 and 10, and the clamp: a `feed` that is no map, an auditor who is not enrolled
     /// and a body cap out of bounds.
     #[test]
     fn a_malformed_feed_an_unknown_auditor_and_a_large_cap() {
@@ -13926,7 +13926,7 @@ mod tests {
         });
     }
 
-    /// goldcloaks 9: a cubby entry carries the size, and a row that does not decode is no empty book.
+    /// QA 9: a cubby entry carries the size, and a row that does not decode is no empty book.
     #[test]
     fn a_cubby_entry_has_its_size_and_a_broken_row_is_not_an_empty_one() {
         block_on(async {

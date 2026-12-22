@@ -250,8 +250,8 @@ mod tests {
     #[test]
     fn lines_follow_the_templates() {
         assert_eq!(
-            build(Event::Sent, "A-304", "red-keep", H).unwrap(),
-            "[feed] sent A-304 to red-keep m=9a1018ef32e9"
+            build(Event::Sent, "A-304", "agent-b", H).unwrap(),
+            "[feed] sent A-304 to agent-b m=9a1018ef32e9"
         );
         assert_eq!(
             build(Event::Merged, "A-304", H, "").unwrap(),
@@ -275,10 +275,10 @@ mod tests {
 
     #[test]
     fn a_field_off_pattern_drops_the_line() {
-        assert!(build(Event::Sent, "a-304", "red-keep", H).is_none());
+        assert!(build(Event::Sent, "a-304", "agent-b", H).is_none());
         assert!(build(Event::Sent, "A-304", "Red Keep", H).is_none());
-        assert!(build(Event::Sent, "A-304", "red-keep", "9A1018EF32E9").is_none());
-        assert!(build(Event::Sent, "A-304", "red-keep", "short").is_none());
+        assert!(build(Event::Sent, "A-304", "agent-b", "9A1018EF32E9").is_none());
+        assert!(build(Event::Sent, "A-304", "agent-b", "short").is_none());
         assert!(build(Event::Job, "A-304", "maybe", H).is_none());
         assert!(build(Event::Sent, "A-123456", "x", H).is_none());
     }
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn receiver_checks_event_against_genesis_per_feed_id() {
         let g = worklog();
-        let l = build(Event::Sent, "A-304", "red-keep", H).unwrap();
+        let l = build(Event::Sent, "A-304", "agent-b", H).unwrap();
         assert_eq!(check_received(&g, "wl", "sent", &l), Ok(()));
         assert_eq!(check_received(&g, "other", "sent", &l), Err(Refuse::FeederNotAllowed));
         assert_eq!(check_received(&g, "wl", "tag_made", &l), Err(Refuse::FeederNotAllowed));
@@ -299,7 +299,7 @@ mod tests {
                 &g,
                 "wl",
                 "sent",
-                "[feed] sent A-304 to red-keep m=9a1018ef32e9 and more"
+                "[feed] sent A-304 to agent-b m=9a1018ef32e9 and more"
             ),
             Err(Refuse::FeederNotAllowed)
         );
