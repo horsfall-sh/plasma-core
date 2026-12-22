@@ -3638,9 +3638,6 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             (int(2), int(now as i128)),
             (int(3), int(index as i128)),
         ];
-        if let Some(c) = counts {
-            result.push((int(5), c.to_value()));
-        }
         if held {
             // a thaw may have cleared the switch between this send's check and its hold
             // append, after its last look at the list: then this send releases itself.
@@ -3671,6 +3668,10 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             && let Err(e) = self.watch_start(WATCH_ACK, "acc", plan.msg_id, now).await
         {
             return store_err(e);
+        }
+        // after key 4: a retry reads the stored answer, whose keys are in canonical order
+        if let Some(c) = counts {
+            result.push((int(5), c.to_value()));
         }
         let result = Value::Map(result);
         let encoded = plasma_core_crypto::canonical::encode(&result).expect("canonical");
@@ -6323,7 +6324,14 @@ mod tests {
                     "t",
                 )
                 .await;
-            assert_eq!(r2, r1, "the rebuilt response is the original: same ts and index");
+            // A-282: the counts are a reading of the moment, which the ledger does not hold,
+            // so a rebuilt answer has none
+            let Value::Map(mut original) = r1.body.clone() else {
+                unreachable!()
+            };
+            original.retain(|(k, _)| *k != int(5));
+            let original = Response::result(Value::Map(original));
+            assert_eq!(r2, original, "the rebuilt response is the original: same ts and index");
             assert_eq!(evs(&bus).await, ["send:ok"], "no second send entry");
             assert_eq!(
                 bus.queue.stats("inbox:bob", T0 + 5).await.unwrap(),
