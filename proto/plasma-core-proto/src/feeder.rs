@@ -295,12 +295,7 @@ mod tests {
         assert_eq!(check_received(&g, "wl", "done", &l), Err(Refuse::FeederNotAllowed));
         // free text wearing the tag
         assert_eq!(
-            check_received(
-                &g,
-                "wl",
-                "sent",
-                "[feed] sent A-304 to agent-b m=9a1018ef32e9 and more"
-            ),
+            check_received(&g, "wl", "sent", "[feed] sent A-304 to agent-b m=9a1018ef32e9 and more"),
             Err(Refuse::FeederNotAllowed)
         );
         // per feed_id: an event listed for one feeder is not allowed for another
