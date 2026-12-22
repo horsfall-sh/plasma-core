@@ -33,6 +33,12 @@ Source: ravens relay of the six non-gating items, plus the A-236 cubby check. De
     between is missing from the page, never replaced by another.
 (k) Three statements join the store server's allowlist (read, write and delete of `topic_` rows in `meta`).
     A store server older than this build refuses them, so it is upgraded before a bus that uses topics.
+(l) Veto binding (red-keep's note on c8bd06e6). The commit was `H(x)`, so a voter could post the vetoer's
+    commit and later its reveal, and the two cancelled. The commit now covers the topic, the proposal hash
+    and the voter's id, and the bus refuses a commit equal to another voter's. `proposal_hash` here covers
+    the topic, proposal id, epoch and new member list, which is what the bus holds today; the longer list
+    in the spec delta belongs to the signed `topic_propose` entry, which is not built. Proposals open
+    across the upgrade must be voted again; no bus has topics in use.
 
 A-305 cubby vs A-236 Plasma Storage (D11 item 13): checked against docs/design/a236-plasma-storage.md.
 A-236 is gateway-mediated drops to RustFS with named readers, per-drop AES-256-GCM keys wrapped with P-256,

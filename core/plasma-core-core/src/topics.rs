@@ -243,10 +243,7 @@ fn epoch_rules(r: te::Refuse) -> Refusal {
 }
 
 fn id16(name: &str) -> [u8; 16] {
-    let h = Sha256::digest(name.as_bytes());
-    let mut o = [0u8; 16];
-    o.copy_from_slice(&h[..16]);
-    o
+    tv::member_id(name)
 }
 
 fn ids(names: &[String]) -> Vec<[u8; 16]> {
@@ -362,6 +359,12 @@ struct Proposal {
     acked: bool,
 }
 
+impl Proposal {
+    fn hash(&self, topic: &str) -> [u8; 32] {
+        tv::proposal_hash(topic, self.id, self.epoch, &self.after)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Expiry {
     posted: u64,
@@ -431,13 +434,14 @@ impl Topic {
                     .members
                     .iter()
                     .map(|m| tv::VetoPosts {
+                        voter: id16(m),
                         commit: prop.commits.iter().find(|(w, _)| w == m).map(|(_, c)| *c),
                         reveal: prop.reveals.iter().find(|(w, _)| w == m).map(|(_, r)| *r),
                     })
                     .collect();
                 if posts.iter().any(|v| v.commit.is_none() || v.reveal.is_none()) {
                     te::Proof::Incomplete
-                } else if tv::veto_tally(&posts) == tv::Tally::Approved {
+                } else if tv::veto_tally(&self.key, &prop.hash(&self.key), &posts) == tv::Tally::Approved {
                     te::Proof::Valid
                 } else {
                     te::Proof::Invalid
@@ -457,8 +461,9 @@ impl Topic {
 
 /// One member's post in the veto (design D5). Each phase takes one post per voter, and no reveal
 /// is taken before every member's commit is in, so nobody chooses a value after seeing another's.
-/// Sending the same post again changes nothing.
-fn veto_post(prop: &mut Proposal, members: &[String], who: &str, p: &Params) -> Result<(), Refusal> {
+/// A commit names its voter, and one equal to another voter's is refused, so nobody can pass off
+/// another's value as its own. Sending the same post again changes nothing.
+fn veto_post(topic: &str, prop: &mut Proposal, members: &[String], who: &str, p: &Params) -> Result<(), Refusal> {
     let commit = match p.get("commit") {
         None => None,
         Some(_) => Some(
@@ -483,6 +488,9 @@ fn veto_post(prop: &mut Proposal, members: &[String], who: &str, p: &Params) -> 
         match old {
             Some(old) if old != c => return Err(refuse("conflict", "this voter has already committed")),
             Some(_) => {}
+            None if prop.commits.iter().any(|(_, x)| *x == c) => {
+                return Err(refuse("conflict", "the commit is another voter's"));
+            }
             None => prop.commits.push((who.to_string(), c)),
         }
     }
@@ -491,7 +499,7 @@ fn veto_post(prop: &mut Proposal, members: &[String], who: &str, p: &Params) -> 
             return Err(refuse("conflict", "a reveal needs this voter's commit first"));
         };
         // also refuses a second, different reveal: it cannot match the one commit
-        if tv::veto_commit(&r) != *own {
+        if tv::veto_commit(topic, &prop.hash(topic), &id16(who), &r) != *own {
             return Err(bad("the reveal does not match the commit"));
         }
         if members.iter().any(|m| !prop.commits.iter().any(|(w, _)| w == m)) {
@@ -842,7 +850,7 @@ impl Book {
         }
         let id = t.next_proposal;
         t.next_proposal += 1;
-        t.proposals.push(Proposal {
+        let prop = Proposal {
             id,
             by: c.caller.to_string(),
             epoch: t.epoch,
@@ -852,8 +860,13 @@ impl Book {
             reveals: vec![],
             approvals: vec![],
             acked: false,
-        });
-        Ok(Value::Map(vec![(text("proposal"), num(id))]))
+        };
+        let hash = prop.hash(&t.key);
+        t.proposals.push(prop);
+        Ok(Value::Map(vec![
+            (text("proposal"), num(id)),
+            (text("proposal_hash"), Value::Bytes(hash.to_vec())),
+        ]))
     }
 
     fn vote_record(&mut self, c: &Ctx<'_>) -> Done {
@@ -873,7 +886,7 @@ impl Book {
         let recorded = prop.recorded.iter().any(|w| w == c.caller);
         te::check_vote(&ids(&members), &id16(c.caller), prop.epoch, epoch, recorded).map_err(epoch_rules)?;
         match tv::mechanism(members.len()) {
-            tv::Mechanism::AnonymousVeto => veto_post(prop, &members, c.caller, c.p)?,
+            tv::Mechanism::AnonymousVeto => veto_post(c.key()?, prop, &members, c.caller, c.p)?,
             tv::Mechanism::Threshold => {
                 if !prop.approvals.iter().any(|w| w == c.caller) {
                     prop.approvals.push(c.caller.to_string());

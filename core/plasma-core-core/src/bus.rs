@@ -12764,6 +12764,18 @@ mod tests {
             .unwrap_or_else(|| panic!("no field {name} in {r:?}"))
     }
 
+    /// The commit `who` posts for `x` on proposal `id` of `key`, as a client computes it.
+    fn commit(key: &str, id: u64, epoch: u64, after: &[&str], who: &Id, x: &[u8; 16]) -> [u8; 32] {
+        use plasma_core_proto::topic_vote as tv;
+        let after: Vec<String> = after.iter().map(|s| s.to_string()).collect();
+        tv::veto_commit(
+            key,
+            &tv::proposal_hash(key, id, epoch, &after),
+            &tv::member_id(who.name),
+            x,
+        )
+    }
+
     /// The served bus is built anew for every request, over the stores (`serve` in lib.rs): so is
     /// this one. Nothing but the stores, the config and the flag is carried over.
     fn reopened(old: TestBus) -> TestBus {
@@ -12857,7 +12869,7 @@ mod tests {
             let vote = vec![
                 ("key", tx(key)),
                 ("proposal", un(0)),
-                ("commit", by(&plasma_core_proto::topic_vote::veto_commit(&x))),
+                ("commit", by(&commit(key, 0, 1, &[an, bn], a, &x))),
                 ("reveal", by(&x)),
             ];
             self.ok(a, "topic_vote", vote, now).await;
@@ -12877,7 +12889,7 @@ mod tests {
         let mut d = Drv::new(bus(&[&a, &b, &c]).await);
         let now = T0;
         let x = [0u8; 16];
-        let commit = plasma_core_proto::topic_vote::veto_commit(&x);
+        let commit = commit("t.one", 0, 1, &["alice", "bob"], &a, &x);
         let persistent = || vec![("key", tx("t.one")), ("class", tx("persistent"))];
         d.no(
             "topic_reserved",
@@ -13325,7 +13337,7 @@ mod tests {
         let vote = vec![
             ("key", tx(key)),
             ("proposal", un(0)),
-            ("commit", by(&plasma_core_proto::topic_vote::veto_commit(&x))),
+            ("commit", by(&commit(key, 0, 1, &["alice", "bob"], &a, &x))),
             ("reveal", by(&x)),
         ];
         d.ok(&a, "topic_vote", vote, now).await;
@@ -13511,8 +13523,14 @@ mod tests {
                 d.ok(who, "topic_vote_record", p, T0).await;
             }
             let x = [5u8; 16];
-            let good = plasma_core_proto::topic_vote::veto_commit(&x);
-            let other = plasma_core_proto::topic_vote::veto_commit(&[6; 16]);
+            let list = ["alice", "bob", "carol"];
+            assert_eq!(id, un(1));
+            let after: Vec<String> = list.iter().map(|s| s.to_string()).collect();
+            let hash = plasma_core_proto::topic_vote::proposal_hash(key, 1, 2, &after);
+            assert_eq!(field(&r, "proposal_hash"), by(&hash));
+            let good = commit(key, 1, 2, &list, &a, &x);
+            let other = commit(key, 1, 2, &list, &a, &[6; 16]);
+            let bobs = commit(key, 1, 2, &list, &b, &x);
             let post = |phase: &'static str, v: &[u8]| vec![("key", tx(key)), ("proposal", id.clone()), (phase, by(v))];
             d.no("conflict", &b, "topic_vote", post("reveal", &x), T0).await;
             d.ok(&a, "topic_vote", post("commit", &good), T0).await;
@@ -13520,7 +13538,7 @@ mod tests {
             d.no("conflict", &a, "topic_vote", post("commit", &other), T0).await;
             // the same post again changes nothing
             d.ok(&a, "topic_vote", post("commit", &good), T0).await;
-            d.ok(&b, "topic_vote", post("commit", &good), T0).await;
+            d.ok(&b, "topic_vote", post("commit", &bobs), T0).await;
             d.no("bad_request", &a, "topic_vote", post("reveal", &[6; 16]), T0)
                 .await;
             d.ok(&a, "topic_vote", post("reveal", &x), T0).await;
@@ -13538,6 +13556,74 @@ mod tests {
             d.ok(&a, "topic_epoch", ep(&all), T0).await;
             // the proposal ended with its epoch
             d.no("stale_epoch", &a, "topic_vote", post("reveal", &x), T0).await;
+        });
+    }
+
+    /// Red-keep note A: a voter cannot cancel a veto by copying the vetoer's commit and reveal.
+    #[test]
+    fn a_copied_commit_is_refused() {
+        block_on(async {
+            let (a, b, c) = (ident("alice", 1), ident("bob", 2), ident("carol", 3));
+            let mut d = Drv::new(bus(&[&a, &b, &c]).await);
+            let key = "t.copy";
+            d.pair(&a, &b, key, T0).await;
+            accepted(&mut d, &a, &c, key, T0).await;
+            let list = ["alice", "bob", "carol"];
+            let p = vec![("key", tx(key)), ("after", names(&list))];
+            d.ok(&a, "topic_propose", p, T0).await;
+            let named = || vec![("key", tx(key)), ("proposal", un(1))];
+            for who in [&a, &b] {
+                d.ok(who, "topic_vote_record", named(), T0).await;
+            }
+            let post = |phase: &'static str, v: &[u8]| {
+                let mut p = named();
+                p.push((phase, by(v)));
+                p
+            };
+            // alice vetoes; with two voters, her value posted twice has an XOR of zero
+            let x = [0xa5u8; 16];
+            let hers = commit(key, 1, 2, &list, &a, &x);
+            d.ok(&a, "topic_vote", post("commit", &hers), T0).await;
+            let r = d.go(&b, "topic_vote", post("commit", &hers), T0).await;
+            refused_with(&r, "conflict");
+            // the refused copy took no place: bob's own commit does, and alice's value does not open it
+            let y = [0x11u8; 16];
+            d.ok(&b, "topic_vote", post("commit", &commit(key, 1, 2, &list, &b, &y)), T0)
+                .await;
+            d.ok(&a, "topic_vote", post("reveal", &x), T0).await;
+            d.no("bad_request", &b, "topic_vote", post("reveal", &x), T0).await;
+            d.ok(&b, "topic_vote", post("reveal", &y), T0).await;
+            let mut ep = named();
+            ep.push(("n", un(3)));
+            ep.push(("after", names(&list)));
+            d.no("approval_invalid", &a, "topic_epoch", ep, T0).await;
+        });
+    }
+
+    /// A commit made for another proposal does not open here.
+    #[test]
+    fn a_commit_for_another_proposal_does_not_open() {
+        block_on(async {
+            let (a, b) = (ident("alice", 1), ident("bob", 2));
+            let mut d = Drv::new(bus(&[&a, &b]).await);
+            d.ok(&a, "topic_create", create("t.bind", "persistent"), T0).await;
+            accepted(&mut d, &a, &b, "t.bind", T0).await;
+            let list = ["alice", "bob"];
+            for _ in 0..2 {
+                let p = vec![("key", tx("t.bind")), ("after", names(&list))];
+                d.ok(&a, "topic_propose", p, T0).await;
+            }
+            let named = || vec![("key", tx("t.bind")), ("proposal", un(1))];
+            d.ok(&a, "topic_vote_record", named(), T0).await;
+            let x = [0u8; 16];
+            let mut vote = named();
+            vote.push(("commit", by(&commit("t.bind", 0, 1, &list, &a, &x))));
+            vote.push(("reveal", by(&x)));
+            d.no("bad_request", &a, "topic_vote", vote, T0).await;
+            let mut vote = named();
+            vote.push(("commit", by(&commit("t.bind", 1, 1, &list, &a, &x))));
+            vote.push(("reveal", by(&x)));
+            d.ok(&a, "topic_vote", vote, T0).await;
         });
     }
 
@@ -13588,7 +13674,7 @@ mod tests {
             d.ok(&a, "topic_vote_record", named(), T0).await;
             let x = [0u8; 16];
             let mut vote = named();
-            vote.push(("commit", by(&plasma_core_proto::topic_vote::veto_commit(&x))));
+            vote.push(("commit", by(&commit("t.cap", 0, 1, &["alice", "bob"], &a, &x))));
             vote.push(("reveal", by(&x)));
             d.ok(&a, "topic_vote", vote, T0).await;
             let mut ep = named();

@@ -187,8 +187,9 @@ pad round   for each pair i<j: i draws seed_ij, wraps it (X-Wing HPKE) to j's on
 commit      pad_ij = HKDF(seed_ij, "plasma-core/1/topic-veto" ‖ topic ‖ proposal_id ‖ proposal_hash ‖ id_i ‖ id_j, 16)
             v_i    = 16 zero bytes (approve)  or  16 fresh nonzero random bytes (veto)
             x_i    = v_i XOR (XOR of pad_ij over all j != i)
-            voter posts H(x_i)
-reveal      voter posts x_i
+            voter posts c_i = SHA-256("plasma-core/1/topic-veto-commit" ‖ topic ‖ proposal_hash ‖ id_i ‖ x_i)
+            the bus refuses a c_i equal to another voter's
+reveal      voter posts x_i, once every commit is in ; the bus checks it against that voter's own c_i
 result      XOR of all x_i == 0  =>  approved ;  otherwise denied
 ```
 
@@ -201,12 +202,18 @@ Pairwise pads cancel in the XOR, so the result is the XOR of the `v_i`. Properti
   which is inherent to unanimity and not a leak of this protocol.
 - **Colluders.** The set hidden among is the honest voters; a vetoer stays hidden if at least
   two honest voters remain. Colluding members can veto but cannot unmask the others' pads.
-- **Cancelling a veto.** A cheater would have to know the vetoer's random value, which the pads
-  hide, so it cannot be cancelled except with probability 2^-128. A cheater who posts noise
-  only vetoes, which it could do anyway. So unanimity cannot be forged upward or downward by a
-  voter; the worst a voter does is deny.
-- **Last mover.** The commit round fixes every `x_i` before anyone reveals, so no one chooses
-  after seeing the others.
+- **Cancelling a veto.** The XOR alone does not prevent it: a cheater who posts the vetoer's own
+  commit, waits for the vetoer's reveal and posts that too makes the vetoer's value cancel, without
+  ever having known it when it committed. With two voters that alone approves; with more it approves
+  when all the other voters collude. So the commit names its voter, topic and proposal: a copied
+  commit does not open for the copier, and the bus also refuses a commit equal to another voter's
+  and the tally denies on one. What is left is to commit to a value that cancels a random one not
+  yet revealed, which succeeds with probability about 2^-128. A cheater who posts noise only
+  vetoes, which it could do anyway.
+- **Last mover.** The bus takes no reveal before every commit is in, and a commit opens only for the
+  voter it names, so the commit round fixes every `x_i` and no one chooses, or copies, a value after
+  seeing the others. This rests on the bus keeping that order; a voter does not reveal until it has
+  seen that all commits are in.
 - **Strength of the hiding.** The pads are derived by HKDF from seeds, so the hiding is
   computational: it holds as long as the seeds are secret and HKDF-SHA-256 is a good PRF. It is not
   information-theoretic, and this document does not claim that. Each seed travels in an X-Wing wrap
@@ -214,8 +221,8 @@ Pairwise pads cancel in the XOR, so the result is the XOR of the `v_i`. Properti
   KEM key later does not open an old vote, and a recorded transcript gains nothing from a future
   quantum computer unless X-Wing itself breaks. The label names the topic, proposal id, proposal
   hash and both members, so a pad cannot be reused for another proposal or pair.
-- **Bus.** It checks signatures, one post per voter per phase, that each reveal hashes to its
-  commit, and the XOR. Nothing in that needs a key or a vote's meaning.
+- **Bus.** It checks signatures, one post per voter per phase, that no two commits are equal, that each
+  reveal hashes to its own voter's commit, and the XOR. Nothing in that needs a key or a vote's meaning.
 - **Cost.** At n = 10, 45 wraps of about 1.2 KB (about 54 KB) per proposal, plus 20 small posts.
 
 **Compared with AV-net (Hao and Zielinski, *A 2-round anonymous veto protocol*, Security Protocols 2006).** AV-net needs a prime-order group, a Schnorr proof

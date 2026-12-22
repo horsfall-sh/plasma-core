@@ -1602,17 +1602,30 @@ A membership change to a topic is decided by its electorate (the live members) o
 With 10 members or fewer the vote is an anonymous unanimous veto: each pair of voters shares a pad
 derived by HKDF-SHA256 from a seed and the label `plasma-core/1/topic-veto`, the topic, the proposal
 id and hash, and both member ids (16 bytes). A voter's value is 16 zero bytes (approve) or 16 fresh
-nonzero bytes (veto), XORed with its pads; it posts a commit `H(x)` and then reveals `x`. The change is
-approved only if every voter committed and revealed, every reveal hashes to its commit, and the XOR of
-all reveals is zero. A missing post is a denial. Pads are deleted when the reveal closes. The auditor
+nonzero bytes (veto), XORed with its pads; it posts a commit to `x` and then reveals `x`. The change is
+approved only if every voter committed and revealed, no two commits are equal, every reveal hashes to its
+own voter's commit, and the XOR of all reveals is zero. A missing post is a denial. Pads are deleted when the reveal closes. The auditor
 sees every sealed vote, so the veto is anonymous among members only. With more than 10 members the
 artifact is a set of approval-key signatures over `proposal_hash` from `k` distinct members, where
 `k = min(n, max(quorum_floor, floor(2n/3)+1))`. An add also needs the auditor's acknowledgement of the
 vote record; a leave or a fork does not.
 
+Both hashes are SHA-256. `lp(b)` is the length of `b` as 4 bytes big-endian, then `b`; `u64` and `u32`
+are big-endian; a member id is the first 16 bytes of SHA-256 of the member's name.
+
+```
+proposal_hash = H( lp("plasma-core/1/topic-proposal") ‖ lp(topic) ‖ u64(proposal id) ‖ u64(epoch)
+                   ‖ u32(count) ‖ lp(name) for each name of `after`, in byte order )
+commit        = H( lp("plasma-core/1/topic-veto-commit") ‖ lp(topic) ‖ proposal_hash ‖ member id ‖ x )
+```
+
+`topic_propose` answers `proposal` and `proposal_hash`; a voter computes the hash itself from the change
+it votes on. The commit names its voter because the XOR alone would let a voter cancel a veto by posting
+the vetoer's commit, and then its reveal, as its own.
+
 The bus takes one commit and one reveal from each voter of a proposal. The same post again changes
-nothing; a different second one is refused (`conflict`), and so is a reveal before every voter's
-commit is in, so nobody can choose a commit after seeing a reveal. A reveal that does not match its
+nothing; a different second one is refused (`conflict`), and so are a commit equal to another voter's and
+a reveal before every voter's commit is in, so nobody can choose or copy a value after seeing a reveal. A reveal that does not match its
 commit is `bad_request`.
 
 ### 9.6 The signer's registry view (key transparency)
