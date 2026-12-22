@@ -6359,7 +6359,7 @@ mod tests {
                     "t",
                 )
                 .await;
-            assert_eq!(r3, r1);
+            assert_eq!(r3, original);
             assert_eq!(bus.blobs.digest(), digest);
         });
     }
