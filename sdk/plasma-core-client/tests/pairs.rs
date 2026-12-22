@@ -133,3 +133,47 @@ fn a_queued_send_has_no_line() {
     w.link.knob.set(Knob::Down);
     assert_eq!(send_one(&mut alice, "bob", b"two").pair, None);
 }
+
+fn states(s: &mut Signer<InProc>, peer: &str) -> Vec<(String, &'static str, i64)> {
+    s.sent_status(peer)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.msg_id, r.state, r.at))
+        .collect()
+}
+
+#[test]
+fn the_status_call_follows_each_message_and_answers_its_sender_only() {
+    let w = world("pairs-status");
+    let mut alice = signer(&w, "alice", 1);
+    let mut bob = signer(&w, "bob", 2);
+    assert!(states(&mut alice, "bob").is_empty());
+    let done = send_one(&mut alice, "bob", b"one").msg_id;
+    let asked = send_one(&mut alice, "bob", b"two").msg_id;
+    let held = send_one(&mut alice, "bob", b"three").msg_id;
+    assert_eq!(bob.pickup(8, 0).unwrap().items.len(), 3);
+    w.link.clock.set(T0 + 30);
+    bob.done(done).unwrap();
+    bob.reply(asked, b"answer", SendOpts::default()).unwrap();
+    let unread = send_one(&mut alice, "bob", b"four").msg_id;
+
+    let id = |m: [u8; 32]| hex::encode(m);
+    assert_eq!(
+        states(&mut alice, "bob"),
+        [
+            (id(unread), "waiting", T0 + 30),
+            (id(held), "picked_up", T0),
+            (id(asked), "answered", T0 + 30),
+            (id(done), "done", T0 + 30),
+        ]
+    );
+    // bob sees his own reply and nothing of alice's
+    let mine = states(&mut bob, "alice");
+    assert_eq!(mine.len(), 1);
+    assert_eq!((mine[0].1, mine[0].2), ("waiting", T0 + 30));
+
+    // past the age limit: the two never answered or acked expire, the answered one does not
+    w.link.clock.set(T0 + DEAD_AFTER_S + 60);
+    let after: Vec<&str> = states(&mut alice, "bob").into_iter().map(|r| r.1).collect();
+    assert_eq!(after, ["expired", "expired", "answered", "done"]);
+}

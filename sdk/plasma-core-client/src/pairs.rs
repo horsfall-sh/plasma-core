@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! A-282: the pair counter as this client reads it. The bus answers counts and ages only; the
-//! words are made here, so no text from the bus reaches the line.
+//! A-282: the pair counter and the status call as this client reads them. The bus answers
+//! counts, ids, ages and times; the words are made here, so no text from the bus reaches a
+//! caller.
 
 use crate::bus::field;
 use ciborium::Value;
@@ -18,6 +19,40 @@ pub struct PairLine {
     pub line: String,
     /// How old the reading is.
     pub age_s: i64,
+}
+
+/// One message this identity sent, as the bus last saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SentRow {
+    /// 64 hex, as the send returned it.
+    pub msg_id: String,
+    /// `waiting`, `picked_up` (the recipient's client took delivery, not that anyone read it),
+    /// `answered`, `done` or `expired`; `?` for a state this client does not know.
+    pub state: &'static str,
+    /// Unix seconds: when it was sent (waiting), picked up, answered, done or passed its limit.
+    pub at: i64,
+}
+
+const STATES: [&str; 5] = ["waiting", "picked_up", "answered", "done", "expired"];
+
+/// The rows of a `sent_status` result, `{1: [[msg_id, state, at], ...]}`. `None` for anything
+/// off-shape.
+pub(crate) fn from_sent(result: &Value) -> Option<Vec<SentRow>> {
+    let Value::Array(rows) = field(result.as_map()?, 1)? else {
+        return None;
+    };
+    rows.iter()
+        .map(|row| {
+            let [Value::Bytes(id), Value::Text(state), at] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            Some(SentRow {
+                msg_id: (id.len() == 32).then(|| hex::encode(id))?,
+                state: STATES.into_iter().find(|s| *s == state.as_str()).unwrap_or("?"),
+                at: i64::try_from(i128::from(at.as_integer()?)).ok()?,
+            })
+        })
+        .collect()
 }
 
 fn uint(v: &Value) -> Option<u64> {

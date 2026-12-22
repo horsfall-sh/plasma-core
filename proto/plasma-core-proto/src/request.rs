@@ -78,6 +78,8 @@ pub enum Op {
     StatusSet,
     /// A-253: counts and one row per agent (name, state, ref, age). No content.
     StatusSummary,
+    /// A-282: one row per inbox message the caller sent to one peer (id, state, time). Read only.
+    SentStatus,
 }
 
 /// A-253: the signing purpose of a `status_set` request. The COSE envelope and its content type
@@ -111,6 +113,10 @@ impl Op {
     pub fn is_status(self) -> bool {
         matches!(self, Op::StatusSet | Op::StatusSummary)
     }
+    /// A-282's status call: also outside the cross-implementation request vectors for now.
+    pub fn is_pair(self) -> bool {
+        matches!(self, Op::SentStatus)
+    }
     /// A-283's four key-store and audit-read ops: outside the cross-implementation request
     /// vectors; the codec tests below cover their round trip.
     pub fn is_audit_store(self) -> bool {
@@ -129,7 +135,7 @@ impl Op {
     pub fn is_topic(self) -> bool {
         matches!(self, Op::Topic)
     }
-    pub const ALL: [Op; 32] = [
+    pub const ALL: [Op; 33] = [
         Op::Send,
         Op::Pickup,
         Op::Ack,
@@ -162,6 +168,7 @@ impl Op {
         Op::StatusSummary,
         Op::Advance,
         Op::Topic,
+        Op::SentStatus,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -197,6 +204,7 @@ impl Op {
             Op::StatusSummary => "status_summary",
             Op::Advance => "advance",
             Op::Topic => "topic_op",
+            Op::SentStatus => "sent_status",
         }
     }
     /// The two service ops, which exist only while the switch record is on.
@@ -327,6 +335,10 @@ pub enum Args {
         task_class: String,
     },
     InboxSummary,
+    /// A-282 (§8.5): what became of the messages the caller sent to `peer`.
+    SentStatus {
+        peer: String,
+    },
     /// The bus's current deployment auditor key set (§6.4); a consistency check, never a pin.
     AuditKeyInfo,
     /// §6.4 key store: keep the wrapped auditor seed `blob_d` for `akid`.
@@ -479,6 +491,7 @@ impl Args {
             Args::StatusSummary => Op::StatusSummary,
             Args::Advance { .. } => Op::Advance,
             Args::Topic { .. } => Op::Topic,
+            Args::SentStatus { .. } => Op::SentStatus,
         }
     }
 }
@@ -580,6 +593,7 @@ impl Request {
                 (ikey(2), Value::Text(task_class.clone())),
             ]),
             Args::InboxSummary | Args::AuditKeyInfo => Value::Map(vec![]),
+            Args::SentStatus { peer } => Value::Map(vec![(ikey(1), Value::Text(peer.clone()))]),
             Args::AuditKeyPut { akid, wrapped } => Value::Map(vec![
                 (ikey(1), Value::Bytes(akid.to_vec())),
                 (ikey(2), Value::Bytes(wrapped.clone())),
@@ -907,6 +921,7 @@ impl Request {
             Args::TxnState { .. }
             | Args::Unsubscribe { .. }
             | Args::InboxSummary
+            | Args::SentStatus { .. }
             | Args::AuditKeyInfo
             // the audit ops' checks are the bus's (§6.4): a refusal there is a ledgered deny
             | Args::AuditKeyPut { .. }
@@ -1033,6 +1048,14 @@ fn parse_args(op: Op, am: &[(Value, Value)]) -> Result<Args, Error> {
         Op::InboxSummary => {
             expect_keys(0, "inbox_summary.args")?;
             Args::InboxSummary
+        }
+        Op::SentStatus => {
+            expect_keys(1, "sent_status.args")?;
+            let peer = text(1, "sent_status.peer")?;
+            if !id::valid_id(&peer) {
+                return Err(Error::header("sent_status.peer"));
+            }
+            Args::SentStatus { peer }
         }
         Op::AuditKeyInfo => {
             expect_keys(0, "audit_key_info.args")?;
@@ -1350,6 +1373,7 @@ mod tests {
                 task_class: "qa_gate".into(),
             },
             Args::InboxSummary,
+            Args::SentStatus { peer: "bob".into() },
             Args::AuditKeyInfo,
             Args::AuditKeyPut {
                 akid: [4; 16],

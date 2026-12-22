@@ -980,6 +980,7 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             Args::Hold { .. } => Response::error("not_implemented", "hold is not enabled on this bus", None),
             Args::TxnState { .. } => self.txn_state(&auth, now).await,
             Args::InboxSummary => self.inbox_summary(&auth, now, spaces).await,
+            Args::SentStatus { peer } => self.sent_status(&auth, peer, now).await,
             Args::AuditKeyInfo => self.audit_key_info(now),
             Args::AuditKeyPut { .. } => self.audit_key_put(&auth, now).await,
             Args::AuditKeyGet { .. } => self.audit_key_get(&auth, now).await,
@@ -4544,6 +4545,28 @@ impl<Q: QueueStore, B: BlobStore, P: PayloadStore, L: LedgerStore, C: CounterSto
             m.push((int(6), int(0)));
         }
         Response::result(Value::Map(m))
+    }
+
+    /// A-282 `sent_status` (§8.5): one row for each inbox message the caller sent to `peer`.
+    /// Ids, states and times, never content. Read only, not ledgered.
+    async fn sent_status(&mut self, auth: &Authenticated<'_>, peer: &str, now: i64) -> Response {
+        let max = self.cfg.max_deliveries;
+        let rows = match pairs::sent_rows(&self.queue, &auth.caller, peer, now, max).await {
+            Ok(Some(rows)) => rows,
+            Ok(None) => return Response::error("store_unavailable", "pair record unreadable", None),
+            Err(e) => return store_err(e),
+        };
+        let rows = rows
+            .into_iter()
+            .map(|r| {
+                Value::Array(vec![
+                    Value::Bytes(r.id.to_vec()),
+                    Value::Text(r.state.into()),
+                    int(r.at as i128),
+                ])
+            })
+            .collect();
+        Response::result(Value::Map(vec![(int(1), Value::Array(rows))]))
     }
 }
 

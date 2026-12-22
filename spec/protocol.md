@@ -854,6 +854,7 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 | `topic_op` | `{1: action tstr, 2: params bstr (a CBOR map, text keys)}`; any authenticated caller, the action's own rules apply; while the deployment's `topics_enabled` is not `true` (the default) every action is refused with `not_implemented` before any topic state is read (§12.7 to §12.15 and the cubby): `topic_create`, `topic_reserve`, `topic_accept`, `topic_post`, `topic_read`, `topic_leave`, `topic_propose`, `topic_vote_record`, `topic_vote`, `topic_audit_ack`, `topic_epoch`, `topic_fork`, `topic_expire`, `topic_dispute`, `topic_expire_run`, `cubby_put`, `cubby_get`, `cubby_list`, `cubby_delete`. Each accepted action appends one `registry` ledger entry with the caller, the time, the action and, for a cubby put, the stored size; no content. The entry is appended before the change is made, and topic and cubby state is held in the bus's stores, so it outlives a request and a restart. A refusal carries the §15 code of the rule it broke | `{1: ok}` plus the action's own fields |
 | `checkin` | `{1: status tstr, 2: task_class tstr}` | **DEPRECATED (A-253):** the bus still answers `not_implemented`; the sidecar sends `status_set` instead. Removal planned for v1.5. §11 | `{ok, next_due}` |
 | `inbox_summary` | `{}` | counts on my inbox channel: `{1: deliverable, 2: in_flight, 3: dead}`, then, on a bus with a space store, `4: spaces_changed, 5: asks_open, 6: asks_answered` (spaces spec §5.8; 5 and 6 are 0 in S1, and keys 4-6 are absent when the bus has no space store or it did not answer); lease-free (nothing is claimed, read or moved) | map |
+| `sent_status` | `{1: peer}`; any authenticated caller, about its own messages only: one row for each inbox message it sent to `peer` (§8.5), newest first; no text, subject or class. Read only, not ledgered | `{1: [[msg_id bstr .size 32, state, time uint]]}` |
 | `registry_get` | `{1: subject tstr}` | the subject's **signed entry chain** (§9.1), oldest first, with an inclusion proof and the checkpoint note for every entry a witnessed checkpoint covers | `{entries: [RegistryEntry], proofs: [proof / null], checkpoint: note / null}` |
 | `verify` | `{1: Envelope bstr}` | the bus re-runs the §5 and §4 checks on the envelope against its registry view and reports each; then whether the envelope's `send` is in the ledger | `{checks: [{name tstr, ok bool, detail tstr}], msg_id, index / null, proof / null, checkpoint: note / null}` (checks, in order: `envelope` structure and header rules, `kid` known, `sender` owns the kid, `status` of the sender, `validity` of the kid at `ts`, `signature`; `index` is the `send` entry's, `proof` is against the witnessed checkpoint, §10.2). The answer is untrusted like every response (§7.5): a signer performs these checks itself; `verify` serves consoles and operators |
 | `enrol` | `{1: RegistryEntry}` | §9.2, the first entry for a new identity | `{entry_hash, index}` |
@@ -1194,6 +1195,15 @@ A `send` for a `(txn, step)` that is already taken with a **different** `msg_id`
   A record is kept for 7 days after its message was acked or passed its limit; of the acked and
   answered ones at most 50 per direction, and at most 512 records per pair and 64 peers per
   identity, so the counts of a pair busier than that are a floor.
+  `sent_status` answers from the same record, about the caller's own messages only. `state`
+  is, in this order of precedence: `done` (acked), `answered` (its recipient replied),
+  `expired` (past a dead-letter limit), `picked_up` (claimed at least once), else `waiting`;
+  `time` is when it was acked, answered, passed the limit, first claimed, or sent. So an
+  answered message never reads as expired. At most 50 rows per peer, newest first, and none
+  more than 7 days after its message left the queue, whether or not the record has been
+  pruned. A record this bus version cannot read answers `store_unavailable`, not an empty
+  list. Receipts, queue and topic sends, and messages accepted before the counter existed have
+  no row.
 
 Processing is **exactly-once by the client**: the signer journals each delivery and the agent
 acks after processing; a redelivery with the same `msg_id` is recognised by the journal

@@ -11,7 +11,7 @@
 
 use ciborium::value::{Integer, Value};
 use plasma_core_crypto::canonical;
-use plasma_core_store::QueueStore;
+use plasma_core_store::{QueueStore, StoreError};
 
 /// How long a record is kept after its message left the queue (done, or past its limit).
 pub(crate) const KEEP_S: i64 = 7 * 86_400;
@@ -22,6 +22,8 @@ const KEEP_FINISHED: usize = 50;
 const MAX_RECORDS: usize = 512;
 /// The most peers one agent's list holds, and so the most lines a pickup answers.
 const MAX_PEERS: usize = 64;
+/// The most rows the status call answers for one peer.
+const MAX_ROWS: usize = 50;
 
 /// What a sender is told about one peer. Counts and an age, never content.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -46,6 +48,15 @@ impl Counts {
             opt(self.oldest_s),
         ])
     }
+}
+
+/// What became of one message, and since when. No text, subject or class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub id: [u8; 32],
+    /// `waiting`, `picked_up`, `answered`, `done` or `expired`.
+    pub state: &'static str,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +86,32 @@ impl Rec {
         let by_age = self.dead_at.filter(|t| *t <= now);
         let by_count = (self.strikes >= max_deliveries && self.lease_until <= now).then_some(self.lease_until);
         by_age.into_iter().chain(by_count).min()
+    }
+
+    /// When it left the queue: acked, or past a limit.
+    fn left(&self, now: i64, max_deliveries: u32) -> Option<i64> {
+        self.done.or_else(|| self.passed(now, max_deliveries))
+    }
+
+    fn kept(&self, now: i64, max_deliveries: u32) -> bool {
+        self.left(now, max_deliveries)
+            .is_none_or(|t| now.saturating_sub(t) <= KEEP_S)
+    }
+
+    /// `done` and `answered` come first, so an answered message never reads as expired.
+    fn row(&self, now: i64, max_deliveries: u32) -> Row {
+        let (state, at) = if let Some(t) = self.done {
+            ("done", t)
+        } else if let Some(t) = self.answered {
+            ("answered", t)
+        } else if let Some(t) = self.passed(now, max_deliveries) {
+            ("expired", t)
+        } else if let Some(t) = self.picked {
+            ("picked_up", t)
+        } else {
+            ("waiting", self.sent)
+        };
+        Row { id: self.id, state, at }
     }
 }
 
@@ -107,6 +144,17 @@ impl Pair {
             }
         }
         c
+    }
+
+    /// The messages side `me` sent, newest first.
+    pub(crate) fn rows(&self, me: usize, now: i64, max_deliveries: u32) -> Vec<Row> {
+        self.recs
+            .iter()
+            .rev()
+            .filter(|r| r.from == me && r.kept(now, max_deliveries))
+            .take(MAX_ROWS)
+            .map(|r| r.row(now, max_deliveries))
+            .collect()
     }
 
     /// Record a send by side `from` and return the counts as they stood before it. A second
@@ -200,10 +248,7 @@ impl Pair {
 
     /// Drop what is too old or too much to keep.
     pub(crate) fn prune(&mut self, now: i64, max_deliveries: u32) {
-        self.recs.retain(|r| {
-            let left = r.done.or_else(|| r.passed(now, max_deliveries));
-            left.is_none_or(|t| now.saturating_sub(t) <= KEEP_S)
-        });
+        self.recs.retain(|r| r.kept(now, max_deliveries));
         // records are in send order: walk back from the newest, counting the finished ones
         let mut finished = [0usize; 2];
         let mut keep: Vec<bool> = self
@@ -435,6 +480,20 @@ pub(crate) async fn update<Q: QueueStore>(q: &mut Q, a: &str, b: &str, change: i
         .await;
 }
 
+/// The rows of the messages `me` sent to `peer`. Read only. `Ok(None)`: a row this version
+/// cannot read, which is not the same as no messages.
+pub(crate) async fn sent_rows<Q: QueueStore>(
+    q: &Q,
+    me: &str,
+    peer: &str,
+    now: i64,
+    max: u32,
+) -> Result<Option<Vec<Row>>, StoreError> {
+    let rows = q.topic_rows(&[pair_slot(me, peer)]).await?;
+    let pair = Pair::from_row(rows.first().and_then(Option::as_ref));
+    Ok(pair.map(|p| p.rows(side(me, peer), now, max)))
+}
+
 /// Every pair of `me` with something to report, by peer name. Read only.
 pub(crate) async fn lines<Q: QueueStore>(q: &Q, me: &str, now: i64, max: u32) -> Vec<(String, Counts)> {
     let Ok(rows) = q.topic_rows(&[peers_slot(me)]).await else {
@@ -579,6 +638,72 @@ mod tests {
         assert_eq!(p.recs.len(), 1, "the unfinished one passed its limit later");
         p.prune(120 + DAY + KEEP_S + 1, MAX);
         assert!(p.recs.is_empty());
+    }
+
+    fn states(p: &Pair, me: usize, now: i64) -> Vec<(u8, &'static str, i64)> {
+        p.rows(me, now, MAX)
+            .into_iter()
+            .map(|r| (r.id[0], r.state, r.at))
+            .collect()
+    }
+
+    #[test]
+    fn the_status_call_shows_each_of_the_five_states_newest_first() {
+        let mut p = Pair::default();
+        for n in 1..=5 {
+            send(&mut p, 0, n, 100 + i64::from(n));
+        }
+        p.picked(&id(2), 9_000, 200);
+        p.picked(&id(3), 9_000, 201);
+        p.answered(&id(3), 1, false, 210);
+        p.done(&id(4), 220);
+        p.put_off(&id(5), 230);
+        for n in 0..5 {
+            p.picked(&id(5), 240 + n, 230 + n);
+        }
+        assert_eq!(
+            states(&p, 0, 300),
+            vec![
+                (5, "expired", 244),
+                (4, "done", 220),
+                (3, "answered", 210),
+                (2, "picked_up", 200),
+                (1, "waiting", 101),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_status_call_answers_only_about_the_callers_own_messages() {
+        let mut p = Pair::default();
+        send(&mut p, 0, 1, 100);
+        send(&mut p, 1, 2, 100);
+        assert_eq!(states(&p, 0, 100), vec![(1, "waiting", 100)]);
+        assert_eq!(states(&p, 1, 100), vec![(2, "waiting", 100)]);
+    }
+
+    #[test]
+    fn an_answered_message_past_its_limit_never_reads_as_expired() {
+        let mut p = Pair::default();
+        send(&mut p, 0, 1, 100);
+        p.answered(&id(1), 1, false, 150);
+        assert_eq!(states(&p, 0, 100 + DAY), vec![(1, "answered", 150)]);
+        p.cleared(&id(1), 100 + DAY, MAX);
+        assert_eq!(states(&p, 0, 100 + 2 * DAY), vec![(1, "answered", 150)]);
+    }
+
+    #[test]
+    fn the_status_call_drops_a_row_a_week_after_it_left_and_stops_at_fifty() {
+        let mut p = Pair::default();
+        send(&mut p, 0, 1, 100);
+        p.done(&id(1), 110);
+        assert_eq!(states(&p, 0, 110 + KEEP_S).len(), 1);
+        assert!(states(&p, 0, 111 + KEEP_S).is_empty(), "without a prune in between");
+        for n in 2..=70 {
+            send(&mut p, 0, n, 200);
+        }
+        let rows = states(&p, 0, 200);
+        assert_eq!((rows.len(), rows[0].0, rows[49].0), (MAX_ROWS, 70, 21));
     }
 
     #[test]

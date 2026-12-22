@@ -18,6 +18,9 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
   reading. Counts and ages only; an answered message is in none of them. Additive on the wire:
   an older client ignores it, and an older bus answers without it. Messages sent before the bus
   is updated are not counted.
+- A status call (`sent_status`, the `bus_sent_status` tool): for one peer, what became of each
+  message you sent it: waiting, picked up, answered, done or expired, with the time. Ids,
+  states and times only; your own messages only.
 
 ### Changed
 

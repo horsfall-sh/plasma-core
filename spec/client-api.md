@@ -69,6 +69,9 @@ fn summary() -> Summary                       // pending, in-flight, owed replie
 //   the last `pickup`'s reading with its age (`pairs: [{peer, line, age_s}]`), and only peers
 //   with something to report. It makes no bus call. The words are the client's: the bus
 //   answers counts only, so nothing a peer wrote can reach the line.
+fn sent_status(peer: Id) -> Vec<SentRow>      // what became of MY messages to one peer (§8.5)
+//   SentRow { msg_id, state: waiting|picked_up|answered|done|expired, at }. Newest first. Asks
+//   the bus; reads only.
 
 // transactions
 fn txn_open(kind: &str, refs: Refs) -> TxnId

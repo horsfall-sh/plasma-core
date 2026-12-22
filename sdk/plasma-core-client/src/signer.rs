@@ -1369,6 +1369,16 @@ impl<L: BusLink> Signer<L> {
             .ok_or_else(|| Error::Bus(bus::Error::Reply("status_summary: unreadable reply".into())))
     }
 
+    /// A-282: what became of each message this identity sent to `peer`, newest first: id,
+    /// state and time, never content. Read only; it wakes no one.
+    pub fn sent_status(&mut self, peer: &str) -> Result<Vec<crate::pairs::SentRow>, Error> {
+        self.refuse_if_halted()?;
+        let now = self.now();
+        let req = self.sign(Args::SentStatus { peer: peer.into() }, now)?;
+        let v = self.ask("sent_status", &req, now)?;
+        crate::pairs::from_sent(&v).ok_or_else(|| Error::Bus(bus::Error::Reply("sent_status: unreadable reply".into())))
+    }
+
     /// A-283 (§6.4): the wrapped deployment audit key `akid`, for an `audit_readers` identity.
     ///
     /// Read-only and signed under this signer's own identity; the bus refuses anyone else with
