@@ -515,6 +515,14 @@ impl fmt::Debug for InboxRow {
     }
 }
 
+/// An open inbox row whose bus lease is due for renewal (A-282).
+#[derive(Debug, Clone)]
+pub struct RenewRow {
+    pub channel: String,
+    pub msg_id: [u8; 32],
+    pub delivery: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAck {
     pub channel: String,
@@ -681,6 +689,12 @@ fn migrate(conn: &Connection) -> Result<(), Error> {
     // which counts as owed.
     if !has_column(&tx, "inbox", "defer_until")? {
         tx.execute_batch("ALTER TABLE inbox ADD COLUMN defer_until INTEGER")
+            .map_err(db)?;
+    }
+    // A-282: 0 renews a row when its lease is due. 1 does not: the item was handed back, or the
+    // bus refused a renewal. 2 renews it on the next pass: it has just been delivered again.
+    if !has_column(&tx, "inbox", "renew_off")? {
+        tx.execute_batch("ALTER TABLE inbox ADD COLUMN renew_off INTEGER NOT NULL DEFAULT 0")
             .map_err(db)?;
     }
     // A-139 S7: the bus each row travelled on. '' is "not yet adopted" (rows written before
@@ -1563,7 +1577,8 @@ impl Journal {
             "INSERT INTO inbox(channel, msg_id, txn, step, sender, kind, delivery, lease_until, state, envelope,
              body_plain, received, done_at, ack_state, idx, proof, bus_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-             ON CONFLICT(channel, msg_id) DO UPDATE SET delivery = excluded.delivery, lease_until = excluded.lease_until",
+             ON CONFLICT(channel, msg_id) DO UPDATE SET delivery = excluded.delivery, lease_until = excluded.lease_until,
+             renew_off = 2",
             params![
                 item.channel,
                 item.msg_id.as_slice(),
@@ -1646,12 +1661,67 @@ impl Journal {
         let n = self
             .conn
             .execute(
-                "UPDATE inbox SET state = 'deferred', defer_until = ?3 WHERE channel = ?1 AND msg_id = ?2 \
-                 AND state IN ('new','read','in_flight','deferred')",
+                "UPDATE inbox SET state = 'deferred', defer_until = ?3, renew_off = 1 WHERE channel = ?1 \
+                 AND msg_id = ?2 AND state IN ('new','read','in_flight','deferred')",
                 params![channel, msg_id.as_slice(), until],
             )
             .map_err(db)?;
         Ok(n > 0)
+    }
+
+    /// A-282: the open rows of this bus whose lease ends at or before `before`, soonest first.
+    /// A handed-back or refused delivery is left out until the bus delivers the message again; a
+    /// redelivered one is due at once (client-api §3).
+    pub fn renew_due(&self, before: i64, limit: usize) -> Result<Vec<RenewRow>, Error> {
+        self.writable()?;
+        let mut st = self
+            .conn
+            .prepare(&format!(
+                "SELECT channel, msg_id, delivery FROM inbox WHERE bus_id = ?1 AND archived = 0 \
+                 AND state IN {OPEN_STATES} AND (renew_off = 2 OR (renew_off = 0 AND lease_until <= ?2)) \
+                 ORDER BY lease_until LIMIT ?3"
+            ))
+            .map_err(db)?;
+        let rows = st
+            .query_map(params![self.bus, before, limit as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?))
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (channel, msg_id, delivery) = r.map_err(db)?;
+            out.push(RenewRow {
+                channel,
+                msg_id: h32(msg_id)?,
+                delivery: delivery as u64,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The bus renewed this delivery's lease.
+    pub fn renewed(&mut self, row: &RenewRow, lease_until: i64) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "UPDATE inbox SET lease_until = ?4, renew_off = 0 WHERE channel = ?1 AND msg_id = ?2 \
+                 AND delivery = ?3",
+                params![row.channel, row.msg_id.as_slice(), row.delivery as i64, lease_until],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// The bus refused to renew this delivery: stop asking until a later one.
+    pub fn stop_renew(&mut self, row: &RenewRow) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "UPDATE inbox SET renew_off = 1 WHERE channel = ?1 AND msg_id = ?2 AND delivery = ?3",
+                params![row.channel, row.msg_id.as_slice(), row.delivery as i64],
+            )
+            .map_err(db)?;
+        Ok(())
     }
 
     /// When this `msg_id` was first journaled: its first pickup (S0.4 `first_collected`).

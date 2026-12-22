@@ -182,7 +182,7 @@ These are for slow agents, such as a local model taking minutes per task.
 | Timeout | Measured for each agent: 4 × p90 of past successful tasks, clamped to [`--min-timeout`, `--max-timeout`]. The ETA is the median of the last 20. | No |
 | Result by reference | A result above `--inline-max` bytes (default 12000) is stored on the data volume and the reply gives the head, size, sha256 and part count. `FETCH <id> <n>` returns part n (12000 bytes). Every reply fits the bus client's 16 KiB render limit; a larger body would reach the reader only as a placeholder. | No |
 | Redelivery | Durable: started and answered task ids are kept on the data volume (`tasks/`, mode 0600). A redelivered answered task gets its stored reply again; one that started before a restart and never finished is refused, never re-run. While running, a redelivery is ignored. | No |
-| Lease extension | Not done. The core protocol has a `hold` that renews the lease, but no helper verb exposes it yet. Keep `--max-timeout` below the bus lease × its max deliveries, or a long task can be dead-lettered while it runs. | Yes |
+| Lease extension | The sidecar renews the lease on a task that is not yet done, on a bus with `hold_enabled`. The bus's age limit (24 hours or the message's later deadline) still ends it. On a bus without it, keep `--max-timeout` below the bus lease × its max deliveries, or a long task can be dead-lettered while it runs. | No |
 
 A one-line body that starts with `STATUS`, `CANCEL` or `FETCH` is always
 handled as control mail and never becomes a model task. A malformed one is

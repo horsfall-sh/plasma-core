@@ -18,6 +18,9 @@ witness_keys = { default = "" }
 audit_mode = { default = "off" }
 audit_canary = { default = "" }
 audit_readers = { default = "" }
+# Protocol §8.5: "true" lets a client renew the lease on an item it is still working on (`hold`).
+# Anything but true or false stops the bus. Every reader of the ledger must know `hold` first.
+hold_enabled = { default = "false" }
 # A-304: topics and cubbies. "true" turns them on; anything but true or false stops the bus.
 topics_enabled = { default = "false" }
 slot = { default = "" }   # A-139 S1: blue or green; unset on a single box
@@ -45,6 +48,7 @@ witness_keys = "{{ witness_keys }}"
 audit_mode = "{{ audit_mode }}"
 audit_canary = "{{ audit_canary }}"
 audit_readers = "{{ audit_readers }}"
+hold_enabled = "{{ hold_enabled }}"
 topics_enabled = "{{ topics_enabled }}"
 slot = "{{ slot }}"
 info_token = "{{ info_token }}"

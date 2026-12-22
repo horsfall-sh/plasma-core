@@ -90,6 +90,8 @@ pub struct Health {
     /// When the tick last *attempted* that poll, answered or not, so a dead bus is asked once
     /// a period, not once a tick.
     pub last_inbox_poll: Option<i64>,
+    /// A-282: no lease renewal is tried before this (local time).
+    pub renew_after: i64,
     /// bus − local, from the last trusted pickup measurement (S0.4).
     pub clock_offset: Option<i64>,
     /// Measurements in a row whose offset was past [`OFFSET_TRUST_S`].
@@ -129,6 +131,7 @@ impl Default for Health {
             task_class: TASK_CLASS_NONE.to_string(),
             on_bus: None,
             last_inbox_poll: None,
+            renew_after: 0,
             clock_offset: None,
             off_streak: 0,
             last_tool_call: None,

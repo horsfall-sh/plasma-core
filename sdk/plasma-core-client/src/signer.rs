@@ -369,6 +369,8 @@ pub struct Upkeep {
     pub flushed: usize,
     /// Owed acks that settled.
     pub acks_settled: usize,
+    /// Leases renewed on items still open (A-282).
+    pub renewed: usize,
     /// The §9.6 self-watch verdict, when the refresh period came due.
     pub self_watch: Option<SelfWatch>,
     /// The S0.3 `inbox_summary` poll answered and its counts were cached.
@@ -417,6 +419,12 @@ enum Posted {
 
 /// plasma-core-core's default lease, until Stage 1a returns it in the pickup response.
 pub const DEFAULT_LEASE_S: i64 = 1_800;
+/// A-282: the least time between two passes over the leases due for renewal.
+pub const RENEW_PASS_S: i64 = 60;
+/// A-282: how long a bus with `hold` switched off is left before it is asked again.
+pub const RENEW_OFF_S: i64 = 10 * 60;
+/// A-282: the most leases one pass renews; the rest are taken by the passes after it.
+const RENEW_BATCH: usize = 32;
 /// plasma-core-core's default dead limit.
 pub const DEFAULT_MAX_DELIVERIES: u64 = 5;
 /// A pickup round trip longer than this is not used to measure the clock (S0.4).
@@ -1714,6 +1722,13 @@ impl<L: BusLink> Signer<L> {
                 Err(e) => up.trouble.push(format!("acks: {e}")),
             }
         }
+        // A-282: an item the agent is still on must not run into the delivery limit.
+        if self.health.reachable() && self.halted.is_none() && !self.paused {
+            match self.renew_holds() {
+                Ok(n) => up.renewed = n,
+                Err(e) => up.trouble.push(format!("renew: {e}")),
+            }
+        }
         let refreshed = self.health.refresh_due(now) && self.halted.is_none();
         if refreshed {
             match self.watch_self() {
@@ -2709,6 +2724,67 @@ impl<L: BusLink> Signer<L> {
             }
         }
         Ok(settled)
+    }
+
+    /// A-282: renew the bus lease (`hold`, protocol §8.5) on the items the journal still holds
+    /// open, so that work longer than the lease is not redelivered into its delivery limit and
+    /// lost while the agent is on it. The bus's age limit still ends it. Returns how many leases
+    /// were renewed.
+    ///
+    /// A lease is due once a third of it has passed. Nothing here reaches the agent: a bus with
+    /// `hold` switched off answers `not_implemented` and is asked again after [`RENEW_OFF_S`],
+    /// and a refusal about one message (gone, an old delivery, not the holder) ends its renewals
+    /// until it is delivered again.
+    pub fn renew_holds(&mut self) -> Result<usize, Error> {
+        let now = self.now();
+        if now < self.health.renew_after {
+            return Ok(0);
+        }
+        self.refuse_if_halted()?;
+        self.health.renew_after = now + RENEW_PASS_S;
+        let mut renewed = 0;
+        for row in self.journal.renew_due(now + self.lease_s * 2 / 3, RENEW_BATCH)? {
+            let channel = Channel::parse(&row.channel).ok_or(Error::State("a channel the journal cannot parse"))?;
+            let req = self.sign(
+                Args::Hold {
+                    channel,
+                    msg_id: row.msg_id,
+                    delivery: row.delivery,
+                },
+                now,
+            )?;
+            let called = self.link.call("hold", &req);
+            self.note_link(now);
+            let raw = match called {
+                Ok(b) => b,
+                Err(bus::Error::Http(_)) => break,
+                Err(e) => return Err(e.into()),
+            };
+            match bus::check(bus::parse_reply(&raw)?) {
+                Ok(Value::Map(m)) => {
+                    let lease_until = bus::uint(&m, 2, "lease_until")? as i64;
+                    self.journal.renewed(&row, lease_until)?;
+                    renewed += 1;
+                }
+                Ok(_) => return Err(Error::Bus(bus::Error::Reply("hold result is not a map".into()))),
+                Err(bus::Error::Bus { code, .. })
+                    if matches!(code.as_str(), "unknown_msg" | "stale_delivery" | "not_holder") =>
+                {
+                    self.journal.stop_renew(&row)?;
+                }
+                Err(bus::Error::Bus { code, .. }) if code == "not_implemented" => {
+                    self.health.renew_after = now + RENEW_OFF_S;
+                    break;
+                }
+                Err(bus::Error::Bus { code, .. }) if RETRY_CODES.contains(&code.as_str()) => break,
+                Err(bus::Error::Bus { code, detail }) => {
+                    self.note_code(&code, &detail);
+                    return Err(Error::Refused { code, detail });
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(renewed)
     }
 
     // ---- what pickup is made of ------------------------------------------------------------
