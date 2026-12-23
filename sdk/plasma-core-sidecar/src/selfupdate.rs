@@ -971,6 +971,7 @@ pub const CARRY_MAX: usize = crate::rpc::MAX_LINE;
 /// Reads the carry step 6 handed over, from its start. Refused unless it is sealed against
 /// write, grow and shrink (spec §S14 step 6: "a sealed memfd"), so the bytes replayed are the
 /// bytes the old process read, and unless it fits in [`CARRY_MAX`].
+#[cfg(target_os = "linux")]
 pub fn read_carry(carry: File) -> Result<Vec<u8>, UpdateError> {
     use rustix::fs::SealFlags;
     let bad = |why: String| UpdateError::Inherited(format!("{ENV_STDIN_CARRY}: {why}"));
@@ -996,6 +997,14 @@ pub fn read_carry(carry: File) -> Result<Vec<u8>, UpdateError> {
         at += n as u64;
     }
     Ok(out)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_carry(_carry: File) -> Result<Vec<u8>, UpdateError> {
+    Err(UpdateError::Inherited(format!(
+        "{ENV_STDIN_CARRY}: {}",
+        crate::update::NOT_ON_THIS_OS
+    )))
 }
 
 /// What step 6 handed over, as step 7 found it. The fds are still numbers, each with the

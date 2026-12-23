@@ -32,6 +32,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use rustix::fs::{MemfdFlags, SealFlags};
 
 use crate::quiesce::{Deferred, Gate, Plan};
@@ -43,6 +44,11 @@ use crate::selfupdate::{
 
 /// Step 2's cap.
 pub const SELFCHECK_CAP: Duration = Duration::from_secs(10);
+
+/// The one answer of every update path off Linux. The swap needs a sealed memfd and `/proc`, so
+/// there is no update there and no weaker substitute: the operator installs the file.
+#[cfg(not(target_os = "linux"))]
+pub const NOT_ON_THIS_OS: &str = "not available on macOS, install the file by hand";
 
 /// What the operator or an order asked for.
 #[derive(Debug, Clone)]
@@ -124,6 +130,7 @@ impl From<UpdateError> for Refused {
 
 /// A sealed memfd holding `bytes`, as step 6 hands over the stdin carry: sealed against write,
 /// grow and shrink, so what the successor replays is what this process read.
+#[cfg(target_os = "linux")]
 pub fn seal_carry(bytes: &[u8]) -> Result<OwnedFd, Refused> {
     if bytes.len() > CARRY_MAX {
         return Err(Refused::Carry(format!("{} bytes is over {CARRY_MAX}", bytes.len())));
@@ -138,6 +145,11 @@ pub fn seal_carry(bytes: &[u8]) -> Result<OwnedFd, Refused> {
     Ok(f.into())
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn seal_carry(_bytes: &[u8]) -> Result<OwnedFd, Refused> {
+    Err(Refused::Carry(NOT_ON_THIS_OS.into()))
+}
+
 /// The version a passing `selfcheck` printed (`selfcheck ok version=<V> mcp=<rev>`).
 pub fn parse_selfcheck_version(out: &str) -> Option<&str> {
     out.lines()
@@ -149,6 +161,7 @@ pub fn parse_selfcheck_version(out: &str) -> Option<&str> {
 
 /// Steps 1 to 3: nothing in the running process or under its name changes; the `.bak` does.
 /// Split from [`drive`] so each half is testable on its own.
+#[cfg(target_os = "linux")]
 pub fn prepare(req: &Request, host: &Host<'_>) -> Result<(HeldBinary, std::path::PathBuf), Refused> {
     // 1. Hold and hash.
     let held = HeldBinary::open_verified(&req.new, &req.sha256)?;
@@ -199,6 +212,7 @@ pub fn prepare(req: &Request, host: &Host<'_>) -> Result<(HeldBinary, std::path:
 /// Steps 1 to 6. Returns only when the update did not go ahead (a successful exec does not
 /// return); in that case the gate is open again. `journal_idle` is step 5.3's check;
 /// `exec` is [`HeldBinary::exec`] in the sidecar.
+#[cfg(target_os = "linux")]
 pub fn drive(
     req: &Request,
     host: &Host<'_>,

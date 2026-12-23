@@ -136,6 +136,7 @@ struct UpdateCtx {
 
 /// `sidecar.update`, on the connection thread (not the signer thread: the signer must stay free
 /// to answer step 5.3). Returns only on a refusal; a successful exec replaces the process.
+#[cfg(target_os = "linux")]
 fn run_update(ctx: &UpdateCtx, params: &serde_json::Value) -> RpcError {
     use plasma_core_sidecar::update;
     let refuse = |code, m: String| RpcError::new(code, m);
@@ -179,6 +180,13 @@ fn run_update(ctx: &UpdateCtx, params: &serde_json::Value) -> RpcError {
     let why = update::drive(&req, &host, &ctx.gate, &plan, idle, |held, p| held.exec(p));
     eprintln!("plasma-core-sidecar: {why}");
     refuse(INTERNAL_ERROR, why.to_string())
+}
+
+/// Off Linux nothing is read, written or run: see [`plasma_core_sidecar::update::NOT_ON_THIS_OS`].
+#[cfg(not(target_os = "linux"))]
+fn run_update(_ctx: &UpdateCtx, _params: &serde_json::Value) -> RpcError {
+    let why = plasma_core_sidecar::update::NOT_ON_THIS_OS;
+    RpcError::new(INTERNAL_ERROR, format!("UPDATE REFUSED: {why}"))
 }
 
 impl Dispatch for Proxy {
@@ -265,6 +273,7 @@ fn strip_deleted(e: PathBuf) -> PathBuf {
 /// Step 7, its first half. If step 6 handed this process over ([`selfupdate::ENV_UPGRADE_FROM`]
 /// is set), the fds are checked and adopted now, while the process has one thread: this runs
 /// before anything in `main` can spawn one (D87). A failure here is step 8 at once.
+#[cfg(target_os = "linux")]
 fn successor() -> Option<Successor> {
     let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     if selfupdate::may_migrate(&env) {
@@ -285,6 +294,12 @@ fn successor() -> Option<Successor> {
         }),
         Err(why) => step8(&why.to_string()),
     }
+}
+
+/// No process hands over to another off Linux, so no handover variable is believed there.
+#[cfg(not(target_os = "linux"))]
+fn successor() -> Option<Successor> {
+    None
 }
 
 /// Step 7, the rest, before any thread and before the bus is called: the transports match what
@@ -816,6 +831,9 @@ fn dispatch(cmd: &str, args: Vec<String>, succ: Option<Successor>) -> Result<(),
             only(&a, 0, "selfcheck [--mcp-resume JSON]")?;
             plasma_core_sidecar::selfcheck::selfcheck(&a)
         }
+        #[cfg(not(target_os = "linux"))]
+        "self-update" => Err(Fail::Refused(plasma_core_sidecar::update::NOT_ON_THIS_OS.into())),
+        #[cfg(target_os = "linux")]
         "self-update" => {
             let a = split(args, &["socket", "file", "sha256", "version"], &["rollback"])?;
             only(
