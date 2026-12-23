@@ -137,10 +137,17 @@ tr:hover td { background: #141a21; }
 .ev-nack, .ev-lease_expired, .ev-dead { color: var(--warn); border-color: #6b5410; }
 .ev-deny, .ev-deny_summary, .ev-security { color: var(--bad); border-color: #7a2727; }
 .ev-registry { color: var(--derived); border-color: #4c3a72; }
-.ev-checkpoint { color: var(--ok); border-color: #1f6f32; }
+/* Not green: an event kind is not a check (A-258, finding 41). Green is kept for marks that are. */
+.ev-checkpoint { color: var(--derived); border-color: #4c3a72; }
 .ev-failover, .ev-checkin { color: var(--ink-faint); }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .v-ok { color: var(--ok); }
+/* A-258, findings 39 and 41. A screen whose fold of the ledger is in doubt (app.js markDoubt)
+   shows no green: each green mark in it is drawn grey and says why. */
+section[data-doubt] .v-ok, section[data-doubt] .pill.ok, section[data-doubt] .banner .hd.ok { color: var(--ink-faint); }
+section[data-doubt] .pill.ok, section[data-doubt] .banner.ok { border-color: var(--ink-faint); }
+section[data-doubt="changed"] .v-ok::after { content: " (from before the change)"; }
+section[data-doubt="chain"] .v-ok::after { content: " (not proven: the chain did not verify)"; }
 .ticks { display: flex; gap: 6px; flex-wrap: wrap; font-family: inherit; font-size: 11.5px; margin-top: 2px; }
 .v-bad { color: var(--bad); }
 .v-unknown { color: var(--warn); }

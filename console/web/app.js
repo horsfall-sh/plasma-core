@@ -486,7 +486,10 @@ function warnOnly(e) {
 // The outcome word of a ledger row, as text. A warn-mode summary reads "warn, delivered".
 function outcomeSpan(e) {
   if (warnOnly(e)) return el('span', 'v-unknown', `${e.outcome} (warn, delivered)`);
-  return el('span', e.outcome === 'ok' ? 'v-ok' : 'v-bad', e.outcome);
+  if (e.outcome !== 'ok') return el('span', 'v-bad', e.outcome);
+  // A-258, finding 41. Green only on an entry this page verified: the word "ok" on a row whose
+  // signature or chain link failed is the bus's word alone, so it is shown plain.
+  return el('span', trustedEntry(e) ? 'v-ok' : 'dim', e.outcome);
 }
 
 function isSmokeEntry(e) {
@@ -641,7 +644,22 @@ function renderTraffic() {
         'channel (typed asks): the asker\'s own, not a pickup or ack by the recipient, and counted in no pair.',
     );
   }
-  banner('traffic-banner', waiting ? 'warn' : 'ok', waiting ? 'traffic is flowing, but not all of it arrives' : 'every message in this window was collected', lines);
+  // A-258, finding 41. These counts are read from the window's entries, so they are checked only
+  // when every entry of the window verified here. A window with no message proves nothing either.
+  const whole = Boolean(v && !v.error && v.chain_ok);
+  if (!whole) {
+    banner('traffic-banner', 'bad', 'this window did not verify, so these counts are not checked', [
+      'An entry in the window failed its signature or its chain link (see the Ledger tab). The counts ' +
+        'below are what the served entries say, and nothing here is shown as collected.',
+      ...lines,
+    ]);
+  } else if (waiting) {
+    banner('traffic-banner', 'warn', 'traffic is flowing, but not all of it arrives', lines);
+  } else if (!sent) {
+    banner('traffic-banner', 'info', 'no message was sent in this window', lines);
+  } else {
+    banner('traffic-banner', 'ok', 'every message in this window was collected', lines);
+  }
 
   for (const r of shown) {
     const tr = el('tr');
@@ -661,7 +679,7 @@ function renderTraffic() {
       b.title = `all collected, but ${r.unacked} not acknowledged yet`;
       w.appendChild(b);
     } else {
-      w.appendChild(el('span', 'v-ok', '0'));
+      w.appendChild(el('span', whole ? 'v-ok' : 'dim', '0'));
     }
     tr.appendChild(w);
 
@@ -988,7 +1006,8 @@ function permissionsText(view) {
   let tone;
   if (view.kind === 'path') {
     const allow = view.allow || [];
-    tone = allow.length ? 'ok' : 'bad';
+    // A-258, finding 41. The answer is the bus's word and is not signed, so it is never green.
+    tone = allow.length ? 'info' : 'bad';
     headline = allow.length
       ? `${who} may ${allow.join(', ')} on ${view.asked}`
       : `${who} may do nothing on ${view.asked}`;
@@ -1008,7 +1027,7 @@ function permissionsText(view) {
   if (n && view.kind === 'path') {
     // For a path the bus computed allow itself, counting every rule, so an unread rule leaves the
     // table short but does not widen the answer: amber, not red.
-    if (tone === 'ok') tone = 'warn';
+    if (tone === 'info') tone = 'warn';
     notes.push(`${n} rule${n === 1 ? ' is' : 's are'} not shown in the table below: this console does not understand ` +
       "their shape. The allow list above is the bus's own and already counts them.");
   } else if (n) {
@@ -1019,17 +1038,18 @@ function permissionsText(view) {
       'look wider than it is, so read the rules on the Subject tab before trusting it.');
   }
   if (view.items_not_understood) {
-    if (tone === 'ok') tone = 'warn';
+    if (tone === 'info') tone = 'warn';
     const m = view.items_not_understood;
     notes.push(`${m} item${m === 1 ? '' : 's'} of allow or methods ${m === 1 ? 'was' : 'were'} not ` +
       'understood and left out, so the lists above may be shorter than what the bus allows.');
   }
   notes.push('This answer is not signed: it is what the bus says its rules mean today. The signed ' +
     'rules are the registry entries, on the Subject tab.');
+  notes.push('Served, not checked: nothing on this page checks this answer, so no part of it is shown green.');
   notes.push('This identity is not checked as enrolled. A name nobody holds still matches the rules ' +
     'written for everyone (via *), so a * match is not proof that anyone holds the name.');
   const rules = view.rules.map((r) => ({
-    tone: r.effect === 'deny' ? 'v-bad' : r.effect === 'allow' ? 'v-ok' : 'v-unknown',
+    tone: r.effect === 'deny' ? 'v-bad' : r.effect === 'allow' ? '' : 'v-unknown',
     cells: [r.id, r.effect, r.pattern, r.classes.length ? r.classes.join(', ') : 'any', r.via],
   }));
   const empty = view.kind === 'path'
@@ -1222,8 +1242,28 @@ async function loadOverview() {
   renderOverview();
 }
 
+/* A-258, findings 39 and 41. A green mark on one of these screens stands on the console's fold of
+   the signed ledger. When that fold is in doubt the mark has nothing to stand on: the screen is
+   marked here, and style.css draws every green mark inside a marked screen grey, with the reason. */
+const SCREEN_OF = {
+  'overview-banner': 'tab-overview', 'security-banner': 'tab-security', 'calls-banner': 'tab-calls',
+  'run-banner': 'tab-run', 'spaces-banner': 'tab-spaces', 'factory-banner': 'tab-factory',
+  'reels-banner': 'tab-reels', 'ask-list-banner': 'tab-ask', 'ask-receipt': 'tab-ask',
+};
+
+function markDoubt(where, doubt) {
+  const id = SCREEN_OF[where];
+  if (!id) return;
+  const screen = $(id);
+  if (!screen) return;
+  if (doubt) screen.dataset.doubt = doubt;
+  else delete screen.dataset.doubt;
+}
+
 function overviewReceipt(o, where = 'overview-banner') {
   const ix = o.index;
+  const changed = ix.ledger_changed !== null && ix.ledger_changed !== undefined;
+  markDoubt(where, changed ? 'changed' : ix.chain_ok === false ? 'chain' : null);
   // A-258, finding 39. The ledger got shorter, or the entry the fold ended on is no longer the
   // entry at its index. This comes before every other state, an error included: whatever else
   // is true, the numbers on this screen are about a ledger that is no longer the one served.
