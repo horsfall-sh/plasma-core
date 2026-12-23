@@ -57,3 +57,179 @@ pub struct ApiError {
     #[serde(default)]
     pub retryable: bool,
 }
+
+// ---- The first screen (A-258, slice 0) ----------------------------------------------------------
+//
+// The shapes below are the reader's own aggregate answers and its live feed. Only the fields
+// the first screen draws are named; serde skips the rest. A field the screen draws and the
+// reader no longer sends is an unreadable reply, said as such, never a blank that looks fine.
+
+/// How an aggregate answer was built: `plasma-core-console`'s `IndexState`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IndexState {
+    pub folded: u64,
+    pub next: u64,
+    pub size: u64,
+    pub refused: u64,
+    pub chain_ok: bool,
+    pub behind: u64,
+    /// Set when the ledger got shorter or was replaced behind the fold.
+    pub ledger_changed: Option<u64>,
+}
+
+/// The top rows of a list and how many rows the whole list has.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Ranked<T> {
+    pub rows: Vec<T>,
+    pub total: u64,
+}
+
+impl<T> Default for Ranked<T> {
+    fn default() -> Self {
+        Ranked {
+            rows: Vec::new(),
+            total: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Waiting {
+    pub name: String,
+    pub waiting: u64,
+    pub oldest_waiting: Option<i64>,
+    pub unacked: u64,
+    pub last: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Stuck {
+    pub name: String,
+    /// `not_collected`, `not_acked` or `dead`.
+    pub reason: String,
+    pub count: u64,
+    pub oldest: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Seen {
+    pub name: String,
+    pub last: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Window {
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Denials {
+    pub total: u64,
+    pub last_day: Window,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Enrolment {
+    pub enrolled: u64,
+    pub suspended: Vec<String>,
+    pub expected_configured: bool,
+    pub missing: Ranked<String>,
+}
+
+/// `GET /api/overview`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Overview {
+    /// The reader's clock when it answered. Every age on the first screen is counted from it,
+    /// so the page never asks the device what time it is.
+    pub now: i64,
+    pub waiting: Ranked<Waiting>,
+    pub stuck: Ranked<Stuck>,
+    pub last_activity: Ranked<Seen>,
+    pub denials: Denials,
+    pub enrolment: Enrolment,
+    pub index: IndexState,
+    pub refresh_error: Option<ApiError>,
+}
+
+/// One group of refusals: the same kind, by the same actor, for the same reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct SecurityGroup {
+    /// `denial` or `security`.
+    pub kind: String,
+    pub actor: String,
+    /// What an unauthenticated caller said it was. Nobody proved it.
+    pub claimed: Option<String>,
+    pub reason: String,
+    pub total: u64,
+    pub last: Option<i64>,
+}
+
+/// `GET /api/security`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Security {
+    pub now: i64,
+    pub groups: Ranked<SecurityGroup>,
+    pub index: IndexState,
+    pub refresh_error: Option<ApiError>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ExpectedName {
+    pub name: String,
+}
+
+/// `GET /api/expected`: the deployment's roster, when one is in place.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Expected {
+    pub configured: bool,
+    pub expected: Vec<ExpectedName>,
+}
+
+/// One agent's present web terminal, as the desk lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Terminal {
+    pub name: String,
+    pub url: String,
+}
+
+/// `GET /desk/terminals`. Only the desk answers it; the reader alone has no such list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Terminals {
+    pub terminals: Vec<Terminal>,
+}
+
+/// One `entry` event of `GET /api/live`: the reader's body-free view of one ledger entry.
+/// The verdict in it is the reader's. This page's own check of the same entries is the
+/// verdict strip above the tabs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct LiveEntry {
+    pub index: u64,
+    pub verified: bool,
+    pub error: Option<String>,
+    pub ev: Option<String>,
+    pub ts: Option<i64>,
+    pub actor: Option<String>,
+    pub peer: Option<String>,
+    pub txn: Option<String>,
+    /// The message this entry is about. An id, never text.
+    pub msg: Option<String>,
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    pub count: Option<u64>,
+    /// What an unauthenticated caller said it was. Nobody proved it.
+    pub claimed: Option<String>,
+}
+
+/// A `reload` event: the page's last index means nothing to the reader any more.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReloadEvent {
+    pub next: u64,
+    pub why: String,
+}
+
+/// A `doubt` event: the ledger got shorter or was replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DoubtEvent {
+    pub text: String,
+}

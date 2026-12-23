@@ -12,6 +12,7 @@ use plasma_core_console_verify::{EntryView, KeyPin, VerifyRequest, VerifyResult,
 use wasm_bindgen::JsCast;
 
 use crate::draw;
+use crate::first_view::{self, First, FixedPlace};
 use crate::net::get_json;
 use crate::timeline::{self, ev_color};
 use crate::types::{Health, KeyPinJson, LedgerPage, Pins};
@@ -64,7 +65,10 @@ pub fn App() -> impl IntoView {
     let result = RwSignal::new(None::<VerifyResult>);
     let err = RwSignal::new(None::<String>);
     let busy = RwSignal::new(true);
-    let tab = RwSignal::new("timeline");
+    // The first screen is where the page opens. Its reads and its place in the live feed are
+    // started once, here, so that they go on whichever tab is shown.
+    let tab = RwSignal::new("now");
+    let screen = first_view::start();
     let selected = RwSignal::new(None::<u64>);
 
     // `want` is the first index to ask for; `None` means "the tail of the ledger".
@@ -163,6 +167,7 @@ pub fn App() -> impl IntoView {
                 <span class="muted">"read-only · verified in your browser"</span>
             </div>
             <div class="brandr">
+                <FixedPlace screen=screen />
                 {move || pins.with(|p| p.as_ref().map(|p| view! {
                     <span class="chip">{p.console_name.clone()}</span>
                     <span class="chip">"bus " {short(&p.bus_id, 10)}</span>
@@ -200,7 +205,7 @@ pub fn App() -> impl IntoView {
         <Verdict result=result page=page busy=busy />
 
         <nav class="tabs">
-            {["timeline", "entries", "checkpoint", "transactions", "about"]
+            {["now", "timeline", "entries", "checkpoint", "transactions", "about"]
                 .into_iter()
                 .map(|t| view! {
                     <button
@@ -229,6 +234,9 @@ pub fn App() -> impl IntoView {
         </nav>
 
         <main>
+            <Show when=move || tab.get() == "now">
+                <First screen=screen />
+            </Show>
             <Show when=move || tab.get() == "timeline">
                 <Timeline result=result selected=selected />
             </Show>

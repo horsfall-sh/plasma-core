@@ -8,6 +8,9 @@
 //! decides whether anything verified; it only draws the answer.
 pub mod app;
 pub mod draw;
+pub mod first;
+pub mod first_view;
+pub mod live;
 pub mod net;
 pub mod timeline;
 pub mod types;

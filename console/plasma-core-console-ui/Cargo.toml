@@ -39,7 +39,9 @@ plasma-core-console-verify = { path = "../plasma-core-console-verify" }
 # the IANA database, so the EST/EDT switch is right without this crate knowing anything about it.
 #
 # No `clock` feature: the console never asks what time it is now, only what a recorded second
-# means, so nothing here reaches for the host clock or the JS Date object.
+# means. One exception, in src/first_view.rs: when a read of the reader fails, the first screen
+# says when, and only the device can know that (the JS Date object, read in one function).
+# Every age on the screen is counted on the reader's clock, never the device's.
 #
 # `filter-by-regex` compiles in only the zones matching CHRONO_TZ_TIMEZONE_FILTER, which is set
 # in .cargo/config.toml beside this file. Measured 2026-11-11 on wasm32, opt-level="z", the same
@@ -69,6 +71,8 @@ features = [
   "Window", "Document", "Element", "HtmlElement", "DomRect", "CssStyleDeclaration",
   "Request", "RequestInit", "Response", "Headers",
   "HtmlCanvasElement", "CanvasRenderingContext2d", "TextMetrics", "MouseEvent", "console",
+  # The live feed (GET /api/live), opened by the page itself: src/first_view.rs.
+  "EventSource", "MessageEvent", "Event", "EventTarget",
 ]
 
 # Size is a correctness property here: this wasm is what a reader downloads before they can check
