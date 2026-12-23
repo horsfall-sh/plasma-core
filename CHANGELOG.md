@@ -10,6 +10,10 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+## [1.4.0-rc.2] - 2026-12-23
+
+A release candidate for 1.4.0. Wire version unchanged; everything here is additive on the wire.
+
 ### Added
 
 - A pair counter. A send's result says what waits between the sender and the recipient:
@@ -31,6 +35,16 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
   read, in progress, and a put-off one once it is delivered again. Work longer than the delivery
   limit (about 2.5 hours) no longer dead-letters its message; the age limit is unchanged. It takes
   effect on a bus with `hold_enabled` set to `true`; on any other bus nothing changes.
+
+### Fixed
+
+- A held send is dropped only on a definite answer. A suspended sender or a passing fault keeps it
+  waiting.
+
+### Known
+
+- A released send left unanswered while its sender is suspended, and then flushed after a sidecar
+  restart during the same suspension, is marked failed and no note says it was held. Send it again.
 
 ## [1.4.0-rc.1] - 2026-12-23
 

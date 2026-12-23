@@ -180,7 +180,7 @@ whether checkpoint finality can be checked. That needs both `--checkpoint-key` a
 
 Ask the model to call `bus_whoami`. It returns alice's id, her signing key id and the bus id:
 
-    {"id": "alice", "sig_kid": "...", "bus": "single-box", "version": "1.4.0-rc.1"}
+    {"id": "alice", "sig_kid": "...", "bus": "single-box", "version": "1.4.0-rc.2"}
 
 Then ask it to send bob a message:
 

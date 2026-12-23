@@ -1,6 +1,6 @@
 {
   "file": "space/header.json",
-  "generator": "plasma-core-proto 1.4.0-rc.1 examples/gen-space-vectors",
+  "generator": "plasma-core-proto 1.4.0-rc.2 examples/gen-space-vectors",
   "label": "space-version-v0",
   "suite": "plasma-core/1",
   "vectors": [
