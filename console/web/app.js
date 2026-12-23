@@ -949,7 +949,9 @@ async function loadSubject() {
       tr.appendChild(hd);
       const pd = el('td');
       if (proof) {
-        pd.appendChild(el('span', 'v-ok', `✓ leaf ${proof.index} of ${proof.size}`));
+        // A-258, finding 41. Nothing on this page checks an inclusion proof, so right or wrong
+        // it is shown as served: plain text, no tick, no green.
+        pd.appendChild(el('span', null, `served, not checked: leaf ${proof.index} of ${proof.size}`));
         pd.appendChild(el('div', 'dim', `${proof.path.length} hashes on the path`));
       } else {
         const [hd2, why] = proofAbsence(view);
@@ -963,7 +965,8 @@ async function loadSubject() {
     box.appendChild(t);
     box.appendChild(
       el('p', 'dim', 'Proofs are index-aligned with the entries above them, and the chain is served ' +
-        'oldest first. The subject is the enrolled id, never a key id.'),
+        'oldest first. The subject is the enrolled id, never a key id. A proof is shown as the bus ' +
+        'served it: this page does not check it, so it carries no tick.'),
     );
   } catch (e) {
     banner('subject-body', 'bad', 'the lookup failed', [
@@ -1106,10 +1109,14 @@ async function checkEnvelope() {
     const view = await api('/api/verify', { method: 'POST', body: hex });
     $('envelope-status').textContent = '';
     const bad = view.checks.filter((c) => !c.ok);
+    // A-258, finding 41. These checks are run by the bus and served. The page runs none of
+    // them, so a pass is plain text ("served, not checked"); a failure the bus reports is red.
     banner(
       'envelope-body',
-      bad.length ? 'bad' : 'ok',
-      bad.length ? `${bad.length} of ${view.checks.length} checks failed` : `all ${view.checks.length} checks passed`,
+      bad.length ? 'bad' : 'info',
+      bad.length
+        ? `the bus reports ${bad.length} of ${view.checks.length} checks failed`
+        : `served, not checked: the bus reports all ${view.checks.length} checks passed`,
       [
         view.index === null || view.index === undefined
           ? 'The bus has never seen this envelope. That is not an error and not a verdict about the ' +
@@ -1120,7 +1127,7 @@ async function checkEnvelope() {
     const ul = el('ul', 'checks');
     for (const c of view.checks) {
       const li = el('li');
-      li.appendChild(el('span', `mark ${c.ok ? 'v-ok' : 'v-bad'}`, c.ok ? '✓' : '✗'));
+      li.appendChild(el('span', `mark ${c.ok ? 'dim' : 'v-bad'}`, c.ok ? '·' : '✗'));
       const body = el('div');
       body.appendChild(el('div', null, c.name));
       if (c.detail) body.appendChild(el('div', 'dim', c.detail));
@@ -1159,9 +1166,10 @@ function renderAbout() {
   };
   card(
     'It verifies, it does not trust',
-    'The ledger, registry and envelope reads return signed bytes. This page checks the signatures ' +
-      "itself with the bus's own plasma-core-proto compiled to wasm, so a proxy that altered an entry " +
-      'turns a row red instead of changing what you see.',
+    'The ledger read returns signed bytes. This page checks their signatures itself with the ' +
+      "bus's own plasma-core-proto compiled to wasm, so a proxy that altered a ledger entry turns a " +
+      'row red instead of changing what you see. Registry and envelope reads are served, not ' +
+      'checked: the page shows what the bus answered, in plain text with no tick.',
   );
   card(
     'Metadata only, by construction',
@@ -1216,6 +1224,25 @@ async function loadOverview() {
 
 function overviewReceipt(o, where = 'overview-banner') {
   const ix = o.index;
+  // A-258, finding 39. The ledger got shorter, or the entry the fold ended on is no longer the
+  // entry at its index. This comes before every other state, an error included: whatever else
+  // is true, the numbers on this screen are about a ledger that is no longer the one served.
+  if (ix.ledger_changed !== null && ix.ledger_changed !== undefined) {
+    banner(where, 'bad', `the ledger changed behind entry ${fmtN(ix.ledger_changed)}`, [
+      'the ledger got shorter or was replaced: it is no longer the one these numbers were counted from',
+      'every number below is from before the change, and nothing is added to them',
+      'the console is reading the ledger again from its first entry; this line stays until that is done',
+      el('div', 'dim', `from before the change: folded ${fmtN(ix.folded)} of ${fmtN(ix.size)} entries`),
+    ]);
+    return;
+  }
+  // Nothing read is nothing verified: no count and no green line (the first start of a ledger).
+  if (!o.refresh_error && !ix.next && !ix.size) {
+    banner(where, 'info', 'the ledger has no entry yet', [
+      'nothing has been read, so nothing here is verified and nothing is counted',
+    ]);
+    return;
+  }
   const lines = [
     `folded ${fmtN(ix.folded)} of ${fmtN(ix.size)} entries`,
     ix.refused ? `entries refused because they did not verify, and not counted: ${fmtN(ix.refused)}` : null,
@@ -2018,8 +2045,11 @@ function durText(s) {
   return `${(s / 3600).toFixed(1)} h`;
 }
 
-// The UTC day a row is about. Today is still going, and says so.
-function dayText(t) {
+// The UTC day a Factory row is about. Today is still going, and says so. (It had the name of
+// the Leakage screen's day text below. Of two functions with one name the later one is the one
+// called, so the Factory tables were handed the wrong one and never drew: A-258, finding 40.
+// test/a258-page.mjs refuses a top-level name declared twice.)
+function factoryDay(t) {
   const d = new Date(t.day * 1000).toISOString().slice(0, 10);
   return t.partial ? `${d} (today, partial)` : d;
 }
@@ -2202,7 +2232,7 @@ function dayTable(title, f, cell, extra) {
   }
   const t = el('table');
   const hr = el('tr');
-  for (const h of ['agent', ...f.days.map(dayText), ...(extra ? extra.heads : [])]) hr.appendChild(el('th', null, h));
+  for (const h of ['agent', ...f.days.map(factoryDay), ...(extra ? extra.heads : [])]) hr.appendChild(el('th', null, h));
   t.appendChild(el('thead')).appendChild(hr);
   const tb = el('tbody');
   for (const a of f.agents) {

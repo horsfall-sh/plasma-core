@@ -266,6 +266,11 @@ pub struct IndexState {
     pub chain_ok: bool,
     /// Entries behind the head. Non-zero means the view is honest but not current.
     pub behind: u64,
+    /// Set when the ledger was found changed behind this fold (A-258, finding 39): it got
+    /// shorter, or the entry this fold ended on is no longer the entry at its index. The number
+    /// is the index of the last entry folded before the change. Every count here is then from
+    /// before the change and says nothing about the ledger as it is now. See [`Live`].
+    pub ledger_changed: Option<u64>,
 }
 
 impl IndexState {
@@ -273,6 +278,11 @@ impl IndexState {
     /// these means some entry was not read, and the trouble may be in that entry.
     pub fn doubts(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if let Some(n) = self.ledger_changed {
+            out.push(format!(
+                "the ledger changed behind entry {n}: every count here is from before the change"
+            ));
+        }
         if self.behind > 0 {
             out.push(format!(
                 "{} ledger entry(ies) are not read yet: the newest trouble may be among them",
@@ -343,6 +353,9 @@ pub struct Index {
     drift: Drift,
     /// The Factory screen's weekly report (A-128 spec d3.1): its own fold, in `week.rs`.
     week: Week,
+    /// The entry this fold ended on: its index and its hash, as the verifier gave it. The next
+    /// page must start with this same entry, or the ledger is not the one that was folded.
+    last: Option<(u64, Option<String>)>,
     state: IndexState,
 }
 
@@ -368,6 +381,7 @@ impl Default for Index {
             flow: Flow::default(),
             drift: Drift::default(),
             week: Week::default(),
+            last: None,
             state: IndexState {
                 chain_ok: true,
                 ..IndexState::default()
@@ -386,6 +400,39 @@ impl Index {
     /// The next ledger index this wants, so the caller fetches only what is missing.
     pub fn next(&self) -> u64 {
         self.state.next
+    }
+
+    /// An empty fold with this one's settings, to fold the ledger again from its first entry.
+    fn fresh(&self) -> Index {
+        let mut ix = Index::default();
+        ix.set_builder(self.week.builder().to_string());
+        ix
+    }
+
+    /// Whether a page fetched from one entry before [`Index::next`] shows that the ledger is no
+    /// longer the one this fold was made from. `size` is the size the server states and
+    /// `entries` are the page's entries as verified.
+    ///
+    /// A fold that has taken no entry has nothing to compare, and for it an empty page means
+    /// "no entry yet". For every other fold the page must start with the entry the fold ended
+    /// on, with the same hash. So an empty page is a change whatever size the server states: an
+    /// unchanged ledger always has that entry to give back. A stated size below what was folded
+    /// is a change of its own.
+    ///
+    /// An entry the verifier could not hash has no hash to compare and is matched by its index
+    /// alone. Such an entry did not verify, so the fold already counts it under `refused` and
+    /// nothing drawn from it is green.
+    fn changed_behind(&self, size: u64, entries: &[EntryView]) -> bool {
+        let Some((index, hash)) = &self.last else {
+            return false;
+        };
+        if size < self.state.next {
+            return true;
+        }
+        match entries.first() {
+            Some(first) => first.index != *index || first.entry_hash != *hash,
+            None => true,
+        }
     }
 
     pub fn state(&self) -> IndexState {
@@ -413,6 +460,7 @@ impl Index {
                 continue;
             }
             self.state.next = e.index + 1;
+            self.last = Some((e.index, e.entry_hash.clone()));
             if !e.verified {
                 self.state.refused += 1;
                 continue;
@@ -1967,6 +2015,11 @@ const NOT_A_REFUSAL: [&str; 3] = ["transport", "bad_reply", "protocol"];
 pub struct Live {
     pub index: Index,
     refused: Option<ApiError>,
+    /// The ledger folded again from its first entry, while [`Live::index`] still holds the fold
+    /// from before a change. It takes that fold's place when it has read the whole ledger.
+    again: Option<Index>,
+    /// How many times the ledger was found changed behind a fold since this console started.
+    changes: u64,
 }
 
 /// At most this many pages per request: a cold start against a long ledger answers with
@@ -1979,6 +2032,14 @@ impl Live {
     /// Each page starts one entry BEFORE the next one wanted, so the verifier is handed the
     /// previous entry and can check the chain link across the page boundary; that overlapping entry
     /// is already folded and `Index::fold` skips it.
+    ///
+    /// **The overlapping entry is also the proof that the ledger is still the one that was
+    /// folded** (A-258, finding 39). When it is not the entry the fold ended on, or the ledger is
+    /// shorter than the fold, the ledger changed behind the fold. The fold is then marked
+    /// ([`IndexState::ledger_changed`]) and nothing more is added to it: its counts stay as they
+    /// were, as counts from before the change. From the next refresh on the ledger is folded
+    /// again from its first entry, beside the old fold, and takes its place once it has read the
+    /// whole ledger. Whether that new fold verified is then its own to say, in its own state.
     pub fn refresh<F, V>(&mut self, mut fetch: F, verify: V, max_pages: u32) -> Result<(), ApiError>
     where
         F: FnMut(u64, u64) -> Result<LedgerPage, ApiError>,
@@ -1988,7 +2049,8 @@ impl Live {
             return Err(e.clone());
         }
         for _ in 0..max_pages {
-            let next = self.index.next();
+            let fed = self.again.as_ref().unwrap_or(&self.index);
+            let next = fed.next();
             let from = next.saturating_sub(1);
             let page = match fetch(from, from + MAX_PAGE) {
                 Ok(p) => p,
@@ -2000,21 +2062,50 @@ impl Live {
                 }
             };
             let v = verify(&page);
+            if fed.changed_behind(page.size, &v.entries) {
+                self.met_a_change();
+                return Ok(());
+            }
             // The verifier calls an empty page "not ok", which is right for a page someone asked
-            // to see verified and wrong here: an empty ledger, or nothing new, is no evidence
-            // either way, and must not latch the receipt's chain_ok to false for good.
+            // to see verified and wrong here: a ledger with no entry yet is no evidence either
+            // way, and must not latch the receipt's chain_ok to false for good. Only a fold that
+            // has taken no entry gets this far with an empty page.
             let chain_ok = v.chain_ok || v.entries.is_empty();
-            self.index.fold(&v.entries, page.size, chain_ok);
-            if self.index.next() >= page.size || self.index.next() == next {
+            let fed = self.again.as_mut().unwrap_or(&mut self.index);
+            fed.fold(&v.entries, page.size, chain_ok);
+            let now = fed.next();
+            if now >= page.size {
+                if let Some(again) = self.again.take() {
+                    self.index = again;
+                }
+                break;
+            }
+            if now == next {
                 break;
             }
         }
         Ok(())
     }
 
+    /// The ledger is not the one that was folded. Mark the fold on show, once, with the entry it
+    /// ended on, and start (or start over) the fold from the first entry.
+    fn met_a_change(&mut self) {
+        self.changes += 1;
+        if self.index.state.ledger_changed.is_none() {
+            self.index.state.ledger_changed = Some(self.index.state.next.saturating_sub(1));
+        }
+        self.again = Some(self.index.fresh());
+    }
+
     /// The latched refusal, if there is one, for the answer to carry.
     pub fn refused(&self) -> Option<&ApiError> {
         self.refused.as_ref()
+    }
+
+    /// How many times the ledger was found changed behind a fold since this console started.
+    /// It stays after the new fold has taken over: the change happened, whatever is shown now.
+    pub fn ledger_changes(&self) -> u64 {
+        self.changes
     }
 }
 

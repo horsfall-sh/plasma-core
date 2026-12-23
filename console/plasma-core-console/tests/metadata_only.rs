@@ -447,6 +447,7 @@ fn the_index_views_have_exactly_the_fields_they_are_allowed() {
         "owner_channel",
         "chain_ok",
         "behind",
+        "ledger_changed",
     ];
     let window = ["from", "to", "count"];
     let ranked = ["rows", "total"];
@@ -612,6 +613,7 @@ fn the_call_views_have_exactly_the_fields_they_are_allowed() {
         "owner_channel",
         "chain_ok",
         "behind",
+        "ledger_changed",
     ];
     let ranked = ["rows", "total"];
     let caller_row = [

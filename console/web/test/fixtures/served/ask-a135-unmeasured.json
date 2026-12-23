@@ -71,7 +71,8 @@
     "unattributed": 0,
     "owner_channel": 0,
     "chain_ok": true,
-    "behind": 0
+    "behind": 0,
+    "ledger_changed": null
   },
   "refresh_error": null
 }

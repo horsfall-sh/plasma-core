@@ -7,16 +7,46 @@
 //! limitation and an intentional one — the console binds loopback (or the LAN, behind the
 //! operator's own authentication) and serves one or two readers, so a connection pool would be
 //! machinery without a job. The timeouts are what stop a stalled reader from wedging it.
+//!
+//! No request stops it (A-258 section 6, test T12). Bytes that are not a well-formed request
+//! get a 400 and are counted; a fault inside one request ends that request only, with a 500,
+//! and is counted too. Neither count holds anything the client sent.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 const MAX_HEADERS: usize = 64;
 const MAX_LINE: u64 = 8 * 1024;
 const MAX_BODY: usize = 256 * 1024;
+/// For one request in all, from its first byte to its last, and again for the answer. It used
+/// to bound each read on its own, so a client sending a byte at a time could hold the one
+/// thread for as long as it liked.
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+
+static BAD_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static FAULTS: AtomicU64 = AtomicU64::new(0);
+
+/// What this server refused since the process started, as two counts and nothing else.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Refused {
+    /// Requests answered 400: not well formed, over a limit, or not finished in time.
+    pub bad_requests: u64,
+    /// Requests that ended in a fault of this program and were answered 500. After one, the
+    /// caller's own state may be half changed: it is the caller's to rebuild what it shows.
+    pub faults: u64,
+}
+
+/// The counts so far. Process-wide: the console runs one server.
+pub fn refused() -> Refused {
+    Refused {
+        bad_requests: BAD_REQUESTS.load(Ordering::Relaxed),
+        faults: FAULTS.load(Ordering::Relaxed),
+    }
+}
 
 pub struct Request {
     pub method: String,
@@ -90,29 +120,39 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Payload Too Large",
+        500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "Error",
     }
 }
 
-/// Percent-decoding, enough for query values (hex ids and identity names).
-fn pct(s: &str) -> String {
+fn hex_digit(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Percent-decoding of one query key or value. `None` unless it is well formed: every `%` is
+/// followed by two hex digits, and the decoded bytes are UTF-8.
+///
+/// The digits are read from the bytes. Slicing the text at a computed offset is a fault when the
+/// cut falls inside a character, and that fault used to stop the console (finding 38).
+fn pct(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'%' if i + 2 < b.len() => match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                Ok(v) => {
-                    out.push(v);
-                    i += 3;
-                }
-                Err(_) => {
-                    out.push(b'%');
-                    i += 1;
-                }
-            },
+            b'%' => {
+                let hi = hex_digit(*b.get(i + 1)?)?;
+                let lo = hex_digit(*b.get(i + 2)?)?;
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
             b'+' => {
                 out.push(b' ');
                 i += 1;
@@ -123,44 +163,82 @@ fn pct(s: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
-fn parse_query(raw: &str) -> BTreeMap<String, String> {
+fn parse_query(raw: &str) -> Option<BTreeMap<String, String>> {
     raw.split('&')
         .filter(|p| !p.is_empty())
         .map(|p| match p.split_once('=') {
-            Some((k, v)) => (pct(k), pct(v)),
-            None => (pct(p), String::new()),
+            Some((k, v)) => Some((pct(k)?, pct(v)?)),
+            None => Some((pct(p)?, String::new())),
         })
         .collect()
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<Request> {
-    let mut r = BufReader::new(stream.try_clone().ok()?);
+/// One request's bytes, with one time limit for all of them however they are cut into reads.
+struct Timed<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        let mut stream = self.stream;
+        stream.read(buf)
+    }
+}
+
+/// One line of the head, without its line end. `None` when the line is not UTF-8, is longer
+/// than [`MAX_LINE`], or the bytes stop before its end.
+fn head_line(r: &mut impl BufRead) -> Option<String> {
     let mut line = String::new();
     r.by_ref().take(MAX_LINE).read_line(&mut line).ok()?;
-    let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
+    let line = line.strip_suffix('\n')?;
+    Some(line.strip_suffix('\r').unwrap_or(line).to_string())
+}
 
+/// Read one request, or `None` for anything that is not one. Nothing is guessed and nothing is
+/// repaired: the caller answers 400.
+fn read_request(stream: &TcpStream, within: Duration) -> Option<Request> {
+    let mut r = BufReader::new(Timed {
+        stream,
+        until: Instant::now() + within,
+    });
+    let line = head_line(&mut r)?;
+    let mut parts = line.split(' ');
+    let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || method.is_empty() || !version.starts_with("HTTP/1.") {
+        return None;
+    }
+    // A target is visible ASCII (RFC 3986). A browser encodes everything else; bytes sent raw
+    // are a hand-made request, and there is no rule here for what they would mean.
+    if !target.starts_with('/') || !target.bytes().all(|c| c.is_ascii_graphic()) {
+        return None;
+    }
+
+    // The head ends with an empty line, within the limit. A head that never ends is refused,
+    // not passed on as if it had.
     let mut length = 0usize;
-    for _ in 0..MAX_HEADERS {
-        let mut h = String::new();
-        if r.by_ref().take(MAX_LINE).read_line(&mut h).ok()? == 0 {
-            break;
-        }
-        let h = h.trim_end();
+    let mut ended = false;
+    for _ in 0..=MAX_HEADERS {
+        let h = head_line(&mut r)?;
         if h.is_empty() {
+            ended = true;
             break;
         }
         if let Some((k, v)) = h.split_once(':')
             && k.eq_ignore_ascii_case("content-length")
         {
-            length = v.trim().parse().unwrap_or(0);
+            length = v.trim().parse().ok()?;
         }
     }
-    if length > MAX_BODY {
+    if !ended || length > MAX_BODY {
         return None;
     }
     let mut body = vec![0u8; length];
@@ -169,11 +247,11 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     }
 
     let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), parse_query(q)),
-        None => (target, BTreeMap::new()),
+        Some((p, q)) => (p.to_string(), parse_query(q)?),
+        None => (target.to_string(), BTreeMap::new()),
     };
     Some(Request {
-        method,
+        method: method.to_string(),
         path,
         query,
         body,
@@ -216,7 +294,15 @@ fn write_response(stream: &mut TcpStream, res: &Response) {
 }
 
 /// Serve until the process is stopped. `handler` sees one request at a time.
-pub fn serve<F>(listener: TcpListener, mut handler: F) -> std::io::Result<()>
+pub fn serve<F>(listener: TcpListener, handler: F) -> std::io::Result<()>
+where
+    F: FnMut(Request) -> Response,
+{
+    serve_within(listener, IO_TIMEOUT, handler)
+}
+
+/// [`serve`], with the time one request may take in all.
+fn serve_within<F>(listener: TcpListener, within: Duration, mut handler: F) -> std::io::Result<()>
 where
     F: FnMut(Request) -> Response,
 {
@@ -225,11 +311,20 @@ where
             Ok(s) => s,
             Err(_) => continue,
         };
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-        let res = match read_request(&mut stream) {
-            Some(req) => handler(req),
-            None => Response::text(400, "bad request\n"),
+        let _ = stream.set_write_timeout(Some(within));
+        // A fault while reading or answering one request ends that request, not the server.
+        // The handler's own state is the handler's to doubt afterwards: see `Refused::faults`.
+        let answered = catch_unwind(AssertUnwindSafe(|| read_request(&stream, within).map(&mut handler)));
+        let res = match answered {
+            Ok(Some(res)) => res,
+            Ok(None) => {
+                BAD_REQUESTS.fetch_add(1, Ordering::Relaxed);
+                Response::text(400, "bad request\n")
+            }
+            Err(_) => {
+                FAULTS.fetch_add(1, Ordering::Relaxed);
+                Response::text(500, "this request failed inside the console\n")
+            }
         };
         write_response(&mut stream, &res);
     }
@@ -242,7 +337,7 @@ mod tests {
 
     #[test]
     fn unknown_query_keys_are_kept_and_ignored() {
-        let q = parse_query("from=0&to=10&nonsense=1&utm_source=x");
+        let q = parse_query("from=0&to=10&nonsense=1&utm_source=x").unwrap();
         let req = Request {
             method: "GET".into(),
             path: "/api/ledger".into(),
@@ -257,9 +352,22 @@ mod tests {
 
     #[test]
     fn percent_and_plus_decode() {
-        assert_eq!(pct("smoke%2Dauditor"), "smoke-auditor");
-        assert_eq!(pct("a+b"), "a b");
-        assert_eq!(pct("100%"), "100%");
+        assert_eq!(pct("smoke%2Dauditor").as_deref(), Some("smoke-auditor"));
+        assert_eq!(pct("a+b").as_deref(), Some("a b"));
+        assert_eq!(pct("caf%C3%A9").as_deref(), Some("caf\u{e9}"));
+    }
+
+    #[test]
+    fn a_percent_sign_that_starts_no_escape_is_refused_not_guessed() {
+        // Finding 38: `%a` and then a two-byte character used to cut the text inside that
+        // character, and the fault stopped the console.
+        assert_eq!(pct("%a\u{e9}"), None);
+        assert_eq!(pct("100%"), None);
+        assert_eq!(pct("%4"), None);
+        assert_eq!(pct("%zz"), None);
+        // Decoded bytes that are not UTF-8 are no text.
+        assert_eq!(pct("%ff%fe"), None);
+        assert!(parse_query("from=0&to=1%").is_none());
     }
 
     // ---- T12 (finding 38): no request stops the server --------------------------------------

@@ -294,12 +294,49 @@ fn serve(argv: &[String]) -> Result<(), String> {
         asks,
         plugins,
     };
+    started();
     let mut live = Live::default();
-    live.index.set_builder(builder);
+    live.index.set_builder(builder.clone());
+    let mut faults = http::refused().faults;
     http::serve(listener, move |req| {
+        // A request that ended in a fault may have left the fold half changed. Nothing half
+        // changed is served: the ledger is folded again from its first entry.
+        let seen = http::refused().faults;
+        if seen != faults {
+            faults = seen;
+            live = Live::default();
+            live.index.set_builder(builder.clone());
+        }
         route(&mut console, &mut live, &web, &ui, &sources, req)
     })
     .map_err(|e| e.to_string())
+}
+
+/// When this process started serving, in Unix seconds. A console that was stopped and started
+/// again has a later time here, so a reader can tell "it stayed up" from "it came back".
+fn started() -> i64 {
+    static STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(now)
+}
+
+/// `/api/health`: the bus as measured now, and this console's own start time.
+#[derive(serde::Serialize)]
+struct HealthAnswer {
+    #[serde(flatten)]
+    health: plasma_core_console::api::Health,
+    started: i64,
+}
+
+/// What this console itself refused or doubted since it started. None of it is in the ledger:
+/// these are requests that never reached the bus, and changes of the ledger behind the fold.
+#[derive(serde::Serialize)]
+struct ConsoleRefusals {
+    /// Requests answered 400, and requests that ended in a fault and were answered 500. The
+    /// page shows the two as one line, "bad request".
+    #[serde(flatten)]
+    http: http::Refused,
+    /// Times the ledger got shorter or was replaced behind the fold (A-258, finding 39).
+    ledger_changes: u64,
 }
 
 fn err_response(e: ApiError) -> Response {
@@ -537,6 +574,7 @@ fn overview(console: &mut Console, live: &mut Live, expected: &Path, req: &Reque
 struct SecurityAnswer {
     #[serde(flatten)]
     security: plasma_core_console::index::Security,
+    console: ConsoleRefusals,
     refresh_error: Option<ApiError>,
 }
 
@@ -546,6 +584,10 @@ fn security(console: &mut Console, live: &mut Live) -> SecurityAnswer {
     let refresh_error = refresh(console, live);
     SecurityAnswer {
         security: live.index.security(now()),
+        console: ConsoleRefusals {
+            http: http::refused(),
+            ledger_changes: live.ledger_changes(),
+        },
         refresh_error,
     }
 }
@@ -1038,7 +1080,10 @@ fn route(
         }
         ("GET", "/api/pins") => ok_json(&console.pins()),
         ("GET", "/api/expected") => ok_json(&expected_roster(&sources.expected)),
-        ("GET", "/api/health") => ok_json(&console.health()),
+        ("GET", "/api/health") => ok_json(&HealthAnswer {
+            health: console.health(),
+            started: started(),
+        }),
         ("GET", "/api/overview") => ok_json(&overview(console, live, &sources.expected, &req)),
         ("GET", "/api/security") => ok_json(&security(console, live)),
         ("GET", "/api/calls") => ok_json(&calls(console, live)),
