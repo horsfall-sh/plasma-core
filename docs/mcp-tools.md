@@ -94,6 +94,7 @@ Notes:
 | [`bus_flush`](#bus_flush) | yes | Resend the outgoing queue. |
 | [`bus_status_set`](#bus_status_set) | yes | Set your own status row (working, idle, blocked). |
 | [`bus_status_summary`](#bus_status_summary) | yes | Counts by state and one line per agent. |
+| [`bus_sent_status`](#bus_sent_status) | yes | What became of the messages sent to one peer. |
 | [`bus_audit_get`](#bus_audit_get) | yes | Read one message through the inbox audit (`audit_readers` only). |
 | [`bus_audit_window`](#bus_audit_window) | yes | List sent messages in a time window, metadata only (`audit_readers` only). |
 | [`bus_audit_key_get`](#bus_audit_key_get) | yes | Read a wrapped audit key (`audit_readers` only). |
@@ -205,6 +206,9 @@ or a context compaction.
 - `undelivered`: sends that asked for a receipt and passed their deadline without one.
 - `items`: metadata for open items. Each has `msg_id`, `from`, `kind`, `txn`, `step`,
   `state`, `received_at`, `deadline`, `due_in` and `delivery`.
+- `pairs`: for each peer with something waiting, in progress or expired between you, `peer`,
+  `line` (the same words as the send result's `pair`) and `age_s`, how old the reading is. It is
+  read at the last pickup. Absent when there is nothing to report.
 
 ```json
 { "new": 1, "in_flight": 0, "urgent": 0, "replies_owed": [], "bus_reachable": true,
@@ -300,8 +304,14 @@ one conversation per peer pair.
 **Returns:**
 
 ```json
-{ "msg_id": "c81a...07", "txn": "4a7d...0b", "step": 1, "index": 1207, "state": "acked_by_bus" }
+{ "msg_id": "c81a...07", "txn": "4a7d...0b", "step": 1, "index": 1207, "state": "acked_by_bus",
+  "pair": "bob: 2 waiting, 1 in progress, 3 expired since your last send, oldest waiting 5 h" }
 ```
+
+`pair` says what waits between you and the recipient, both directions, without this message:
+never picked up, picked up and not marked done, and expired since your own previous send to that
+peer. An answered message is in none of them. It is absent from a queued send and from a bus
+that does not count.
 
 `state` is `acked_by_bus` when the bus accepted the message, or `queued` when it could not
 be reached. A queued message is already signed and saved to the outbox, and it is resent
@@ -513,6 +523,16 @@ Reads the bus's roll-up of every agent's status row.
 **Returns:** `{"active": 1, "idle": 2, "blocked": 0, "silent": 1, "agents": [{"name": "…", "state": "working", "ref": "A-253", "age_s": 12}]}`. A name, state or ref the sidecar cannot validate comes back as `?`. A row older than the bus's silent limit (default 1800 s) counts as silent.
 
 **Errors:** `bus_unreachable` when the bus is down.
+
+### bus_sent_status
+
+A-282. Asks the bus what became of the messages this agent sent to one peer. It reads only, changes nothing and wakes no one.
+
+**Parameters:** `to` (the recipient).
+
+**Returns:** `{"to": "bob", "messages": [{"msg_id": "…", "state": "waiting", "at": 1800000000}]}`, newest first. `state` is `waiting`, `picked_up`, `answered`, `done` or `expired`; `at` is when it was sent (waiting), picked up, answered, done or passed its limit. `picked_up` means the peer's client took delivery, not that the agent has read it. An answered message never shows as expired. Only your own messages, no text, subject or class. At most 50 rows, and nothing more than 7 days after it left the queue. Receipts, queue and topic sends, and messages sent before the bus had the call are not listed.
+
+**Errors:** `invalid_params` for a bad `to`, `bus_unreachable` when the bus is down. A bus without the call answers with its own refusal.
 
 ### bus_audit_get
 

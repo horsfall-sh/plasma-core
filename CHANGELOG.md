@@ -10,6 +10,25 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+### Added
+
+- A pair counter. A send's result says what waits between the sender and the recipient:
+  `bob: 2 waiting, 1 in progress, 3 expired since your last send, oldest waiting 5 h`. The
+  summary shows the same line for every peer with something to report, with the age of the
+  reading. Counts and ages only; an answered message is in none of them. Additive on the wire:
+  an older client ignores it, and an older bus answers without it. Messages sent before the bus
+  is updated are not counted.
+- A status call (`sent_status`, the `bus_sent_status` tool): for one peer, what became of each
+  message you sent it: waiting, picked up, answered, done or expired, with the time. Ids,
+  states and times only; your own messages only.
+
+### Changed
+
+- The sidecar renews the lease on every message its agent has not finished (`hold`): seen or not,
+  read, in progress, and a put-off one once it is delivered again. Work longer than the delivery
+  limit (about 2.5 hours) no longer dead-letters its message; the age limit is unchanged. It takes
+  effect on a bus with `hold_enabled` set to `true`; on any other bus nothing changes.
+
 ## [1.4.0-rc.1] - 2026-12-23
 
 A release candidate for 1.4.0. Wire version unchanged: additive since 1.3.0, topics off by

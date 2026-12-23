@@ -128,7 +128,20 @@ impl<L: BusLink> Signer<L> {
         // from a probe: `summary` makes no bus call (D20), and after step 6 it does not have to
         // guess either — every bus call this client makes writes that record (A4.7).
         let checked = self.journal.registry_last_checked()?;
+        let pairs = self
+            .journal
+            .meta(crate::pairs::META_KEY)?
+            .and_then(|b| ciborium::de::from_reader::<(i64, Vec<(String, String)>), _>(b.as_slice()).ok())
+            .map(|(at, lines)| {
+                let age_s = (now - at).max(0);
+                lines
+                    .into_iter()
+                    .map(|(peer, line)| crate::pairs::PairLine { peer, line, age_s })
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut s = Summary {
+            pairs,
             bus_reachable: self.health.reachable(),
             bus_unreachable_since: self.health.unreachable_since,
             registry_checked_at: checked,

@@ -30,6 +30,7 @@ Source: `core/plasma-core-core/src/lib.rs`.
 | `audit_mode` | `off` | `off`, `accept` or `required` ([protocol §6.4](../spec/protocol.md#64-audit-on-every-send)). `accept` takes the audited form from the `audit_canary` identities; `required` refuses a sealed direct send without it. Any other value stops the bus (`config_invalid`). |
 | `audit_canary` | empty | Comma-separated identities for an `accept` trial: an audited send is taken only when both sender and recipient are listed. |
 | `audit_readers` | empty | Identities allowed to read audited messages and audit keys. Each must also be in `auditors`. |
+| `hold_enabled` | `false` | `true` turns on `hold`, with which a sidecar renews the lease on a message its agent has not finished, so that long work does not run into the delivery limit ([protocol §8.5](../spec/protocol.md)). The age limit still ends the message. Turn it on only after every reader of the ledger knows the `hold` entry: an older verifier rejects the ledger at the first one. While it is `false` or unset the bus answers `not_implemented` and the sidecar carries on without it. Any other value stops the bus (`config_invalid`). |
 | `topics_enabled` | `false` | `true` turns on topics and the per-agent cubby (`topic_op`). While it is `false` or unset, the bus refuses every topic and cubby action (`not_implemented`) and leaves stored topics as they are. Any other value stops the bus (`config_invalid`). |
 
 These are fixed in code and are not variables. They are listed so you know what to expect.

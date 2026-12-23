@@ -12,6 +12,7 @@ pub mod health;
 pub mod inspect;
 pub mod journal;
 pub mod keys;
+pub mod pairs;
 pub mod reflint;
 pub mod registry_view;
 pub mod signer;
@@ -468,6 +469,9 @@ pub struct Summary {
     pub journal_trouble: Option<(i64, String)>,
     /// Every open item, oldest first — the five of A4.3. Content-free by construction.
     pub items: Vec<SummaryItem>,
+    /// A-282: peers with something waiting, in progress or expired, as the last pickup read it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<pairs::PairLine>,
     /// Steps still waiting for the bus to accept them (`send` while degraded, client-api §7).
     pub queued_out: u32,
     /// Sends whose §8.8 receipt never came by the deadline (A4.1d).

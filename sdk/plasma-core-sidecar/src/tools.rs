@@ -314,6 +314,15 @@ fn s_status_summary() -> Value {
     json!({"type": "object", "properties": {}, "additionalProperties": false})
 }
 
+fn s_sent_status() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"to": {"type": "string", "description": "the one recipient whose rows you want"}},
+        "required": ["to"],
+        "additionalProperties": false
+    })
+}
+
 fn s_audit_get() -> Value {
     json!({
         "type": "object",
@@ -450,6 +459,13 @@ pub const TOOLS: &[Tool] = &[
         description: "Counts of active, idle, blocked and silent agents, and one line per agent with its \
                       state, task id and age. Not a message; wakes no one.",
         schema: s_status_summary,
+    },
+    Tool {
+        name: "bus_sent_status",
+        description: "What became of the messages you sent to one peer, newest first: id, state (waiting, \
+                      picked_up, answered, done, expired) and unix time. No content. picked_up means the \
+                      peer's client took delivery, not that anyone read it. Wakes no one.",
+        schema: s_sent_status,
     },
     Tool {
         name: "bus_audit_get",
@@ -860,13 +876,18 @@ fn log_halt(code: &str, detail: &str) {
 }
 
 fn receipt_json(r: &plasma_core_client::signer::SendReceipt) -> Value {
-    json!({
+    let mut v = json!({
         "msg_id": hex::encode(r.msg_id),
         "txn": hex::encode(r.txn),
         "step": r.step,
         "index": r.index,
         "state": r.state,
-    })
+    });
+    // A-282: absent from a queued send and from a bus without the counter
+    if let Some(line) = &r.pair {
+        v["pair"] = json!(line);
+    }
+    v
 }
 
 /// Call one tool. An unknown name is the caller's mistake, not a crash.
@@ -1057,6 +1078,15 @@ pub fn call<L: BusLink>(sg: &mut Signer<L>, name: &str, args: &Value) -> Result<
             let v = sg.status_summary().map_err(signer_err)?;
             let v = serde_json::to_value(&v).map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
             Ok(Output::data(v))
+        }
+        "bus_sent_status" => {
+            let to = req_str(m, "to")?;
+            if !plasma_core_proto::id::valid_id(to) {
+                return Err(RpcError::params("to: an identity id"));
+            }
+            let rows = sg.sent_status(to).map_err(signer_err)?;
+            let rows = serde_json::to_value(&rows).map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
+            Ok(Output::data(json!({"to": to, "messages": rows})))
         }
         "bus_audit_get" => {
             let id = fixed::<32>(m, "msg_id")?.ok_or_else(|| RpcError::params("msg_id is required"))?;

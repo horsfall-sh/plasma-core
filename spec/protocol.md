@@ -826,8 +826,8 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 
 | op | args | effect | response |
 |---|---|---|---|
-| `send` | the Message map itself, `{1: Envelope, 2: body?}` (§5), not wrapped | validate (§7.4), enqueue to `rcp`, ledger `send` | `{msg_id, accepted_at, index}` (`index`: the `send` ledger entry's `i`, §10.1) |
-| `pickup` | `{1: channel tstr, 2: max uint ≤ 16, 3: wait_ms uint ≤ 30000}` | atomic claim with lease (§8.5); the caller **MUST** own the channel (`not_holder`) | `{items: [{msg_id, delivery, lease_until, Message, index, proof?}], next: bool, checkpoint: note / null}` (`proof`: inclusion proof of the `send` entry against the witnessed checkpoint returned as `checkpoint`, once one covers it, §10.2) |
+| `send` | the Message map itself, `{1: Envelope, 2: body?}` (§5), not wrapped | validate (§7.4), enqueue to `rcp`, ledger `send` | `{msg_id, accepted_at, index, counts?}` (`index`: the `send` ledger entry's `i`, §10.1; `counts`, key 5: the pair counter, §8.5; absent for a `receipt`, when the counts cannot be worked out, and on a retry answered from the ledger) |
+| `pickup` | `{1: channel tstr, 2: max uint ≤ 16, 3: wait_ms uint ≤ 30000}` | atomic claim with lease (§8.5); the caller **MUST** own the channel (`not_holder`) | `{items: [{msg_id, delivery, lease_until, Message, index, proof?}], next: bool, checkpoint: note / null, pairs?: [[peer tstr, counts]]}` (`pairs`, key 4: the caller's pairs with something to report, §8.5, absent when there are none; `proof`: inclusion proof of the `send` entry against the witnessed checkpoint returned as `checkpoint`, once one covers it, §10.2) |
 | `ack` | `{1: channel tstr, 2: msg_id, 3: delivery uint}` | delete if caller holds it on this channel at this delivery (§8.5) | `{ok}` |
 | `nack` | `{1: channel tstr, 2: msg_id, 3: delivery, 4: reason tstr}` | release the lease early, redeliver later to the same channel | `{ok}` |
 | `hold` | `{1: channel tstr, 2: msg_id, 3: delivery uint}` | the claimant has the entry journaled and is still processing it: reset its strikes and renew its lease (§8.5); same checks as `ack` | `{ok, lease_until}` (`lease_until`: uint, unix seconds) |
@@ -854,6 +854,7 @@ A request is a COSE_Sign1 (tag 18) with `external_aad` purpose `req` and this pa
 | `topic_op` | `{1: action tstr, 2: params bstr (a CBOR map, text keys)}`; any authenticated caller, the action's own rules apply; while the deployment's `topics_enabled` is not `true` (the default) every action is refused with `not_implemented` before any topic state is read (§12.7 to §12.15 and the cubby): `topic_create`, `topic_reserve`, `topic_accept`, `topic_post`, `topic_read`, `topic_leave`, `topic_propose`, `topic_vote_record`, `topic_vote`, `topic_audit_ack`, `topic_epoch`, `topic_fork`, `topic_expire`, `topic_dispute`, `topic_expire_run`, `cubby_put`, `cubby_get`, `cubby_list`, `cubby_delete`. Each accepted action appends one `registry` ledger entry with the caller, the time, the action and, for a cubby put, the stored size; no content. The entry is appended before the change is made, and topic and cubby state is held in the bus's stores, so it outlives a request and a restart. A refusal carries the §15 code of the rule it broke | `{1: ok}` plus the action's own fields |
 | `checkin` | `{1: status tstr, 2: task_class tstr}` | **DEPRECATED (A-253):** the bus still answers `not_implemented`; the sidecar sends `status_set` instead. Removal planned for v1.5. §11 | `{ok, next_due}` |
 | `inbox_summary` | `{}` | counts on my inbox channel: `{1: deliverable, 2: in_flight, 3: dead}`, then, on a bus with a space store, `4: spaces_changed, 5: asks_open, 6: asks_answered` (spaces spec §5.8; 5 and 6 are 0 in S1, and keys 4-6 are absent when the bus has no space store or it did not answer); lease-free (nothing is claimed, read or moved) | map |
+| `sent_status` | `{1: peer}`; any authenticated caller, about its own messages only: one row for each inbox message it sent to `peer` (§8.5), newest first; no text, subject or class. Read only, not ledgered | `{1: [[msg_id bstr .size 32, state, time uint]]}` |
 | `registry_get` | `{1: subject tstr}` | the subject's **signed entry chain** (§9.1), oldest first, with an inclusion proof and the checkpoint note for every entry a witnessed checkpoint covers | `{entries: [RegistryEntry], proofs: [proof / null], checkpoint: note / null}` |
 | `verify` | `{1: Envelope bstr}` | the bus re-runs the §5 and §4 checks on the envelope against its registry view and reports each; then whether the envelope's `send` is in the ledger | `{checks: [{name tstr, ok bool, detail tstr}], msg_id, index / null, proof / null, checkpoint: note / null}` (checks, in order: `envelope` structure and header rules, `kid` known, `sender` owns the kid, `status` of the sender, `validity` of the kid at `ts`, `signature`; `index` is the `send` entry's, `proof` is against the witnessed checkpoint, §10.2). The answer is untrusted like every response (§7.5): a signer performs these checks itself; `verify` serves consoles and operators |
 | `enrol` | `{1: RegistryEntry}` | §9.2, the first entry for a new identity | `{entry_hash, index}` |
@@ -1179,6 +1180,30 @@ A `send` for a `(txn, step)` that is already taken with a **different** `msg_id`
   subscription entry belongs to one subscriber. A shared work queue (version 1.x) delivers
   each entry to exactly one member at a time; failover to another member happens only after
   `3 × lease_s` and is a ledger event (`failover`).
+
+- **Pair counter.** A reading aid on top of delivery, never a gate on it. For each pair of
+  identities the bus keeps one small record of the inbox messages between them (times and a
+  try count, no content) and each side's last send. `counts` is `[waiting, in_progress,
+  expired, oldest_waiting_s / null]`, over both directions, without the message being sent:
+  `waiting`, accepted and never claimed; `in_progress`, claimed at least once and not acked;
+  `expired`, past a dead-letter limit since the caller's own previous send to that peer,
+  whether or not the entry has been moved yet (on a first send, every one still recorded);
+  `oldest_waiting_s`, the age of the oldest waiting one. A message its recipient answered with
+  a `reply`, or acked, is in none of them. A freeze-held message is waiting. A `receipt` is not
+  counted. A caller is told only about its own pairs. A store fault leaves the counts out or
+  stale and fails no call. Messages accepted before the counter existed are not counted.
+  A record is kept for 7 days after its message was acked or passed its limit; of the acked and
+  answered ones at most 50 per direction, and at most 512 records per pair and 64 peers per
+  identity, so the counts of a pair busier than that are a floor.
+  `sent_status` answers from the same record, about the caller's own messages only. `state`
+  is, in this order of precedence: `done` (acked), `answered` (its recipient replied),
+  `expired` (past a dead-letter limit), `picked_up` (claimed at least once), else `waiting`;
+  `time` is when it was acked, answered, passed the limit, first claimed, or sent. So an
+  answered message never reads as expired. At most 50 rows per peer, newest first, and none
+  more than 7 days after its message left the queue, whether or not the record has been
+  pruned. A record this bus version cannot read answers `store_unavailable`, not an empty
+  list. Receipts, queue and topic sends, and messages accepted before the counter existed have
+  no row.
 
 Processing is **exactly-once by the client**: the signer journals each delivery and the agent
 acks after processing; a redelivery with the same `msg_id` is recognised by the journal

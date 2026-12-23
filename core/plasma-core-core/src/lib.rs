@@ -20,6 +20,7 @@ pub mod http_map;
 mod import;
 pub mod info;
 pub mod ops;
+mod pairs;
 pub mod quiesce;
 pub mod refusals;
 pub mod space_call;
