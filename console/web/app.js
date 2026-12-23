@@ -964,6 +964,9 @@ async function loadSubject() {
       tr.appendChild(el('td', 'dim', String(i)));
       const hd = el('td', 'hash mono-wrap', short(hex, 24));
       hd.title = 'the signed registry entry as served';
+      // A-258, T15. Nothing on this page checks the signature of a registry entry, so an entry
+      // with a changed byte would be drawn the same. The cell says so in words.
+      hd.appendChild(el('div', 'dim', 'served, not checked: this page does not check its signature'));
       tr.appendChild(hd);
       const pd = el('td');
       if (proof) {
@@ -983,8 +986,8 @@ async function loadSubject() {
     box.appendChild(t);
     box.appendChild(
       el('p', 'dim', 'Proofs are index-aligned with the entries above them, and the chain is served ' +
-        'oldest first. The subject is the enrolled id, never a key id. A proof is shown as the bus ' +
-        'served it: this page does not check it, so it carries no tick.'),
+        'oldest first. The subject is the enrolled id, never a key id. An entry and its proof are ' +
+        'shown as the bus served them: this page checks neither, so neither carries a tick.'),
     );
   } catch (e) {
     banner('subject-body', 'bad', 'the lookup failed', [
