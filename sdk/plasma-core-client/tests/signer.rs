@@ -1623,7 +1623,8 @@ fn a_held_send_waits_out_a_suspend() {
 
     let suspend = Body::Suspend { reason: "test".into() };
     admin_ops(&w, "alice", vec![(suspend.clone(), T0 - 10)], 0);
-    alice.watch_self().unwrap();
+    // the release itself meets the suspend: the bus refuses the key read, and the row stays
+    assert_eq!(alice.flush().unwrap(), 0);
     assert!(alice.paused());
     alice.tick();
     assert!(alice.flush().is_err(), "a paused signer posts nothing");
