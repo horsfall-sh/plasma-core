@@ -240,7 +240,9 @@ const SCREENS = {
   ask: {
     async draw() {
       const page = loadPage(APP, served({
-        '/api/asks': 'asks.json', '/api/leakage': 'leakage.json', '/api/ask?id=A-135': 'ask-a135.json',
+        // The listed pair: with no ask list the reader maps no transaction to the ask, and the
+        // page then draws the measure only (no timeline, nobody waited on).
+        '/api/asks': 'asks-listed.json', '/api/leakage': 'leakage.json', '/api/ask?id=A-135': 'ask-a135-listed.json',
       }), ['drawPanel', 'PANEL_PLACE']);
       await panel(page, 'asks', page.loadAsks);
       await new Promise((r) => setTimeout(r, 10)); // the leakage card loads beside the list
@@ -249,7 +251,7 @@ const SCREENS = {
     },
     places: ['ask-body'],
     tables: ['Timeline', 'Measure'],
-    plain: ['Waiting on', 'Who talked to whom', 'Stuck'],
+    plain: ['A-135 · ', 'Waiting on', 'Who talked to whom', 'Stuck'],
   },
   overview: {
     draw: servedScreen('overview', '/api/overview', 'overview.json', 'loadOverview'),
@@ -418,6 +420,9 @@ const SCREENS = {
 };
 
 const heading = (card) => (card.all('h3')[0] ? card.all('h3')[0].textContent : null);
+// The Measure note of an ask lists why a labelled send is in no measure, and one of the reasons
+// it names is this. It is a sentence of the page about a token report, not a read that failed.
+const LEFT_OUT_REASON = 'a token report that could not be read';
 const filled = (table) => table.all('th').length >= 1 && table.all('tr').length >= 2;
 
 // One screen, drawn and read as `SCREENS` says. Throws at the first thing that is not so.
@@ -426,7 +431,7 @@ async function drawnWhole(screen) {
   const nodes = screen.places.map((id) => page.$(id));
   for (const [i, node] of nodes.entries()) {
     assert.ok(node.textContent.trim() !== '', `${screen.places[i]} is left empty`);
-    assert.doesNotMatch(node.textContent, /could not be (drawn|read)/, screen.places[i]);
+    assert.doesNotMatch(node.textContent.replaceAll(LEFT_OUT_REASON, ''), /could not be (drawn|read)/, screen.places[i]);
     for (const t of node.all('table')) assert.ok(filled(t), `${screen.places[i]}: a table with no header or no row`);
   }
   const cards = nodes.flatMap((n) => n.byClass('card')).filter((c) => heading(c) !== null);

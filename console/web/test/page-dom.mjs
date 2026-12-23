@@ -37,6 +37,15 @@ export class Node {
   prepend(n) {
     this.children.unshift(n);
   }
+  // As the browser does it: before `ref`, at the end when `ref` is null, and a `ref` that is not
+  // a child here is a fault of the caller.
+  insertBefore(n, ref) {
+    if (ref === null || ref === undefined) return this.appendChild(n);
+    const at = this.children.indexOf(ref);
+    if (at < 0) throw new Error('insertBefore: the reference node is not a child of this node');
+    this.children.splice(at, 0, n);
+    return n;
+  }
   setAttribute(k, v) {
     this.attrs[k] = String(v);
   }
