@@ -582,6 +582,26 @@ const tests = {
     assert.ok(body.textContent.includes('leaf 3 of 8'), 'the proof is still shown, as served');
   },
 
+  async 'T15: a registry entry with one changed signature byte is never green on the Subject screen'() {
+    // A signed registry entry ends with its signature, and one byte of that is changed. This
+    // page checks no registry read, so the entry as signed and the changed one are drawn alike:
+    // as served, with no tick and nothing green, and each is said in words to be unchecked.
+    const signed = 'ab'.repeat(60);
+    const changed = `${signed.slice(0, -2)}ac`;
+    for (const [what, entry] of [['as signed', signed], ['changed', changed]]) {
+      const view = { subject: 'quinn', entries: [entry], proofs: [], note: null };
+      const page = loadPage(APP, { '/api/registry?subject=quinn': { status: 200, body: view } }, ['loadSubject']);
+      page.$('subject').value = 'quinn';
+      await page.loadSubject();
+      const body = page.$('subject-body');
+      assert.deepEqual(green(body), [], `${what}: a registry entry this page did not check is shown green`);
+      assert.ok(!body.textContent.includes('✓'), `${what}: a tick stands on an unchecked entry: ${body.textContent}`);
+      const cell = tableRows(body.all('table')[0])[1][1];
+      assert.ok(cell.includes('served, not checked'), `${what}: the entry is not said to be unchecked: ${cell}`);
+      assert.match(body.textContent, /checks neither/, `${what}: the screen does not say it checks neither`);
+    }
+  },
+
   'T15: the About screen says of registry reads only what the page does'() {
     const page = loadPage(APP, {}, ['renderAbout']);
     page.renderAbout();
