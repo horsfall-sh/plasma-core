@@ -89,9 +89,10 @@ export const tableRows = (table) => table.all('tr').map((r) => r.children.map((c
 
 /**
  * Load the page's script with a stub document and a `fetch` that answers from `routes`
- * (path with query -> { status, body }). Returns the page's own functions and state.
+ * (path with query -> { status, body }). Returns the page's own functions and state, and any
+ * further top-level names of the page the test asks for in `more`.
  */
-export function loadPage(appUrl, routes) {
+export function loadPage(appUrl, routes, more = []) {
   const byId = new Map();
   const document = {
     getElementById(id) {
@@ -120,7 +121,7 @@ export function loadPage(appUrl, routes) {
   const page = new Function(
     'window', 'document', 'fetch', 'Node',
     `${src.slice(0, cut)}
-     return { state, loadAsks, loadAsk, openAsk, renderAsk, renderAskPicker, loadLeakage, outcomeSpan };`,
+     return { ${['state', 'loadAsks', 'loadAsk', 'openAsk', 'renderAsk', 'renderAskPicker', 'loadLeakage', 'outcomeSpan', ...more].join(', ')} };`,
   )({}, document, fetch, Node);
   return { ...page, $: (id) => document.getElementById(id), asked };
 }

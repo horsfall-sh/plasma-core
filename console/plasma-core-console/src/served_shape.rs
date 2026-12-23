@@ -16,7 +16,7 @@
 //! Labels are written in the order the bus writes them (contract v5.2 §2) and never more
 //! than 8 per entry.
 
-use super::{ask_answer, asks_answer, leakage_answer};
+use super::{ask_answer, asks_answer, factory_answer, leakage_answer};
 use plasma_core_console::api::ApiError;
 use plasma_core_console::asks::{Ask, AskSet};
 use plasma_core_console::index::Index;
@@ -718,6 +718,24 @@ fn the_fixture_files_are_what_the_routes_serve() {
         !writing(),
         "the fixture files were rewritten, nothing was compared: review the diff, then run \
          again without SERVED_SHAPE_WRITE"
+    );
+}
+
+/// The Factory screen's answer for the same story (A-258 T14). `web/test/a258-page.mjs` draws the
+/// whole page from this file: the story names agents, so every day table must have its rows.
+#[test]
+fn the_factory_fixture_is_what_the_route_serves() {
+    let index = story();
+    let answer = factory_answer(&index, NOW, None);
+    assert!(
+        !answer.factory.factory.agents.is_empty() && answer.factory.doubts.is_empty(),
+        "the story must name an agent and leave no doubt, or the page test draws no table"
+    );
+    golden("factory.json", &answer);
+    assert!(
+        !writing(),
+        "the fixture file was rewritten, nothing was compared: review the diff, then run again \
+         without SERVED_SHAPE_WRITE"
     );
 }
 

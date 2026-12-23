@@ -854,8 +854,14 @@ struct FactoryAnswer {
 /// depth, lease expiries and dead letters, per agent. Names, counts and times only.
 fn factory(console: &mut Console, live: &mut Live) -> FactoryAnswer {
     let refresh_error = refresh(console, live);
+    factory_answer(&live.index, now(), refresh_error)
+}
+
+/// What `/api/factory` answers from this index. A function of the index alone, so that the
+/// served shape can be pinned by a test (`served_shape`).
+fn factory_answer(index: &Index, now: i64, refresh_error: Option<ApiError>) -> FactoryAnswer {
     FactoryAnswer {
-        factory: live.index.factory(now()),
+        factory: index.factory(now),
         refresh_error,
     }
 }

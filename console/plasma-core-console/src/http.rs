@@ -261,4 +261,106 @@ mod tests {
         assert_eq!(pct("a+b"), "a b");
         assert_eq!(pct("100%"), "100%");
     }
+
+    // ---- T12 (finding 38): no request stops the server --------------------------------------
+    //
+    // Each case starts a server of its own, sends one malformed request, and then a good one.
+    // The malformed one gets a 400 or a closed connection. The good one is answered, and by the
+    // same server: the handler answers with a token made when that server started.
+
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static T12_SERVERS: AtomicU64 = AtomicU64::new(0);
+
+    const T12_GOOD: &[u8] = b"GET /api/health HTTP/1.1\r\nHost: console\r\n\r\n";
+
+    fn t12_server() -> (SocketAddr, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let started = format!("started-{}", T12_SERVERS.fetch_add(1, Ordering::SeqCst));
+        let token = started.clone();
+        std::thread::spawn(move || {
+            let _ = serve(listener, move |req| {
+                if req.path == "/boom" {
+                    panic!("a fault inside one request");
+                }
+                Response::text(200, &token)
+            });
+        });
+        (addr, started)
+    }
+
+    /// The status and the body, or `None` when the connection closed with no answer.
+    fn t12_send(addr: SocketAddr, raw: &[u8]) -> Option<(u16, String)> {
+        let mut s = TcpStream::connect(addr).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        s.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
+        // The server may answer and close before it has read everything: not an error here.
+        let _ = s.write_all(raw);
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf);
+        let text = String::from_utf8_lossy(&buf);
+        let (head, body) = text.split_once("\r\n\r\n")?;
+        let status = head.split_whitespace().nth(1)?.parse().ok()?;
+        Some((status, body.to_string()))
+    }
+
+    fn t12_refused_then_served(raw: &[u8]) {
+        let (addr, started) = t12_server();
+        let got = t12_send(addr, raw);
+        assert!(
+            matches!(got, None | Some((400, _))),
+            "want a 400 or a closed connection, got {got:?}"
+        );
+        assert_eq!(
+            t12_send(addr, T12_GOOD),
+            Some((200, started)),
+            "a good request straight after must be answered, by the same server"
+        );
+    }
+
+    #[test]
+    fn t12_percent_a_then_a_two_byte_character_sent_raw() {
+        t12_refused_then_served("GET /api/ledger?from=%a\u{e9} HTTP/1.1\r\n\r\n".as_bytes());
+    }
+
+    #[test]
+    fn t12_percent_as_the_last_byte_of_the_query() {
+        t12_refused_then_served(b"GET /api/ledger?from=100% HTTP/1.1\r\n\r\n");
+    }
+
+    #[test]
+    fn t12_bytes_that_are_not_utf8() {
+        t12_refused_then_served(b"GET /api/ledger?from=\xff\xfe\xc3 HTTP/1.1\r\n\r\n");
+    }
+
+    #[test]
+    fn t12_a_request_line_over_the_limit() {
+        let mut raw = b"GET /api/ledger?from=".to_vec();
+        raw.resize(raw.len() + 2 * MAX_LINE as usize, b'1');
+        raw.extend_from_slice(b" HTTP/1.1\r\n\r\n");
+        t12_refused_then_served(&raw);
+    }
+
+    #[test]
+    fn t12_headers_that_never_end() {
+        let mut raw = b"GET /api/health HTTP/1.1\r\n".to_vec();
+        for i in 0..4 * MAX_HEADERS {
+            raw.extend_from_slice(format!("X-Filler-{i}: 1\r\n").as_bytes());
+        }
+        // No empty line: the header block is never closed.
+        t12_refused_then_served(&raw);
+    }
+
+    #[test]
+    fn t12_a_fault_inside_one_request_ends_that_request_only() {
+        let (addr, started) = t12_server();
+        let got = t12_send(addr, b"GET /boom HTTP/1.1\r\n\r\n");
+        assert!(
+            matches!(got, None | Some((500, _))),
+            "want a 500 or a closed connection, got {got:?}"
+        );
+        assert_eq!(t12_send(addr, T12_GOOD), Some((200, started)));
+    }
 }

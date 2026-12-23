@@ -3709,6 +3709,144 @@ mod tests {
         assert_eq!(live.index.state().folded, n);
     }
 
+    // ---- T13 (A-258, finding 39): "verified" is about the ledger as it is now. ----
+
+    /// The senders the T13 ledgers use, one per ledger.
+    const T13_SENDERS: [&str; 3] = ["ann", "bea", "cyd"];
+
+    /// A ledger of `n` sends from one sender, each entry with a hash of its own. Two such ledgers
+    /// from different senders have other content, and another hash, at every index.
+    fn t13_ledger(from: &str, n: u64) -> Vec<EntryView> {
+        (0..n)
+            .map(|i| {
+                let mut e = send(i, from, "zoe", &format!("{from}-m{i}"), T0 + i as i64);
+                e.entry_hash = Some(format!("{from}-hash-{i}"));
+                e
+            })
+            .collect()
+    }
+
+    /// What a fold shows: how many entries it folded, and what each T13 sender sent.
+    fn t13_shown(ix: &Index) -> (u64, Vec<u64>) {
+        let roster = ix.roster("", 0, 100, true);
+        let sent = |who: &str| roster.rows.iter().find(|r| r.name == who).map_or(0, |r| r.sent);
+        (ix.state().folded, T13_SENDERS.iter().map(|who| sent(who)).collect())
+    }
+
+    /// The same, for a fold of exactly the ledger the bus serves now.
+    fn t13_served(bus: &FakeBus) -> (u64, Vec<u64>) {
+        t13_shown(&folded(&bus.entries))
+    }
+
+    /// A reader that has folded the ten entries of the first ledger and is caught up, no doubt.
+    fn t13_ten_folded() -> Live {
+        let bus = FakeBus::new(t13_ledger("ann", 10));
+        let mut live = Live::default();
+        refresh(&mut live, &bus).unwrap();
+        let s = live.index.state();
+        assert_eq!((s.folded, s.next, s.behind), (10, 10, 0));
+        assert!(
+            s.chain_ok && s.doubts().is_empty(),
+            "ten folded and caught up: no doubt yet"
+        );
+        live
+    }
+
+    /// What T13 asks when the ledger has changed behind the fold. The refresh that meets the
+    /// change raises a doubt and adds nothing to what was folded before it. From then on a fold
+    /// with no doubt is a fold of the ledger as it is now, and of nothing else.
+    fn t13_meets_a_change(live: &mut Live, bus: &FakeBus) {
+        let before = t13_shown(&live.index);
+        let _ = refresh(live, bus);
+        let doubts = live.index.state().doubts();
+        assert!(
+            !doubts.is_empty(),
+            "the ledger changed behind the fold and no doubt is raised"
+        );
+        assert_eq!(
+            t13_shown(&live.index),
+            before,
+            "nothing is added to the fold from before the change"
+        );
+        for round in 0..4 {
+            let _ = refresh(live, bus);
+            let doubt = !live.index.state().doubts().is_empty();
+            assert!(
+                doubt || t13_shown(&live.index) == t13_served(bus),
+                "round {round}: no doubt, yet the counts are not those of the ledger as it is now: {:?}",
+                t13_shown(&live.index)
+            );
+        }
+    }
+
+    #[test]
+    fn t13_a_ledger_of_five_after_ten_folded_is_a_doubt() {
+        // The store was restored from an older copy: the first five entries, unchanged.
+        let mut live = t13_ten_folded();
+        t13_meets_a_change(&mut live, &FakeBus::new(t13_ledger("ann", 5)));
+    }
+
+    #[test]
+    fn t13_a_ledger_of_twelve_with_other_content_is_a_doubt() {
+        let mut live = t13_ten_folded();
+        t13_meets_a_change(&mut live, &FakeBus::new(t13_ledger("bea", 12)));
+    }
+
+    #[test]
+    fn t13_a_ledger_of_exactly_ten_with_other_content_is_a_doubt() {
+        let mut live = t13_ten_folded();
+        t13_meets_a_change(&mut live, &FakeBus::new(t13_ledger("bea", 10)));
+    }
+
+    #[test]
+    fn t13_an_empty_page_after_ten_folded_is_a_doubt_whatever_size_the_server_states() {
+        // The page starts at the last folded entry, so an unchanged ledger always gives that
+        // entry back. The size the server states is its own word, never the evidence.
+        for stated in [0u64, 10, 12] {
+            let mut live = t13_ten_folded();
+            let before = t13_shown(&live.index);
+            let verifier = FakeBus::new(Vec::new());
+            let empty = |from: u64, _to: u64| {
+                Ok::<LedgerPage, ApiError>(LedgerPage {
+                    entries: Vec::new(),
+                    size: stated,
+                    head_hash: None,
+                    note: None,
+                    from,
+                    to: from,
+                })
+            };
+            let _ = live.refresh(empty, |p| verifier.verify(p), REFRESH_PAGES);
+            let doubts = live.index.state().doubts();
+            assert!(
+                !doubts.is_empty(),
+                "an empty page stating size {stated} raised no doubt"
+            );
+            assert_eq!(t13_shown(&live.index), before, "stated size {stated}: nothing is added");
+        }
+    }
+
+    #[test]
+    fn t13_the_four_changes_one_after_the_other_are_a_doubt_every_time() {
+        let mut live = t13_ten_folded();
+        t13_meets_a_change(&mut live, &FakeBus::new(t13_ledger("ann", 5)));
+        t13_meets_a_change(&mut live, &FakeBus::new(t13_ledger("bea", 12)));
+        t13_meets_a_change(&mut live, &FakeBus::new(t13_ledger("cyd", 10)));
+        t13_meets_a_change(&mut live, &FakeBus::new(Vec::new()));
+    }
+
+    #[test]
+    fn t13_a_reader_that_has_folded_nothing_takes_an_empty_page_as_no_entry_yet() {
+        // The one case that is not a doubt: the first start of a new ledger.
+        let bus = FakeBus::new(Vec::new());
+        let mut live = Live::default();
+        refresh(&mut live, &bus).unwrap();
+        refresh(&mut live, &bus).unwrap();
+        let s = live.index.state();
+        assert!(s.doubts().is_empty(), "no entry yet is not a doubt: {:?}", s.doubts());
+        assert_eq!((s.folded, s.next, s.size), (0, 0, 0), "and no count is shown");
+    }
+
     // ---- The Factory screen (A-128): the KPIs as the index feeds them. ----
 
     use crate::factory::{Breach, DayRow, FactoryView};
