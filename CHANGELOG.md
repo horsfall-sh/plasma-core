@@ -24,6 +24,9 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ### Changed
 
+- A new send that cannot be sealed because the registry cannot be reached is kept in the
+  sidecar's journal and goes out by itself when the bus answers (`state: held`; `held` in the
+  summary). It is dropped after 24 hours or at its deadline. A reply is not held.
 - The sidecar renews the lease on every message its agent has not finished (`hold`): seen or not,
   read, in progress, and a put-off one once it is delivered again. Work longer than the delivery
   limit (about 2.5 hours) no longer dead-letters its message; the age limit is unchanged. It takes

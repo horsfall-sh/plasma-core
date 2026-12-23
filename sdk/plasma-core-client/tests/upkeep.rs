@@ -152,21 +152,16 @@ fn a_cached_key_stands_for_a_day_and_then_sealing_refuses() {
     );
     assert!(!alice.summary().unwrap().registry_stale);
 
-    // past it, nothing has confirmed bob's key for a day: refuse, and say so
+    // past it, nothing has confirmed bob's key for a day: nothing is sealed, the send is held
     w.link.clock.set(T0 + REFRESH_PERIOD_S + REGISTRY_MAX_AGE_S);
-    let err = alice.send("bob", Kind::Fyi, b"three", Default::default()).unwrap_err();
-    assert_eq!(err.code(), "registry_stale", "{err}");
+    let held = alice.send("bob", Kind::Fyi, b"three", Default::default()).unwrap();
+    assert_eq!(held.state, "held");
     assert!(alice.summary().unwrap().registry_stale);
 
-    // the same send with the bus back refreshes the chain and goes out
+    // with the bus back the chain is refreshed and both go out
     w.link.knob.set(Knob::Live);
-    assert_eq!(
-        alice
-            .send("bob", Kind::Fyi, b"three", Default::default())
-            .unwrap()
-            .state,
-        "acked_by_bus"
-    );
+    assert_eq!(alice.flush().unwrap(), 2);
+    assert!(alice.summary().unwrap().held.is_empty());
     assert!(!alice.summary().unwrap().registry_stale);
 }
 
@@ -201,12 +196,13 @@ fn a_peer_chain_older_than_the_refresh_period_is_refreshed_before_sealing() {
     // bus did not answer, not that a chain was bad (F-161)
     w.link.knob.set(Knob::Down);
     w.link.clock.set(T0 + REGISTRY_FRESH_S + 1);
-    let err = alice.send("bob", Kind::Fyi, b"four", Default::default()).unwrap_err();
-    // nothing is sealed or queued before this read, so the code is the no-outbox `registry`, not
-    // `bus_unreachable` (that one says the send is in the outbox); the text still says the bus did
-    // not answer, not that a chain was bad
-    assert_eq!(err.code(), "registry", "{err}");
-    assert!(err.to_string().contains("nothing queued"), "{err}");
+    // no answer is not a refusal: the send is held, and the release meets the revoke
+    let held = alice.send("bob", Kind::Fyi, b"four", Default::default()).unwrap();
+    assert_eq!(held.state, "held");
+    w.link.knob.set(Knob::Live);
+    assert_eq!(alice.flush().unwrap(), 0);
+    let s = alice.summary().unwrap();
+    assert_eq!(s.held[0].dropped.as_deref(), Some("unknown_rkid"));
     // the ladder the other way — a *good* cached chain standing for 24 h with the bus down — is
     // `a_cached_key_stands_for_a_day_and_then_sealing_refuses` above.
 }
@@ -548,19 +544,18 @@ fn a_drained_pickup_clears_the_bus_counts() {
     assert_eq!((ob.deliverable, ob.in_flight), (0, 1), "{ob:?}");
 }
 
-/// A send whose recipient-key read fails at the transport has queued nothing: nothing is sealed
-/// or journaled before that read. It must not report `bus_unreachable`, which the sidecar renders
-/// as "kept in the outbox, bus_flush retries it", or the agent believes a lost send is pending.
+/// A send whose recipient-key read fails at the transport seals nothing. It must not report
+/// `queued` or `bus_unreachable`, which say signed bytes are in the outbox: it is held.
 #[test]
-fn a_send_whose_key_read_fails_at_the_transport_is_not_reported_as_queued() {
+fn a_send_whose_key_read_fails_at_the_transport_is_held_not_queued() {
     let w = world("upkeep-kem-down");
     let mut alice = signer(&w, "alice", 1);
     // no cached key for bob, and the bus is down
     w.link.knob.set(Knob::Down);
-    let err = alice.send("bob", Kind::Fyi, b"lost", Default::default()).unwrap_err();
-    assert_ne!(err.code(), "bus_unreachable", "nothing is queued, got {err:?}");
-    assert_eq!(err.code(), "registry", "got {err:?}");
-    assert_eq!(alice.summary().unwrap().queued_out, 0, "the outbox is empty");
+    let r = alice.send("bob", Kind::Fyi, b"kept", Default::default()).unwrap();
+    assert_eq!(r.state, "held");
+    let s = alice.summary().unwrap();
+    assert_eq!((s.queued_out, s.held.len()), (0, 1), "nothing signed, one held");
 }
 
 /// A-253: an idle host says so, and repeats it every IDLE_REFRESH_PERIOD_S (under the bus's 1800 s

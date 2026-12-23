@@ -40,6 +40,10 @@ pub const RETRY_CODES: &[&str] = &["store_unavailable", "store_warming", "rate_l
 
 pub const ACKED_BY_BUS: &str = "acked_by_bus";
 pub const QUEUED: &str = "queued";
+/// Not signed yet: the recipient's key could not be read. It goes out by itself.
+pub const HELD: &str = "held";
+/// The signed ref that says when a held send was first asked for.
+pub const HELD_SINCE: &str = "held_since";
 
 /// A point between two ordered writes. Tests make the injected hook return
 /// [`Error::Killed`] at one of them: the call returns with the journal exactly as its
@@ -196,18 +200,43 @@ fn bus_code(e: &bus::Error) -> &str {
     }
 }
 
-/// A transport failure met before anything is sealed or journaled queues nothing, so on the send
-/// path it must not read `bus_unreachable`: that code tells the agent the send is in the outbox
-/// and `bus_flush` retries it. It keeps the old no-outbox code, `registry`. A code the bus spoke
+/// A transport failure met before anything is sealed or journaled, on a send that cannot be held,
+/// queues nothing, so it must not read `bus_unreachable`: that code tells the agent the send is in
+/// the outbox and `bus_flush` retries it. It reads `unreachable_not_queued`. A code the bus spoke
 /// (`identity_revoked` and the rest) is unchanged.
 fn nothing_queued(e: Error) -> Error {
     match e {
-        Error::View(ViewError::Bus(bus::Error::Http(d))) | Error::Bus(bus::Error::Http(d)) => Error::View(
-            ViewError::Reply(format!("recipient key read failed, nothing queued: {d}")),
-        ),
+        Error::View(ViewError::Bus(bus::Error::Http(d))) | Error::Bus(bus::Error::Http(d)) => Error::Rejected {
+            code: UNREACHABLE_NOT_QUEUED.to_string(),
+            detail: format!("recipient key read failed, nothing queued: {d}"),
+        },
         e => e,
     }
 }
+
+const UNREACHABLE_NOT_QUEUED: &str = "unreachable_not_queued";
+
+/// No answer from the bus, or a cached key too old to use without one: the only reasons to
+/// hold a send. A bad chain, a regressed registry or a revoked identity is an answer.
+fn transport_or_stale(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::View(ViewError::Bus(bus::Error::Http(_)))
+            | Error::Bus(bus::Error::Http(_))
+            | Error::RegistryStale { .. }
+    )
+}
+
+/// A release that met this is tried again later; anything else drops the held send.
+fn release_later(e: &Error) -> bool {
+    transport_or_stale(e)
+        || matches!(e, Error::Journal(_))
+        || matches!(e, Error::View(ViewError::Bus(bus::Error::Bus { code, .. })) | Error::Bus(bus::Error::Bus { code, .. })
+            if RETRY_CODES.contains(&code.as_str()))
+}
+
+/// How long a send waits for its recipient's key before it is dropped and reported.
+pub const HELD_MAX_S: i64 = 86_400;
 
 impl Error {
     /// The client-api §8 / protocol §15 code an agent sees.
@@ -295,7 +324,8 @@ pub struct SendReceipt {
     pub step: u64,
     /// The bus's ledger index, when it answered.
     pub index: Option<u64>,
-    /// `acked_by_bus` or `queued`.
+    /// `acked_by_bus`, `queued`, or `held`. A held send is not signed yet: `msg_id`, `txn`
+    /// and `step` are zero, and sending it again would send it twice.
     pub state: &'static str,
     /// A-282: what waits between us and the recipient, as of this send, without it.
     pub pair: Option<String>,
@@ -484,6 +514,8 @@ pub struct Signer<L: BusLink> {
     /// `audit_key_info` set: sealed sends refuse with `auditor_mismatch` until a later pass
     /// finds it there (§6.4).
     audit_mismatch: Option<String>,
+    /// The held send being sealed now: its row goes with the outbox write.
+    releasing: Option<[u8; 16]>,
     /// Senders whose cached chain was refreshed once in this `pickup` because it refused an item
     /// as stale (F1 S1). Cleared at the start of each `pickup`, so a bad sender costs one refresh
     /// per batch, not one per item. `inspect` (verify_envelope) shares the set without clearing
@@ -562,6 +594,7 @@ impl<L: BusLink> Signer<L> {
             halted,
             paused: false,
             audit_mismatch: None,
+            releasing: None,
             rechecked: std::collections::BTreeSet::new(),
         })
     }
@@ -907,6 +940,20 @@ impl<L: BusLink> Signer<L> {
 
     fn send_once(&mut self, to: &str, kind: Kind, body: &[u8], opts: SendOpts) -> Result<SendReceipt, Error> {
         let now = self.now();
+        let holdable = opts.txn.is_none()
+            && opts.reply_to.is_none()
+            && matches!(kind, Kind::Request | Kind::Fyi | Kind::Urgent | Kind::Notice)
+            // one ref is kept free for `held_since`
+            && opts.refs.len() < MAX_REF_ENTRIES
+            && !self.audit.frames(&self.me.name, to);
+        // Order: what is held for this recipient goes first, or this send waits behind it, so
+        // a later message cannot overtake an earlier one.
+        if self.releasing.is_none() && self.has_held(to)? {
+            self.release_held(Some(to))?;
+            if holdable && self.has_held(to)? {
+                return self.hold(to, kind, body, opts, now);
+            }
+        }
         let txn = self.txn_for(to, &opts, now)?;
         // A-139 S10: a step stays on its transaction's bus; nothing is reserved or signed
         if let Some(r) = self.journal.txn(&txn)?
@@ -951,7 +998,13 @@ impl<L: BusLink> Signer<L> {
         }
 
         // the recipient's current KEM key, from the verified view only (client-api §3)
-        let (rkid, ek) = self.recipient_kem(to, now).map_err(nothing_queued)?;
+        let (rkid, ek) = match self.recipient_kem(to, now) {
+            Ok(k) => k,
+            // a release keeps the raw error: it decides between later and never
+            Err(e) if self.releasing.is_some() => return Err(e),
+            Err(e) if holdable && transport_or_stale(&e) => return self.hold(to, kind, body, opts, now),
+            Err(e) => return Err(nothing_queued(e)),
+        };
         let rcp = Rcp::Inbox(to.to_string());
         let rcp_s = rcp.to_string();
         let aad = seal::slot_aad(&txn, step, seq, &self.me.name, &rcp_s)?;
@@ -1092,6 +1145,129 @@ impl<L: BusLink> Signer<L> {
         })
     }
 
+    fn has_held(&self, to: &str) -> Result<bool, Error> {
+        Ok(self.journal.held_sends(&self.pins.bus_id)?.iter().any(|h| h.rcpt == to))
+    }
+
+    /// Keep a send until its recipient's key can be read. Every refusal a live send would make
+    /// of the body, the refs or the header is made now, not at release: the header is built over
+    /// the body sealed to this signer's own key and encoded, then thrown away.
+    fn hold(&mut self, to: &str, kind: Kind, body: &[u8], opts: SendOpts, now: i64) -> Result<SendReceipt, Error> {
+        self.refuse_if_halted()?;
+        let mut refs = opts.refs;
+        refs.retain(|(k, _)| k != HELD_SINCE);
+        // the receiver sees a late send as fresh by its accept time, so the age is signed
+        refs.push((HELD_SINCE.to_string(), crate::utc(now)));
+        let mut id = [0u8; 16];
+        getrandom::fill(&mut id)?;
+        let rcp = Rcp::Inbox(to.to_string());
+        let rcp_s = rcp.to_string();
+        let own = self.keys.kem_public().to_vec();
+        let rkid = [0u8; 16];
+        let aad = seal::slot_aad(&id, 1, 1, &self.me.name, &rcp_s)?;
+        let info = seal::info(&self.pins.bus_id, &self.me.name, &rcp_s, &rkid);
+        let (enc, sealed) = self.keys.seal_to(&own, &info, &aad, body)?;
+        Header {
+            typ: Typ::Msg,
+            snd: self.me.name.clone(),
+            rcp,
+            txn: id,
+            step: 1,
+            seq: 1,
+            nonce: [0; 16],
+            ts: now,
+            kind,
+            class: opts.class.clone(),
+            bh: hash::sha256(&sealed),
+            blen: sealed.len() as u64,
+            psh: None,
+            enc: Some(Enc {
+                suite: SUITE,
+                rkid,
+                form: EncForm::Direct { enc },
+            }),
+            bct: opts.bct.clone(),
+            refs: refs.clone(),
+            deadline: opts.deadline,
+            reply_to: None,
+            att: None,
+            rcpt: opts.receipt,
+            tpc: None,
+        }
+        .encode()?;
+        let held = journal::HeldSend {
+            id,
+            rcpt: to.to_string(),
+            kind: kind.as_str().to_string(),
+            class: opts.class,
+            refs,
+            deadline: opts.deadline,
+            bct: opts.bct,
+            receipt: opts.receipt,
+            body: body.to_vec(),
+            held: now,
+        };
+        self.journal.hold(&held, &self.pins.bus_id)?;
+        Ok(SendReceipt {
+            msg_id: [0; 32],
+            txn: [0; 16],
+            step: 0,
+            index: None,
+            state: HELD,
+            pair: None,
+        })
+    }
+
+    /// Seal and send what is held (for `only`, or everyone), by the same path as a live send.
+    /// A recipient whose key still cannot be read keeps all of theirs, in order. Returns how
+    /// many the bus acknowledged.
+    fn release_held(&mut self, only: Option<&str>) -> Result<usize, Error> {
+        let mut acked = 0;
+        let mut waiting: Vec<String> = Vec::new();
+        for h in self.journal.held_sends(&self.pins.bus_id)? {
+            if self.halted.is_some() {
+                break;
+            }
+            if only.is_some_and(|to| to != h.rcpt) || waiting.contains(&h.rcpt) {
+                continue;
+            }
+            let now = self.now();
+            let gone = if now - h.held >= HELD_MAX_S {
+                Some("held_expired")
+            } else if h.deadline.is_some_and(|d| d < now + DEADLINE_MIN) {
+                Some("deadline_passed")
+            } else {
+                None
+            };
+            let kind = Kind::parse(&h.kind);
+            let (Some(kind), None) = (kind, gone) else {
+                let code = gone.unwrap_or("state");
+                self.journal.drop_held(&h, &self.pins.bus_id, code, now)?;
+                continue;
+            };
+            let opts = SendOpts {
+                class: h.class.clone(),
+                refs: h.refs.clone(),
+                deadline: h.deadline,
+                bct: h.bct.clone(),
+                receipt: h.receipt,
+                ..Default::default()
+            };
+            self.releasing = Some(h.id);
+            let sent = self.send_once(&h.rcpt, kind, &h.body, opts);
+            self.releasing = None;
+            match sent {
+                Ok(r) => acked += usize::from(r.state == ACKED_BY_BUS),
+                Err(e @ Error::Killed(_)) => return Err(e),
+                // a halt keeps the row: an operator decides, not this loop
+                Err(e) if self.halted.is_some() => return Err(e),
+                Err(e) if release_later(&e) => waiting.push(h.rcpt.clone()),
+                Err(e) => self.journal.drop_held(&h, &self.pins.bus_id, e.code(), now)?,
+            }
+        }
+        Ok(acked)
+    }
+
     /// The next step of the transaction a held message belongs to, back to its sender.
     pub fn reply(&mut self, to_msg: [u8; 32], body: &[u8], mut opts: SendOpts) -> Result<SendReceipt, Error> {
         let held = self.journal.inbox_ref(&to_msg)?.ok_or(Error::UnknownMsg(to_msg))?;
@@ -1139,7 +1315,7 @@ impl<L: BusLink> Signer<L> {
         let envelope = self.keys.sign_envelope(&self.pins.bus_id, payload)?;
         self.kill_point(KillPoint::AfterSign)?;
         let id = msg_id(&envelope);
-        self.journal.persist_outbox(
+        self.journal.persist_outbox_releasing(
             txn,
             step,
             &Outbound {
@@ -1148,6 +1324,7 @@ impl<L: BusLink> Signer<L> {
                 envelope: &envelope,
                 body,
             },
+            self.releasing.as_ref(),
             now,
         )?;
         Ok((id, envelope))
@@ -1159,7 +1336,8 @@ impl<L: BusLink> Signer<L> {
     pub fn flush(&mut self) -> Result<usize, Error> {
         // halted: nothing is posted, pre-signed rows included; they stay pending (§9.6)
         self.refuse_if_halted()?;
-        Ok(self.flush_rows()?.0)
+        let sent = self.flush_rows()?.0;
+        Ok(sent + self.release_held(None)?)
     }
 
     /// On start (client-api §4.2): burned reservations abandon their transactions, pending
@@ -1177,7 +1355,8 @@ impl<L: BusLink> Signer<L> {
         let (flushed, refused) = if self.halted.is_some() {
             (0, Vec::new())
         } else {
-            self.flush_rows()?
+            let (sent, refused) = self.flush_rows()?;
+            (sent + self.release_held(None)?, refused)
         };
         // Advisory: a bus that will not answer leaves the note for the next start.
         let (bus_behind, bad_note_removed) = self.bus_behind_after_flush().unwrap_or((None, false));
@@ -1736,6 +1915,10 @@ impl<L: BusLink> Signer<L> {
         }
         // The owed acks' "background" (client-api §3 `done`) is this tick and no second timer.
         if self.health.reachable() && self.halted.is_none() {
+            match self.release_held(None) {
+                Ok(n) => up.flushed += n,
+                Err(e) => up.trouble.push(format!("held: {e}")),
+            }
             match self.retry_acks() {
                 Ok(n) => up.acks_settled = n,
                 Err(e) => up.trouble.push(format!("acks: {e}")),

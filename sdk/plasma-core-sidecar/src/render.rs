@@ -126,6 +126,12 @@ pub fn hint(code: &str) -> Option<&'static str> {
             "The bus no longer holds that delivery for you: it was already acked or handed \
              back, or its lease moved on. Nothing is owed; do not retry it."
         }
+        "held" => {
+            "Not sent yet: the bus could not give the recipient's key. It is stored and goes out by itself; do not send it again."
+        }
+        "unreachable_not_queued" => {
+            "The bus did not answer and nothing was stored: send it again when the bus is back."
+        }
         "queued" | "bus_unreachable" => {
             "The bus did not answer; a send is kept in the outbox and bus_flush retries it."
         }
@@ -215,6 +221,7 @@ const KNOWN_CODES: &[&str] = &[
     "keys",
     "killed",
     "registry",
+    "unreachable_not_queued",
     "state",
     // this layer's own answers
     "refused",

@@ -1528,3 +1528,84 @@ fn fetch_admins_moves_a_held_admins_chain_forward() {
         "the held admins chain was not refreshed"
     );
 }
+
+fn bodies(bob: &mut plasma_core_client::signer::Signer<InProc>) -> Vec<Vec<u8>> {
+    let got = bob.pickup(8, 0).unwrap();
+    got.items.iter().map(|i| i.body.as_data().bytes.clone()).collect()
+}
+
+/// A new-transaction send the bus cannot give a key for is held, not lost, and goes out in the
+/// order it was asked for. A send that continues a transaction is not held: it says so.
+#[test]
+fn a_held_send_goes_out_by_itself_and_nothing_overtakes_it() {
+    let w = world("held-order");
+    let mut alice = signer(&w, "alice", 1);
+    let txn = alice.txn_open(None, &["alice", "bob"]).unwrap();
+    w.link.knob.set(Knob::Down);
+    for body in [b"one".as_slice(), b"two"] {
+        let r = alice.send("bob", Kind::Fyi, body, Default::default()).unwrap();
+        assert_eq!((r.state, r.msg_id), ("held", [0; 32]));
+    }
+    let err = alice
+        .send(
+            "bob",
+            Kind::Fyi,
+            b"in a txn",
+            SendOpts {
+                txn: Some(txn),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "unreachable_not_queued", "{err}");
+    let s = alice.summary().unwrap();
+    assert_eq!((s.held.len(), s.queued_out), (2, 0));
+
+    w.link.knob.set(Knob::Live);
+    let r = alice.send("bob", Kind::Fyi, b"three", Default::default()).unwrap();
+    assert_eq!(r.state, "acked_by_bus");
+    assert!(alice.summary().unwrap().held.is_empty());
+    let mut bob = signer(&w, "bob", 2);
+    assert_eq!(bodies(&mut bob), [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]);
+}
+
+/// The held row goes in the same journal transaction that makes the outbox row, so a kill on
+/// either side of it gives one send, never two and never none.
+#[test]
+fn a_kill_while_releasing_a_held_send_delivers_it_once() {
+    for point in [KillPoint::AfterReserve, KillPoint::AfterPersistOutbox] {
+        let w = world("held-kill");
+        {
+            let mut alice = signer(&w, "alice", 1);
+            w.link.knob.set(Knob::Down);
+            alice.send("bob", Kind::Fyi, b"once", Default::default()).unwrap();
+            w.link.knob.set(Knob::Live);
+            alice.set_kill(kill_at(point));
+            let err = alice.flush().unwrap_err();
+            assert!(matches!(err, Error::Killed(p) if p == point), "{err}");
+        }
+        let mut alice = signer(&w, "alice", 1);
+        alice.recover().unwrap();
+        assert!(alice.summary().unwrap().held.is_empty(), "{point:?}");
+        assert_eq!(alice.flush().unwrap(), 0, "{point:?}");
+        let mut bob = signer(&w, "bob", 2);
+        assert_eq!(bodies(&mut bob), [b"once".to_vec()], "{point:?}");
+    }
+}
+
+/// A send held for a day is never sent: its plaintext goes and the drop is reported.
+#[test]
+fn a_held_send_is_dropped_after_a_day_and_reported() {
+    let w = world("held-expiry");
+    let mut alice = signer(&w, "alice", 1);
+    w.link.knob.set(Knob::Down);
+    alice.send("bob", Kind::Fyi, b"late", Default::default()).unwrap();
+    w.link.clock.set(T0 + plasma_core_client::signer::HELD_MAX_S);
+    w.link.knob.set(Knob::Live);
+    assert_eq!(alice.flush().unwrap(), 0);
+    let s = alice.summary().unwrap();
+    assert_eq!(s.held.len(), 1);
+    assert_eq!(s.held[0].dropped.as_deref(), Some("held_expired"));
+    let mut bob = signer(&w, "bob", 2);
+    assert!(bodies(&mut bob).is_empty());
+}

@@ -22,7 +22,7 @@ use crate::bus::BusLink;
 use crate::health::REGISTRY_MAX_AGE_S;
 use crate::journal::InboxRow;
 use crate::signer::{Error, Signer};
-use crate::{Awaiting, Body, Item, ItemState, OnBus, Summary, SummaryItem, Timing, Untrusted};
+use crate::{Awaiting, Body, HeldNote, Item, ItemState, OnBus, Summary, SummaryItem, Timing, Untrusted};
 use plasma_core_proto::message::parse_envelope;
 
 /// How close a deadline has to be before `summary` calls an item `urgent`.
@@ -156,6 +156,16 @@ impl<L: BusLink> Signer<L> {
             halted: self.halted().map(|(c, d)| (c.to_string(), d.to_string())),
             paused: self.paused(),
             queued_out: self.journal.queued_out()?,
+            held: self
+                .journal
+                .held_notes()?
+                .into_iter()
+                .map(|(to, at, dropped)| HeldNote {
+                    to: crate::attr(&to),
+                    since: corr(at),
+                    dropped,
+                })
+                .collect(),
             now: bus_now,
             clock: clock.state,
             clock_offset_s: clock.offset_s,

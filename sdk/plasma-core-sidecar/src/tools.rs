@@ -876,6 +876,13 @@ fn log_halt(code: &str, detail: &str) {
 }
 
 fn receipt_json(r: &plasma_core_client::signer::SendReceipt) -> Value {
+    // a held send has no id yet, and must not be given one a caller could quote
+    if r.state == plasma_core_client::signer::HELD {
+        return json!({
+            "state": r.state,
+            "note": "not sent yet: stored here, goes out by itself when the bus answers; do not send it again",
+        });
+    }
     let mut v = json!({
         "msg_id": hex::encode(r.msg_id),
         "txn": hex::encode(r.txn),

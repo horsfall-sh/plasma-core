@@ -203,6 +203,8 @@ or a context compaction.
 - `journal_trouble`: `[at, write]` when a journal write failed after the bus accepted a step;
   the write's name only, never the error. Absent when the journal is writing.
 - `queued_out`: sends waiting in the outbox.
+- `held`: `{to, since, dropped}` for each send stored unsigned until the recipient's key can be
+  read. With `dropped` (a code) it was never sent and its text is deleted. Absent when empty.
 - `undelivered`: sends that asked for a receipt and passed their deadline without one.
 - `items`: metadata for open items. Each has `msg_id`, `from`, `kind`, `txn`, `step`,
   `state`, `received_at`, `deadline`, `due_in` and `delivery`.
@@ -317,6 +319,19 @@ that does not count.
 be reached. A queued message is already signed and saved to the outbox, and it is resent
 automatically or by `bus_flush`.
 
+**When the bus does not answer:**
+
+- If the recipient's key is cached and less than a day old, the send is signed and waits in the
+  outbox (`state: queued`).
+- Otherwise a send that opens a new transaction (request, fyi, urgent) is stored unsigned and the
+  result is `{"state": "held"}` with no `msg_id`. Do not send it again: it goes out by itself
+  once the bus answers, behind nothing sent later to the same recipient, and carries the signed
+  ref `held_since`. It is dropped after a day, or when its deadline is too close, and
+  `bus_summary` says so under `held`.
+- A reply, a hand-off, a send into an existing transaction, a send with eight refs, or one the
+  audit mode frames is not stored: `unreachable_not_queued`. Send it again later.
+- A client older than this one leaves held rows where they are until a newer one runs.
+
 **Errors and refusals:**
 
 - `give body or body_hex, not both`, a hex field of the wrong length, or an unknown kind is
@@ -325,7 +340,8 @@ automatically or by `bus_flush`.
 - `step_taken`: another message already holds the next step in this transaction. Start a new
   transaction or wait.
 - `unknown_rkid`: the recipient has no registered encryption key.
-- `registry_stale`: the sidecar could not refresh the registry recently enough to trust it.
+- `registry_stale`: the sidecar could not refresh the registry recently enough to trust it, and
+  the send could not be held (see above).
 - `bad_reply`: a reply carries a deadline, or a deadline is out of range or on a kind other
   than request.
 

@@ -81,6 +81,11 @@ CREATE TABLE IF NOT EXISTS registry (
 CREATE TABLE IF NOT EXISTS nonces (nonce BLOB PRIMARY KEY, ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checkins (ts INTEGER NOT NULL, status TEXT NOT NULL, task_class TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value NOT NULL);
+CREATE TABLE IF NOT EXISTS held (
+  id BLOB PRIMARY KEY, rcpt TEXT NOT NULL, kind TEXT NOT NULL, class TEXT, refs TEXT NOT NULL,
+  deadline INTEGER, bct TEXT, receipt INTEGER NOT NULL, body BLOB, held INTEGER NOT NULL,
+  bus_id TEXT NOT NULL, dropped TEXT, dropped_at INTEGER
+);
 "#;
 
 #[derive(Debug)]
@@ -744,6 +749,25 @@ pub struct RelatedRow {
     pub envelope: Vec<u8>,
 }
 
+/// A send this signer could not seal yet: the recipient's key could not be read. Unsealed, and
+/// never posted as it stands; it becomes an outbox row, or a drop note, and is then gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldSend {
+    pub id: [u8; 16],
+    pub rcpt: String,
+    pub kind: String,
+    pub class: Option<String>,
+    pub refs: Vec<(String, String)>,
+    pub deadline: Option<i64>,
+    pub bct: Option<String>,
+    pub receipt: bool,
+    pub body: Vec<u8>,
+    pub held: i64,
+}
+
+/// How long a drop note is kept for `bus_summary`.
+const HELD_NOTE_S: i64 = 7 * 86_400;
+
 /// One of this identity's sends that nothing later in its txn has followed (S0.1 `awaiting:`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AwaitRow {
@@ -1148,6 +1172,19 @@ impl Journal {
     /// reserved, committed before the request leaves. A reservation from before a restart is
     /// burned: `ResignRefused`.
     pub fn persist_outbox(&mut self, txn: &[u8; 16], step: u64, out: &Outbound<'_>, now: i64) -> Result<(), Error> {
+        self.persist_outbox_releasing(txn, step, out, None, now)
+    }
+
+    /// [`Journal::persist_outbox`] for a held send: the held row goes in the same transaction
+    /// that makes the outbox row, so no crash leaves both (two sends) or neither (none).
+    pub fn persist_outbox_releasing(
+        &mut self,
+        txn: &[u8; 16],
+        step: u64,
+        out: &Outbound<'_>,
+        held: Option<&[u8; 16]>,
+        now: i64,
+    ) -> Result<(), Error> {
         self.writable()?;
         let (msg_id, seq, envelope, body) = (&out.msg_id, out.seq, out.envelope, out.body);
         let state: Option<String> = self
@@ -1175,9 +1212,122 @@ impl Journal {
             params![txn.as_slice(), seq as i64],
         )
         .map_err(db)?;
+        if let Some(id) = held {
+            tx.execute("DELETE FROM held WHERE id = ?1", params![id.as_slice()])
+                .map_err(db)?;
+        }
         tx.commit().map_err(db)?;
         self.fresh.remove(&(*txn, step));
         Ok(())
+    }
+
+    /// Store a send that waits for its recipient's key.
+    pub fn hold(&mut self, h: &HeldSend, bus_id: &str) -> Result<(), Error> {
+        self.writable()?;
+        // the values passed the header's own checks, which refuse control characters
+        let refs: String = h.refs.iter().map(|(k, v)| format!("{k}\0{v}\0")).collect();
+        self.conn
+            .execute(
+                "INSERT INTO held(id, rcpt, kind, class, refs, deadline, bct, receipt, body, held, bus_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    h.id.as_slice(),
+                    h.rcpt,
+                    h.kind,
+                    h.class,
+                    refs,
+                    h.deadline,
+                    h.bct,
+                    h.receipt,
+                    h.body,
+                    h.held,
+                    bus_id
+                ],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Whether this journal has the table: an inspector beside an older sidecar may not.
+    fn has_held_table(&self) -> Result<bool, Error> {
+        has_column(&self.conn, "held", "id")
+    }
+
+    /// Sends still waiting on `bus_id`, oldest first.
+    pub fn held_sends(&self, bus_id: &str) -> Result<Vec<HeldSend>, Error> {
+        if !self.has_held_table()? {
+            return Ok(Vec::new());
+        }
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT id, rcpt, kind, class, refs, deadline, bct, receipt, body, held FROM held
+                 WHERE bus_id = ?1 AND dropped IS NULL ORDER BY rowid",
+            )
+            .map_err(db)?;
+        let rows = st
+            .query_map(params![bus_id], |r| {
+                let refs: String = r.get(4)?;
+                let mut parts = refs.split_terminator('\0');
+                let mut pairs = Vec::new();
+                while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+                    pairs.push((k.to_string(), v.to_string()));
+                }
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    HeldSend {
+                        id: [0; 16],
+                        rcpt: r.get(1)?,
+                        kind: r.get(2)?,
+                        class: r.get(3)?,
+                        refs: pairs,
+                        deadline: r.get(5)?,
+                        bct: r.get(6)?,
+                        receipt: r.get(7)?,
+                        body: r.get(8)?,
+                        held: r.get(9)?,
+                    },
+                ))
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, mut h) = row.map_err(db)?;
+            h.id = id.try_into().map_err(|_| Error::Db("held id width".into()))?;
+            out.push(h);
+        }
+        Ok(out)
+    }
+
+    /// A held send that will never go: its plaintext is deleted and a note of why is kept.
+    pub fn drop_held(&mut self, h: &HeldSend, bus_id: &str, code: &str, now: i64) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO held(id, rcpt, kind, refs, receipt, body, held, bus_id, dropped, dropped_at)
+                 VALUES (?1, ?2, ?3, '', 0, NULL, ?4, ?5, ?6, ?7)",
+                params![h.id.as_slice(), h.rcpt, h.kind, h.held, bus_id, code, now],
+            )
+            .map_err(db)?;
+        self.conn
+            .execute("DELETE FROM held WHERE dropped_at < ?1", params![now - HELD_NOTE_S])
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// `(recipient, held since, code if dropped)` for every held send and drop note.
+    pub fn held_notes(&self) -> Result<Vec<(String, i64, Option<String>)>, Error> {
+        if !self.has_held_table()? {
+            return Ok(Vec::new());
+        }
+        let mut st = self
+            .conn
+            .prepare("SELECT rcpt, held, dropped FROM held ORDER BY rowid")
+            .map_err(db)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(db)?;
+        rows.collect::<Result<_, _>>().map_err(db)
     }
 
     /// §8.4 "Refresh after `stale_ts`" (design D23 P2, D24): replace a `pending` row's bytes

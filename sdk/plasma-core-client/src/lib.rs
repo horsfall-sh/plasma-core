@@ -421,6 +421,15 @@ pub struct Awaiting {
     pub age_s: i64,
 }
 
+/// One held send, content-free.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct HeldNote {
+    pub to: String,
+    pub since: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Summary {
     pub new: u32,
@@ -474,6 +483,10 @@ pub struct Summary {
     pub pairs: Vec<pairs::PairLine>,
     /// Steps still waiting for the bus to accept them (`send` while degraded, client-api §7).
     pub queued_out: u32,
+    /// Sends stored unsigned until their recipient's key can be read, and the ones dropped
+    /// (with the code) in the last days. A dropped one was never sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldNote>,
     /// Sends whose §8.8 receipt never came by the deadline (A4.1d).
     pub undelivered: Vec<String>,
     /// Open items in state `read` (S0.1).
