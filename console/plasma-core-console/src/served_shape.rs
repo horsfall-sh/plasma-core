@@ -762,10 +762,10 @@ fn the_fixture_files_are_what_the_routes_serve() {
 const RECALL: &str = "memory/homelab/recall";
 const REMEMBER: &str = "memory/homelab/remember";
 /// The invented space and its one memory, and the two versions of that memory.
-const SPACE: [u8; 48] = [0x51; 48];
-const MEMORY: [u8; 48] = [0x52; 48];
-const V1: [u8; 48] = [0x53; 48];
-const V2: [u8; 48] = [0x54; 48];
+const SPACE: [u8; 32] = [0x51; 32];
+const MEMORY: [u8; 32] = [0x52; 32];
+const V1: [u8; 32] = [0x53; 32];
+const V2: [u8; 32] = [0x54; 32];
 
 /// One service call, `at` seconds into the story. A call has no recipient: its peer is a path.
 fn call(at: i64, caller: &str, path: &str, outcome: &str, labels: &[&str]) -> EntryView {
@@ -799,7 +799,7 @@ fn write(at: i64, caller: &str, request: &str, phase: &str, outcome: &str) -> En
 fn space_entry(i: u64, at: i64, actor: &str, body: Body) -> EntryView {
     let e = SpaceEntry {
         i,
-        prev: [0; 48],
+        prev: [0; 32],
         ts: T0 + at,
         actor: actor.into(),
         outcome: "ok".into(),
@@ -844,7 +844,7 @@ fn created() -> Body {
 }
 
 /// One version of the invented memory, put on top of `prev`.
-fn put(version: [u8; 48], prev: Option<[u8; 48]>) -> Body {
+fn put(version: [u8; 32], prev: Option<[u8; 32]>) -> Body {
     Body::Version(Version {
         space: SPACE,
         mid: Some(MEMORY),

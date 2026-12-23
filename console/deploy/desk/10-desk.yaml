@@ -92,7 +92,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: desk
-          image: 192.0.2.10:5000/plasma-core/console@__CONSOLE_DIGEST__
+          image: 192.0.2.10:5000/library/trial-console@__CONSOLE_DIGEST__
           command: ["/usr/local/bin/plasma-core-desk"]
           args:
             - serve
