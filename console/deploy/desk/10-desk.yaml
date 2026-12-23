@@ -93,7 +93,9 @@ spec:
       containers:
         - name: desk
           image: 192.0.2.10:5000/library/trial-console@__CONSOLE_DIGEST__
-          command: ["/usr/local/bin/plasma-core-desk"]
+          # start.sh in the image: it installs the FIPS module on this machine, at every start,
+          # and then becomes the desk with the arguments below.
+          command: ["/bin/sh", "/usr/local/bin/plasma-core-desk-start"]
           args:
             - serve
             - --listen
@@ -156,6 +158,10 @@ spec:
               readOnly: true
             - name: store
               mountPath: /var/lib/plasma-core-desk
+            # The one place start.sh writes: the module's install result and the OpenSSL
+            # configuration, made new at every start. The root file system stays read only.
+            - name: provider
+              mountPath: /run/plasma-core-desk
       volumes:
         - name: install
           configMap:
@@ -172,3 +178,8 @@ spec:
         - name: store
           persistentVolumeClaim:
             claimName: plasma-core-desk-store
+        # In memory and gone with the pod: nothing of it is carried to another machine.
+        - name: provider
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

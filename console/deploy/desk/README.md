@@ -37,7 +37,7 @@ than /8 and a signer line that is not one key.
 
 | value | from whom |
 |---|---|
-| `CONSOLE_DIGEST` | the image build; the image must hold `/usr/local/bin/plasma-core-desk`, libcrypto, and the OpenSSL FIPS provider 3.5.9 with a configuration that activates it. Without the provider the desk exits at start with "OpenSSL FIPS provider 3.5.9 is not active". |
+| `CONSOLE_DIGEST` | the image build; the image must hold `/usr/local/bin/plasma-core-desk`, `desk/start.sh` as `/usr/local/bin/plasma-core-desk-start`, a shell, `openssl`, libcrypto and the OpenSSL FIPS provider 3.5.9. The image holds no install result and no configuration for the module: `start.sh` makes both at every start, on the machine that runs the desk, in the small memory volume at `/run/plasma-core-desk`. Without the provider the desk exits at start with "OpenSSL FIPS provider 3.5.9 is not active"; a start script that cannot write or cannot install exits before it with `plasma-core-desk: provider_dir` or `plasma-core-desk: provider_install`. |
 | `DESK_HOST`, `DESK_GATEWAY` | the cluster admin: one name that resolves on the home network and on the tailnet, served by a Gateway **with a certificate both devices trust** (T1). A passkey is bound to this name: changing it later means every device enrols again. |
 | `HOME_CIDR`, `TAILNET_CIDR` | the cluster admin: the two networks **as the gateway sees its direct peers**. Read the peer address the gateway logs for a request from each network first. If that peer is a proxy or a NAT address shared with other networks, stop and ask: the block would admit everyone behind it. |
 | `LIST_SIGNER` | the operator: the public half of the SSH key the device list is signed with, type and key only. |
@@ -72,7 +72,8 @@ the desk has no route.
 
    Wanted in the log: `desk: started at=… list-floor=<LIST_FLOOR>` and
    `device list refused (the list's folder does not hold the list and its signature): in force none`.
-   A desk that exits here names what it lacks: the provider, a flag, or the signer file.
+   A desk that exits here names what it lacks: the provider (or, from `start.sh`,
+   `provider_dir` or `provider_install`), a flag, or the signer file.
 
 3. **The desk reaches the reader, and nothing else reaches the desk.** From a pod that is
    neither the gateway nor the desk, `plasma-core-desk.plasma-core-dev.svc.cluster.local:8089`
