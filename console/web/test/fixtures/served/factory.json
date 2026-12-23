@@ -1,1 +1,2633 @@
-{}
+{
+  "now": 1794992400,
+  "days": [
+    {
+      "day": 1794355200,
+      "sends": 0,
+      "partial": false
+    },
+    {
+      "day": 1794441600,
+      "sends": 0,
+      "partial": false
+    },
+    {
+      "day": 1794528000,
+      "sends": 0,
+      "partial": false
+    },
+    {
+      "day": 1794614400,
+      "sends": 0,
+      "partial": false
+    },
+    {
+      "day": 1794700800,
+      "sends": 0,
+      "partial": false
+    },
+    {
+      "day": 1794787200,
+      "sends": 0,
+      "partial": false
+    },
+    {
+      "day": 1794873600,
+      "sends": 21,
+      "partial": false
+    },
+    {
+      "day": 1794960000,
+      "sends": 35,
+      "partial": true
+    }
+  ],
+  "agents": [
+    {
+      "name": "orchestrator",
+      "days": [
+        {
+          "day": 1794355200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794441600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794528000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794614400,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794700800,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794787200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794873600,
+          "mail": 8,
+          "pickup": {
+            "n": 1,
+            "p50": 10,
+            "p90": 10,
+            "max": 10
+          },
+          "uncollected": {
+            "n": 3,
+            "oldest_age": 44520
+          },
+          "ack": {
+            "n": 1,
+            "p50": 10,
+            "p90": 10,
+            "max": 10
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": [
+            "share"
+          ]
+        },
+        {
+          "day": 1794960000,
+          "mail": 13,
+          "pickup": {
+            "n": 2,
+            "p50": 9,
+            "p90": 12,
+            "max": 12
+          },
+          "uncollected": {
+            "n": 8,
+            "oldest_age": 30520
+          },
+          "ack": {
+            "n": 2,
+            "p50": 16,
+            "p90": 18,
+            "max": 18
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": [
+            "share"
+          ]
+        }
+      ],
+      "depth": {
+        "samples": 284,
+        "p90": 10,
+        "max": 11,
+        "oldest": 44400,
+        "breaches": [
+          "depth_p90",
+          "oldest"
+        ]
+      }
+    },
+    {
+      "name": "quinn",
+      "days": [
+        {
+          "day": 1794355200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794441600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794528000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794614400,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794700800,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794787200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794873600,
+          "mail": 4,
+          "pickup": {
+            "n": 2,
+            "p50": 19,
+            "p90": 60,
+            "max": 60
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 2,
+            "p50": 14,
+            "p90": 30,
+            "max": 30
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794960000,
+          "mail": 17,
+          "pickup": {
+            "n": 6,
+            "p50": 16,
+            "p90": 70,
+            "max": 70
+          },
+          "uncollected": {
+            "n": 2,
+            "oldest_age": 13520
+          },
+          "ack": {
+            "n": 6,
+            "p50": 23,
+            "p90": 90,
+            "max": 90
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": [
+            "share"
+          ]
+        }
+      ],
+      "depth": {
+        "samples": 284,
+        "p90": 2,
+        "max": 2,
+        "oldest": 13400,
+        "breaches": [
+          "oldest"
+        ]
+      }
+    },
+    {
+      "name": "kyra",
+      "days": [
+        {
+          "day": 1794355200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794441600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794528000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794614400,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794700800,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794787200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794873600,
+          "mail": 4,
+          "pickup": {
+            "n": 3,
+            "p50": 64,
+            "p90": 300,
+            "max": 300
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 3,
+            "p50": 66,
+            "p90": 1200,
+            "max": 1200
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": [
+            "pickup_p50"
+          ]
+        },
+        {
+          "day": 1794960000,
+          "mail": 10,
+          "pickup": {
+            "n": 3,
+            "p50": 22,
+            "p90": 28,
+            "max": 28
+          },
+          "uncollected": {
+            "n": 1,
+            "oldest_age": 11020
+          },
+          "ack": {
+            "n": 3,
+            "p50": 24,
+            "p90": 26,
+            "max": 26
+          },
+          "lease_expired": 0,
+          "dead": 1,
+          "breaches": [
+            "share"
+          ]
+        }
+      ],
+      "depth": {
+        "samples": 284,
+        "p90": 1,
+        "max": 2,
+        "oldest": 10900,
+        "breaches": [
+          "oldest"
+        ]
+      }
+    },
+    {
+      "name": "rachel",
+      "days": [
+        {
+          "day": 1794355200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794441600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794528000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794614400,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794700800,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794787200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794873600,
+          "mail": 8,
+          "pickup": {
+            "n": 4,
+            "p50": 44,
+            "p90": 120,
+            "max": 120
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 4,
+            "p50": 360,
+            "p90": 625,
+            "max": 625
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": [
+            "share"
+          ]
+        },
+        {
+          "day": 1794960000,
+          "mail": 5,
+          "pickup": {
+            "n": 2,
+            "p50": 20,
+            "p90": 50,
+            "max": 50
+          },
+          "uncollected": {
+            "n": 1,
+            "oldest_age": 9520
+          },
+          "ack": {
+            "n": 1,
+            "p50": 250,
+            "p90": 250,
+            "max": 250
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        }
+      ],
+      "depth": {
+        "samples": 284,
+        "p90": 1,
+        "max": 1,
+        "oldest": 9400,
+        "breaches": [
+          "oldest"
+        ]
+      }
+    },
+    {
+      "name": "sara",
+      "days": [
+        {
+          "day": 1794355200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794441600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794528000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794614400,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794700800,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794787200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794873600,
+          "mail": 5,
+          "pickup": {
+            "n": 2,
+            "p50": 90,
+            "p90": 200,
+            "max": 200
+          },
+          "uncollected": {
+            "n": 1,
+            "oldest_age": 47490
+          },
+          "ack": {
+            "n": 2,
+            "p50": 30,
+            "p90": 60,
+            "max": 60
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": [
+            "pickup_p50"
+          ]
+        },
+        {
+          "day": 1794960000,
+          "mail": 7,
+          "pickup": {
+            "n": 1,
+            "p50": 450,
+            "p90": 450,
+            "max": 450
+          },
+          "uncollected": {
+            "n": 1,
+            "oldest_age": 19220
+          },
+          "ack": {
+            "n": 1,
+            "p50": 50,
+            "p90": 50,
+            "max": 50
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": [
+            "pickup_p50",
+            "pickup_p90"
+          ]
+        }
+      ],
+      "depth": {
+        "samples": 284,
+        "p90": 3,
+        "max": 3,
+        "oldest": 738600,
+        "breaches": [
+          "oldest"
+        ]
+      }
+    },
+    {
+      "name": "kyle",
+      "days": [
+        {
+          "day": 1794355200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794441600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794528000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794614400,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794700800,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794787200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794873600,
+          "mail": 11,
+          "pickup": {
+            "n": 5,
+            "p50": 25,
+            "p90": 55,
+            "max": 55
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 5,
+            "p50": 25,
+            "p90": 85,
+            "max": 85
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": [
+            "share"
+          ]
+        },
+        {
+          "day": 1794960000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        }
+      ],
+      "depth": {
+        "samples": 284,
+        "p90": 0,
+        "max": 0,
+        "oldest": null,
+        "breaches": []
+      }
+    },
+    {
+      "name": "mallory",
+      "days": [
+        {
+          "day": 1794355200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794441600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794528000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794614400,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794700800,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794787200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794873600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794960000,
+          "mail": 8,
+          "pickup": {
+            "n": 2,
+            "p50": 33,
+            "p90": 100,
+            "max": 100
+          },
+          "uncollected": {
+            "n": 1,
+            "oldest_age": 10520
+          },
+          "ack": {
+            "n": 1,
+            "p50": 867,
+            "p90": 867,
+            "max": 867
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        }
+      ],
+      "depth": {
+        "samples": 284,
+        "p90": 1,
+        "max": 1,
+        "oldest": 10400,
+        "breaches": [
+          "oldest"
+        ]
+      }
+    },
+    {
+      "name": "gina",
+      "days": [
+        {
+          "day": 1794355200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794441600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794528000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794614400,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794700800,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794787200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794873600,
+          "mail": 2,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794960000,
+          "mail": 5,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 1,
+            "oldest_age": 0
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        }
+      ],
+      "depth": {
+        "samples": 284,
+        "p90": 0,
+        "max": 0,
+        "oldest": null,
+        "breaches": []
+      }
+    },
+    {
+      "name": "bus",
+      "days": [
+        {
+          "day": 1794355200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794441600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794528000,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794614400,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794700800,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794787200,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794873600,
+          "mail": 0,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        },
+        {
+          "day": 1794960000,
+          "mail": 2,
+          "pickup": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "uncollected": {
+            "n": 0,
+            "oldest_age": null
+          },
+          "ack": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "max": null
+          },
+          "lease_expired": 0,
+          "dead": 0,
+          "breaches": []
+        }
+      ],
+      "depth": {
+        "samples": 284,
+        "p90": 0,
+        "max": 0,
+        "oldest": null,
+        "breaches": []
+      }
+    }
+  ],
+  "as_of": 1794991320,
+  "slots_not_run": 4,
+  "excluded": {
+    "pickup_no_send": 0,
+    "no_time": 0,
+    "negative": 0,
+    "fault_no_send": 0,
+    "smoke": 0,
+    "smoke_share": 0
+  },
+  "thresholds": {
+    "pickup_p50_s": 60,
+    "pickup_p90_s": 300,
+    "share_percent": 25,
+    "depth_p90": 5,
+    "oldest_s": 1800,
+    "lease_expired": 10,
+    "dead": 1
+  },
+  "sample_every_s": 300,
+  "slots": 288,
+  "week": {
+    "weeks": [
+      {
+        "start": 1794171600,
+        "end": 1794776400,
+        "grace_end": 1794862800,
+        "partial": false,
+        "backward_step_s": 0,
+        "crew": {
+          "k1": {
+            "status": "NOT RUN",
+            "reason": "no_values",
+            "provisional": false,
+            "messages": 1,
+            "n": 0,
+            "p50_s": null,
+            "p90_s": null,
+            "max_s": null,
+            "open": 1,
+            "pending": 0,
+            "skew": 0,
+            "several_sends": 0
+          },
+          "k1b": {
+            "status": "NOT RUN",
+            "reason": "no_values",
+            "provisional": false,
+            "messages": 0,
+            "n": 0,
+            "p50_s": null,
+            "p90_s": null,
+            "max_s": null,
+            "open": 0,
+            "pending": 0,
+            "skew": 0,
+            "several_sends": 0
+          }
+        },
+        "agents": [
+          {
+            "name": "sara",
+            "k1": {
+              "status": "NOT RUN",
+              "reason": "no_values",
+              "provisional": false,
+              "messages": 1,
+              "n": 0,
+              "p50_s": null,
+              "p90_s": null,
+              "max_s": null,
+              "open": 1,
+              "pending": 0,
+              "skew": 0,
+              "several_sends": 0
+            },
+            "k1b": {
+              "status": "NOT RUN",
+              "reason": "no_values",
+              "provisional": false,
+              "messages": 0,
+              "n": 0,
+              "p50_s": null,
+              "p90_s": null,
+              "max_s": null,
+              "open": 0,
+              "pending": 0,
+              "skew": 0,
+              "several_sends": 0
+            }
+          }
+        ],
+        "k4a": {
+          "status": "RUN",
+          "provisional": false,
+          "n": 1,
+          "builder": 0,
+          "share_pct": "0.00",
+          "breach": false
+        },
+        "k4b": {
+          "status": "RUN",
+          "provisional": false,
+          "marks": 2016,
+          "p90_depth": 0,
+          "max_depth": 0,
+          "oldest_age_s": 0,
+          "breach": false,
+          "count": 0,
+          "no_id": 0
+        },
+        "k8": {
+          "crew": {
+            "status": "RUN",
+            "provisional": false,
+            "agent_days": 1,
+            "lease_expired": 0,
+            "dead": 0,
+            "lease_expired_per_day": "0.00",
+            "dead_per_day": "0.00",
+            "breach": false
+          },
+          "agents": [
+            {
+              "name": "kyle",
+              "status": "RUN",
+              "provisional": false,
+              "agent_days": 1,
+              "lease_expired": 0,
+              "dead": 0,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.00",
+              "breach": false
+            }
+          ],
+          "unattributed_lease_expired": 0,
+          "unattributed_dead": 0
+        },
+        "traffic": {
+          "covered": true,
+          "provisional": false,
+          "pairs": [
+            {
+              "from": "kyle",
+              "to": "sara",
+              "sends": 1,
+              "smoke": false
+            }
+          ]
+        }
+      },
+      {
+        "start": 1794776400,
+        "end": 1795381200,
+        "grace_end": 1795467600,
+        "partial": true,
+        "backward_step_s": 0,
+        "crew": {
+          "k1": {
+            "status": "RUN",
+            "provisional": true,
+            "messages": 52,
+            "n": 32,
+            "p50_s": 30,
+            "p90_s": 100,
+            "max_s": 300,
+            "open": 0,
+            "pending": 20,
+            "skew": 0,
+            "several_sends": 0
+          },
+          "k1b": {
+            "status": "RUN",
+            "provisional": true,
+            "messages": 32,
+            "n": 30,
+            "p50_s": 30,
+            "p90_s": 568,
+            "max_s": 1200,
+            "open": 0,
+            "pending": 2,
+            "skew": 0,
+            "several_sends": 0
+          }
+        },
+        "agents": [
+          {
+            "name": "gina",
+            "k1": {
+              "status": "NOT RUN",
+              "reason": "no_values",
+              "provisional": true,
+              "messages": 1,
+              "n": 0,
+              "p50_s": null,
+              "p90_s": null,
+              "max_s": null,
+              "open": 0,
+              "pending": 1,
+              "skew": 0,
+              "several_sends": 0
+            },
+            "k1b": {
+              "status": "NOT RUN",
+              "reason": "no_values",
+              "provisional": true,
+              "messages": 0,
+              "n": 0,
+              "p50_s": null,
+              "p90_s": null,
+              "max_s": null,
+              "open": 0,
+              "pending": 0,
+              "skew": 0,
+              "several_sends": 0
+            }
+          },
+          {
+            "name": "kyle",
+            "k1": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 5,
+              "n": 5,
+              "p50_s": 25,
+              "p90_s": 55,
+              "max_s": 55,
+              "open": 0,
+              "pending": 0,
+              "skew": 0,
+              "several_sends": 0
+            },
+            "k1b": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 5,
+              "n": 5,
+              "p50_s": 25,
+              "p90_s": 85,
+              "max_s": 85,
+              "open": 0,
+              "pending": 0,
+              "skew": 0,
+              "several_sends": 0
+            }
+          },
+          {
+            "name": "kyra",
+            "k1": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 8,
+              "n": 6,
+              "p50_s": 28,
+              "p90_s": 300,
+              "max_s": 300,
+              "open": 0,
+              "pending": 2,
+              "skew": 0,
+              "several_sends": 0
+            },
+            "k1b": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 6,
+              "n": 6,
+              "p50_s": 26,
+              "p90_s": 1200,
+              "max_s": 1200,
+              "open": 0,
+              "pending": 0,
+              "skew": 0,
+              "several_sends": 0
+            }
+          },
+          {
+            "name": "mallory",
+            "k1": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 3,
+              "n": 2,
+              "p50_s": 33,
+              "p90_s": 100,
+              "max_s": 100,
+              "open": 0,
+              "pending": 1,
+              "skew": 0,
+              "several_sends": 0
+            },
+            "k1b": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 2,
+              "n": 1,
+              "p50_s": 867,
+              "p90_s": 867,
+              "max_s": 867,
+              "open": 0,
+              "pending": 1,
+              "skew": 0,
+              "several_sends": 0
+            }
+          },
+          {
+            "name": "orchestrator",
+            "k1": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 14,
+              "n": 3,
+              "p50_s": 10,
+              "p90_s": 12,
+              "max_s": 12,
+              "open": 0,
+              "pending": 11,
+              "skew": 0,
+              "several_sends": 0
+            },
+            "k1b": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 3,
+              "n": 3,
+              "p50_s": 16,
+              "p90_s": 18,
+              "max_s": 18,
+              "open": 0,
+              "pending": 0,
+              "skew": 0,
+              "several_sends": 0
+            }
+          },
+          {
+            "name": "quinn",
+            "k1": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 10,
+              "n": 8,
+              "p50_s": 19,
+              "p90_s": 70,
+              "max_s": 70,
+              "open": 0,
+              "pending": 2,
+              "skew": 0,
+              "several_sends": 0
+            },
+            "k1b": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 8,
+              "n": 8,
+              "p50_s": 23,
+              "p90_s": 90,
+              "max_s": 90,
+              "open": 0,
+              "pending": 0,
+              "skew": 0,
+              "several_sends": 0
+            }
+          },
+          {
+            "name": "rachel",
+            "k1": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 7,
+              "n": 6,
+              "p50_s": 44,
+              "p90_s": 120,
+              "max_s": 120,
+              "open": 0,
+              "pending": 1,
+              "skew": 0,
+              "several_sends": 0
+            },
+            "k1b": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 6,
+              "n": 5,
+              "p50_s": 360,
+              "p90_s": 625,
+              "max_s": 625,
+              "open": 0,
+              "pending": 1,
+              "skew": 0,
+              "several_sends": 0
+            }
+          },
+          {
+            "name": "sara",
+            "k1": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 4,
+              "n": 2,
+              "p50_s": 90,
+              "p90_s": 200,
+              "max_s": 200,
+              "open": 0,
+              "pending": 2,
+              "skew": 0,
+              "several_sends": 0
+            },
+            "k1b": {
+              "status": "RUN",
+              "provisional": true,
+              "messages": 2,
+              "n": 2,
+              "p50_s": 30,
+              "p90_s": 60,
+              "max_s": 60,
+              "open": 0,
+              "pending": 0,
+              "skew": 0,
+              "several_sends": 0
+            }
+          }
+        ],
+        "k4a": {
+          "status": "RUN",
+          "provisional": true,
+          "n": 54,
+          "builder": 0,
+          "share_pct": "0.00",
+          "breach": false
+        },
+        "k4b": {
+          "status": "RUN",
+          "provisional": true,
+          "marks": 717,
+          "p90_depth": 0,
+          "max_depth": 0,
+          "oldest_age_s": 0,
+          "breach": false,
+          "count": 0,
+          "no_id": 0
+        },
+        "k8": {
+          "crew": {
+            "status": "RUN",
+            "provisional": true,
+            "agent_days": 15,
+            "lease_expired": 0,
+            "dead": 1,
+            "lease_expired_per_day": "0.00",
+            "dead_per_day": "0.07",
+            "breach": false
+          },
+          "agents": [
+            {
+              "name": "bus",
+              "status": "RUN",
+              "provisional": true,
+              "agent_days": 1,
+              "lease_expired": 0,
+              "dead": 0,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.00",
+              "breach": false
+            },
+            {
+              "name": "gina",
+              "status": "RUN",
+              "provisional": true,
+              "agent_days": 2,
+              "lease_expired": 0,
+              "dead": 0,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.00",
+              "breach": false
+            },
+            {
+              "name": "kyle",
+              "status": "RUN",
+              "provisional": true,
+              "agent_days": 1,
+              "lease_expired": 0,
+              "dead": 0,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.00",
+              "breach": false
+            },
+            {
+              "name": "kyra",
+              "status": "RUN",
+              "provisional": true,
+              "agent_days": 2,
+              "lease_expired": 0,
+              "dead": 1,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.50",
+              "breach": false
+            },
+            {
+              "name": "mallory",
+              "status": "RUN",
+              "provisional": true,
+              "agent_days": 1,
+              "lease_expired": 0,
+              "dead": 0,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.00",
+              "breach": false
+            },
+            {
+              "name": "orchestrator",
+              "status": "RUN",
+              "provisional": true,
+              "agent_days": 2,
+              "lease_expired": 0,
+              "dead": 0,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.00",
+              "breach": false
+            },
+            {
+              "name": "quinn",
+              "status": "RUN",
+              "provisional": true,
+              "agent_days": 2,
+              "lease_expired": 0,
+              "dead": 0,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.00",
+              "breach": false
+            },
+            {
+              "name": "rachel",
+              "status": "RUN",
+              "provisional": true,
+              "agent_days": 2,
+              "lease_expired": 0,
+              "dead": 0,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.00",
+              "breach": false
+            },
+            {
+              "name": "sara",
+              "status": "RUN",
+              "provisional": true,
+              "agent_days": 2,
+              "lease_expired": 0,
+              "dead": 0,
+              "lease_expired_per_day": "0.00",
+              "dead_per_day": "0.00",
+              "breach": false
+            }
+          ],
+          "unattributed_lease_expired": 0,
+          "unattributed_dead": 0
+        },
+        "traffic": {
+          "covered": true,
+          "provisional": true,
+          "pairs": [
+            {
+              "from": "mallory",
+              "to": "quinn",
+              "sends": 3,
+              "smoke": false
+            },
+            {
+              "from": "orchestrator",
+              "to": "quinn",
+              "sends": 3,
+              "smoke": false
+            },
+            {
+              "from": "quinn",
+              "to": "orchestrator",
+              "sends": 3,
+              "smoke": false
+            },
+            {
+              "from": "sara",
+              "to": "orchestrator",
+              "sends": 3,
+              "smoke": false
+            },
+            {
+              "from": "bus",
+              "to": "quinn",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "gina",
+              "to": "kyra",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "gina",
+              "to": "orchestrator",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "kyle",
+              "to": "orchestrator",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "kyle",
+              "to": "rachel",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "kyle",
+              "to": "sara",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "kyra",
+              "to": "orchestrator",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "kyra",
+              "to": "rachel",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "orchestrator",
+              "to": "kyra",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "quinn",
+              "to": "mallory",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "quinn",
+              "to": "rachel",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "rachel",
+              "to": "kyle",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "rachel",
+              "to": "kyra",
+              "sends": 2,
+              "smoke": false
+            },
+            {
+              "from": "gina",
+              "to": "kyle",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "gina",
+              "to": "quinn",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "mallory",
+              "to": "kyra",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "mallory",
+              "to": "mallory",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "mallory",
+              "to": "orchestrator",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "orchestrator",
+              "to": "kyle",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "orchestrator",
+              "to": "sara",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "quinn",
+              "to": "gina",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "quinn",
+              "to": "quinn",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "quinn",
+              "to": "sara",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "rachel",
+              "to": "orchestrator",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "rachel",
+              "to": "quinn",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "rachel",
+              "to": "rachel",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "sara",
+              "to": "kyle",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "sara",
+              "to": "kyra",
+              "sends": 1,
+              "smoke": false
+            },
+            {
+              "from": "sara",
+              "to": "quinn",
+              "sends": 1,
+              "smoke": false
+            }
+          ]
+        }
+      }
+    ],
+    "label": "panel view, not the A-128 report",
+    "excluded": {
+      "not_inbox": 0,
+      "no_id": 2,
+      "orphan_delivers": 0
+    },
+    "open_limit_percent": 2,
+    "grace_s": 86400,
+    "share_limit_percent": 25,
+    "mark_s": 300,
+    "depth_p90_limit": 5,
+    "oldest_limit_s": 1800,
+    "lease_expired_per_day_limit": 10,
+    "dead_per_day_limit": 1
+  },
+  "doubts": [],
+  "index": {
+    "folded": 125,
+    "next": 125,
+    "size": 125,
+    "refused": 0,
+    "unknown": 0,
+    "unattributed": 0,
+    "owner_channel": 0,
+    "chain_ok": true,
+    "behind": 0,
+    "ledger_changed": null
+  },
+  "refresh_error": null
+}

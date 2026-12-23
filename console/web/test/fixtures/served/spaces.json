@@ -1,1 +1,56 @@
-{}
+{
+  "spaces": {
+    "rows": [
+      {
+        "space": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+        "created": {
+          "i": 132,
+          "ts": 1794986800,
+          "by": "sara"
+        },
+        "name": "served-shape",
+        "class": "team",
+        "sealed": false,
+        "retention": "standard",
+        "parties": [
+          {
+            "who": "sara",
+            "rights": [
+              "read",
+              "write"
+            ],
+            "members": null
+          },
+          {
+            "who": "kyle",
+            "rights": [
+              "read"
+            ],
+            "members": null
+          }
+        ],
+        "memories": 1,
+        "versions": 2,
+        "last_change": 1794986920,
+        "closed": null,
+        "faulty": 0,
+        "not_held": 0
+      }
+    ],
+    "total": 1
+  },
+  "not_held": 0,
+  "index": {
+    "folded": 135,
+    "next": 135,
+    "size": 135,
+    "refused": 0,
+    "unknown": 0,
+    "unattributed": 0,
+    "owner_channel": 0,
+    "chain_ok": true,
+    "behind": 0,
+    "ledger_changed": null
+  },
+  "refresh_error": null
+}

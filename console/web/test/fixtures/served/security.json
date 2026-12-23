@@ -1,1 +1,160 @@
-{}
+{
+  "now": 1794992400,
+  "newest": 1794991320,
+  "denials": {
+    "total": 1,
+    "coalesced": 0,
+    "single": 1,
+    "last_day": {
+      "from": 1794906000,
+      "to": 1794992400,
+      "count": 1
+    },
+    "would_refuse": {
+      "total": 6,
+      "last_day": {
+        "from": 1794906000,
+        "to": 1794992400,
+        "count": 6
+      }
+    }
+  },
+  "security_events": 0,
+  "hourly": [
+    {
+      "start": 1794909600,
+      "count": 0
+    },
+    {
+      "start": 1794913200,
+      "count": 0
+    },
+    {
+      "start": 1794916800,
+      "count": 0
+    },
+    {
+      "start": 1794920400,
+      "count": 0
+    },
+    {
+      "start": 1794924000,
+      "count": 0
+    },
+    {
+      "start": 1794927600,
+      "count": 0
+    },
+    {
+      "start": 1794931200,
+      "count": 0
+    },
+    {
+      "start": 1794934800,
+      "count": 0
+    },
+    {
+      "start": 1794938400,
+      "count": 0
+    },
+    {
+      "start": 1794942000,
+      "count": 0
+    },
+    {
+      "start": 1794945600,
+      "count": 0
+    },
+    {
+      "start": 1794949200,
+      "count": 0
+    },
+    {
+      "start": 1794952800,
+      "count": 0
+    },
+    {
+      "start": 1794956400,
+      "count": 0
+    },
+    {
+      "start": 1794960000,
+      "count": 0
+    },
+    {
+      "start": 1794963600,
+      "count": 0
+    },
+    {
+      "start": 1794967200,
+      "count": 0
+    },
+    {
+      "start": 1794970800,
+      "count": 0
+    },
+    {
+      "start": 1794974400,
+      "count": 0
+    },
+    {
+      "start": 1794978000,
+      "count": 0
+    },
+    {
+      "start": 1794981600,
+      "count": 1
+    },
+    {
+      "start": 1794985200,
+      "count": 0
+    },
+    {
+      "start": 1794988800,
+      "count": 0
+    },
+    {
+      "start": 1794992400,
+      "count": 0
+    }
+  ],
+  "groups": {
+    "rows": [
+      {
+        "kind": "denial",
+        "actor": "mallory",
+        "claimed": null,
+        "kid": null,
+        "dropped": null,
+        "reason": "not_a_valid_sender",
+        "coalesced": 0,
+        "single": 1,
+        "total": 1,
+        "last_day": 1,
+        "first": 1794984800,
+        "last": 1794984800
+      }
+    ],
+    "total": 1
+  },
+  "max_groups": 1000,
+  "groups_capped": false,
+  "index": {
+    "folded": 135,
+    "next": 135,
+    "size": 135,
+    "refused": 0,
+    "unknown": 0,
+    "unattributed": 0,
+    "owner_channel": 0,
+    "chain_ok": true,
+    "behind": 0,
+    "ledger_changed": null
+  },
+  "console": {
+    "bad_requests": 2,
+    "faults": 0,
+    "ledger_changes": 0
+  },
+  "refresh_error": null
+}

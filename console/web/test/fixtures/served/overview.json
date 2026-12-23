@@ -1,1 +1,471 @@
-{}
+{
+  "now": 1794992400,
+  "newest": 1794991320,
+  "volume": {
+    "last_hour": {
+      "from": 1794988800,
+      "to": 1794992400,
+      "count": 2
+    },
+    "last_day": {
+      "from": 1794906000,
+      "to": 1794992400,
+      "count": 56
+    },
+    "total": 57,
+    "undated": 0,
+    "smoke_left_out": 0,
+    "hourly": [
+      {
+        "start": 1794909600,
+        "sent": 0
+      },
+      {
+        "start": 1794913200,
+        "sent": 0
+      },
+      {
+        "start": 1794916800,
+        "sent": 0
+      },
+      {
+        "start": 1794920400,
+        "sent": 0
+      },
+      {
+        "start": 1794924000,
+        "sent": 0
+      },
+      {
+        "start": 1794927600,
+        "sent": 0
+      },
+      {
+        "start": 1794931200,
+        "sent": 0
+      },
+      {
+        "start": 1794934800,
+        "sent": 0
+      },
+      {
+        "start": 1794938400,
+        "sent": 0
+      },
+      {
+        "start": 1794942000,
+        "sent": 4
+      },
+      {
+        "start": 1794945600,
+        "sent": 5
+      },
+      {
+        "start": 1794949200,
+        "sent": 5
+      },
+      {
+        "start": 1794952800,
+        "sent": 5
+      },
+      {
+        "start": 1794956400,
+        "sent": 2
+      },
+      {
+        "start": 1794960000,
+        "sent": 8
+      },
+      {
+        "start": 1794963600,
+        "sent": 5
+      },
+      {
+        "start": 1794967200,
+        "sent": 3
+      },
+      {
+        "start": 1794970800,
+        "sent": 6
+      },
+      {
+        "start": 1794974400,
+        "sent": 5
+      },
+      {
+        "start": 1794978000,
+        "sent": 3
+      },
+      {
+        "start": 1794981600,
+        "sent": 2
+      },
+      {
+        "start": 1794985200,
+        "sent": 1
+      },
+      {
+        "start": 1794988800,
+        "sent": 2
+      },
+      {
+        "start": 1794992400,
+        "sent": 0
+      }
+    ]
+  },
+  "enrolment": {
+    "enrolled": 0,
+    "suspended": [],
+    "expected_configured": true,
+    "expected": 4,
+    "missing": {
+      "rows": [
+        "kyle",
+        "quinn",
+        "rachel",
+        "sara"
+      ],
+      "total": 4
+    },
+    "unexpected": {
+      "rows": [],
+      "total": 0
+    },
+    "not_expected_by_rule": []
+  },
+  "top_senders": {
+    "rows": [
+      {
+        "name": "quinn",
+        "sent": 10,
+        "waiting": 6
+      },
+      {
+        "name": "kyle",
+        "sent": 7,
+        "waiting": 3
+      },
+      {
+        "name": "orchestrator",
+        "sent": 7,
+        "waiting": 3
+      },
+      {
+        "name": "rachel",
+        "sent": 7,
+        "waiting": 2
+      },
+      {
+        "name": "gina",
+        "sent": 6,
+        "waiting": 2
+      },
+      {
+        "name": "mallory",
+        "sent": 6,
+        "waiting": 2
+      },
+      {
+        "name": "kyra",
+        "sent": 6,
+        "waiting": 1
+      },
+      {
+        "name": "sara",
+        "sent": 6,
+        "waiting": 1
+      },
+      {
+        "name": "bus",
+        "sent": 2,
+        "waiting": 0
+      }
+    ],
+    "total": 9
+  },
+  "top_pairs": {
+    "rows": [
+      {
+        "from": "quinn",
+        "to": "orchestrator",
+        "sent": 3,
+        "waiting": 3
+      },
+      {
+        "from": "kyle",
+        "to": "sara",
+        "sent": 3,
+        "waiting": 1
+      },
+      {
+        "from": "orchestrator",
+        "to": "quinn",
+        "sent": 3,
+        "waiting": 1
+      },
+      {
+        "from": "sara",
+        "to": "orchestrator",
+        "sent": 3,
+        "waiting": 1
+      },
+      {
+        "from": "mallory",
+        "to": "quinn",
+        "sent": 3,
+        "waiting": 0
+      },
+      {
+        "from": "gina",
+        "to": "orchestrator",
+        "sent": 2,
+        "waiting": 2
+      },
+      {
+        "from": "kyle",
+        "to": "orchestrator",
+        "sent": 2,
+        "waiting": 2
+      },
+      {
+        "from": "kyra",
+        "to": "orchestrator",
+        "sent": 2,
+        "waiting": 1
+      },
+      {
+        "from": "orchestrator",
+        "to": "kyra",
+        "sent": 2,
+        "waiting": 1
+      },
+      {
+        "from": "bus",
+        "to": "quinn",
+        "sent": 2,
+        "waiting": 0
+      }
+    ],
+    "total": 34
+  },
+  "waiting": {
+    "rows": [
+      {
+        "name": "orchestrator",
+        "waiting": 11,
+        "oldest_waiting": 1794946800,
+        "unacked": 0,
+        "oldest_unacked": null,
+        "dead": 0,
+        "oldest_dead": null,
+        "last": 1794989800,
+        "last_pickup": 1794964609
+      },
+      {
+        "name": "sara",
+        "waiting": 3,
+        "oldest_waiting": 1794252600,
+        "unacked": 0,
+        "oldest_unacked": null,
+        "dead": 0,
+        "oldest_dead": null,
+        "last": 1794986920,
+        "last_pickup": 1794962550
+      },
+      {
+        "name": "quinn",
+        "waiting": 2,
+        "oldest_waiting": 1794977800,
+        "unacked": 0,
+        "oldest_unacked": null,
+        "dead": 0,
+        "oldest_dead": null,
+        "last": 1794991320,
+        "last_pickup": 1794982870
+      },
+      {
+        "name": "mallory",
+        "waiting": 1,
+        "oldest_waiting": 1794980800,
+        "unacked": 1,
+        "oldest_unacked": 1794968600,
+        "dead": 0,
+        "oldest_dead": null,
+        "last": 1794982800,
+        "last_pickup": 1794968700
+      },
+      {
+        "name": "rachel",
+        "waiting": 1,
+        "oldest_waiting": 1794981800,
+        "unacked": 1,
+        "oldest_unacked": 1794987800,
+        "dead": 0,
+        "oldest_dead": null,
+        "last": 1794987820,
+        "last_pickup": 1794987820
+      },
+      {
+        "name": "kyra",
+        "waiting": 1,
+        "oldest_waiting": 1794980300,
+        "unacked": 0,
+        "oldest_unacked": null,
+        "dead": 1,
+        "oldest_dead": 1794976800,
+        "last": 1794980400,
+        "last_pickup": 1794963428
+      },
+      {
+        "name": "gina",
+        "waiting": 1,
+        "oldest_waiting": 1794991320,
+        "unacked": 0,
+        "oldest_unacked": null,
+        "dead": 0,
+        "oldest_dead": null,
+        "last": 1794991320,
+        "last_pickup": null
+      }
+    ],
+    "total": 7
+  },
+  "stuck": {
+    "rows": [
+      {
+        "name": "sara",
+        "reason": "not_collected",
+        "count": 3,
+        "oldest": 1794252600,
+        "last_pickup": 1794962550
+      },
+      {
+        "name": "orchestrator",
+        "reason": "not_collected",
+        "count": 11,
+        "oldest": 1794946800,
+        "last_pickup": 1794964609
+      },
+      {
+        "name": "mallory",
+        "reason": "not_acked",
+        "count": 1,
+        "oldest": 1794968600,
+        "last_pickup": 1794968700
+      },
+      {
+        "name": "kyra",
+        "reason": "dead",
+        "count": 1,
+        "oldest": 1794976800,
+        "last_pickup": 1794963428
+      },
+      {
+        "name": "quinn",
+        "reason": "not_collected",
+        "count": 2,
+        "oldest": 1794977800,
+        "last_pickup": 1794982870
+      },
+      {
+        "name": "kyra",
+        "reason": "not_collected",
+        "count": 1,
+        "oldest": 1794980300,
+        "last_pickup": 1794963428
+      },
+      {
+        "name": "mallory",
+        "reason": "not_collected",
+        "count": 1,
+        "oldest": 1794980800,
+        "last_pickup": 1794968700
+      },
+      {
+        "name": "rachel",
+        "reason": "not_collected",
+        "count": 1,
+        "oldest": 1794981800,
+        "last_pickup": 1794987820
+      }
+    ],
+    "total": 8
+  },
+  "stuck_after": {
+    "not_collected": 1800,
+    "not_acked": 21600
+  },
+  "last_activity": {
+    "rows": [
+      {
+        "name": "gina",
+        "last": 1794991320
+      },
+      {
+        "name": "quinn",
+        "last": 1794991320
+      },
+      {
+        "name": "orchestrator",
+        "last": 1794989800
+      },
+      {
+        "name": "rachel",
+        "last": 1794987820
+      },
+      {
+        "name": "sara",
+        "last": 1794986920
+      },
+      {
+        "name": "mallory",
+        "last": 1794982800
+      },
+      {
+        "name": "kyra",
+        "last": 1794980400
+      },
+      {
+        "name": "bus",
+        "last": 1794973900
+      },
+      {
+        "name": "kyle",
+        "last": 1794953100
+      }
+    ],
+    "total": 9
+  },
+  "denials": {
+    "total": 1,
+    "last_day": {
+      "from": 1794906000,
+      "to": 1794992400,
+      "count": 1
+    },
+    "security_events": 0,
+    "would_refuse": {
+      "total": 6,
+      "last_day": {
+        "from": 1794906000,
+        "to": 1794992400,
+        "count": 6
+      }
+    }
+  },
+  "include_smoke": false,
+  "index": {
+    "folded": 135,
+    "next": 135,
+    "size": 135,
+    "refused": 0,
+    "unknown": 0,
+    "unattributed": 0,
+    "owner_channel": 0,
+    "chain_ok": true,
+    "behind": 0,
+    "ledger_changed": null
+  },
+  "refresh_error": null
+}

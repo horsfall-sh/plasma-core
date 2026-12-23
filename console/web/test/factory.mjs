@@ -11,10 +11,10 @@ const begin = src.indexOf('/* factory:begin');
 const end = src.indexOf('/* factory:end */');
 assert.ok(begin > 0 && end > begin, 'the factory markers are missing from app.js');
 const names =
-  'durText, dayText, pickupText, ackText, shareText, faultText, depthText, oldestText, excludedLines, notRunText, slotsNotRunText, thresholdText, ' +
+  'durText, factoryDay, pickupText, ackText, shareText, faultText, depthText, oldestText, excludedLines, notRunText, slotsNotRunText, thresholdText, ' +
   'minText, weekHeadText, measureText, shareWeekText, depthWeekText, faultsWeekText, trafficNotes, weekExcludedLines, weekLimitsText';
 const {
-  durText, dayText, pickupText, ackText, shareText, faultText, depthText, oldestText, excludedLines, notRunText,
+  durText, factoryDay, pickupText, ackText, shareText, faultText, depthText, oldestText, excludedLines, notRunText,
   slotsNotRunText, thresholdText, minText, weekHeadText, measureText, shareWeekText, depthWeekText, faultsWeekText,
   trafficNotes, weekExcludedLines, weekLimitsText,
 } = new Function(`${src.slice(begin, end)}; return { ${names} };`)();
@@ -35,8 +35,8 @@ const tests = {
     assert.equal(durText(null), 'none');
   },
   'today is labelled partial'() {
-    assert.equal(dayText({ day: 1_794_009_600, partial: false }), '2026-11-07');
-    assert.equal(dayText({ day: 1_794_009_600, partial: true }), '2026-11-07 (today, partial)');
+    assert.equal(factoryDay({ day: 1_794_009_600, partial: false }), '2026-11-07');
+    assert.equal(factoryDay({ day: 1_794_009_600, partial: true }), '2026-11-07 (today, partial)');
   },
   'a quiet day says no mail, and a day with only uncollected mail says it'() {
     assert.deepEqual(pickupText(day()), ['dim', 'no mail']);

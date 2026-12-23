@@ -1,1 +1,121 @@
-{}
+{
+  "now": 1794992400,
+  "rows": [
+    {
+      "caller": "kyle",
+      "expected": true,
+      "new_door": {
+        "caller": "kyle",
+        "ok": 2,
+        "refused": 0,
+        "failed": 0,
+        "timed_out": 0,
+        "not_understood": 0,
+        "stuck": 0,
+        "last_ok": 1794985860,
+        "last_not_ok": null,
+        "wrote_ok": 0,
+        "held": null
+      },
+      "old_door": null,
+      "moved": "clean"
+    },
+    {
+      "caller": "nightly-job",
+      "expected": false,
+      "new_door": null,
+      "old_door": {
+        "caller": "nightly-job",
+        "calls": 1,
+        "last": 1794985200
+      },
+      "moved": "not_seen"
+    },
+    {
+      "caller": "quinn",
+      "expected": true,
+      "new_door": {
+        "caller": "quinn",
+        "ok": 0,
+        "refused": 1,
+        "failed": 0,
+        "timed_out": 0,
+        "not_understood": 0,
+        "stuck": 0,
+        "last_ok": null,
+        "last_not_ok": 1794985980,
+        "wrote_ok": 0,
+        "held": null
+      },
+      "old_door": {
+        "caller": "quinn",
+        "calls": 3,
+        "last": 1794988800
+      },
+      "moved": "failing"
+    },
+    {
+      "caller": "rachel",
+      "expected": true,
+      "new_door": {
+        "caller": "rachel",
+        "ok": 1,
+        "refused": 0,
+        "failed": 0,
+        "timed_out": 0,
+        "not_understood": 0,
+        "stuck": 0,
+        "last_ok": 1794985925,
+        "last_not_ok": null,
+        "wrote_ok": 1,
+        "held": null
+      },
+      "old_door": null,
+      "moved": "clean"
+    },
+    {
+      "caller": "sara",
+      "expected": true,
+      "new_door": {
+        "caller": "sara",
+        "ok": 1,
+        "refused": 0,
+        "failed": 0,
+        "timed_out": 1,
+        "not_understood": 0,
+        "stuck": 0,
+        "last_ok": 1794986100,
+        "last_not_ok": 1794986040,
+        "wrote_ok": 0,
+        "held": null
+      },
+      "old_door": null,
+      "moved": "clean"
+    }
+  ],
+  "old_door_as_of": 1794991800,
+  "old_door_window_s": 86400,
+  "old_door_unit": "calls",
+  "old_door_limits": [],
+  "window_s": 86400,
+  "ready_to_close": false,
+  "blockers": [
+    "1 expected caller(s) are not clean on the new door",
+    "the old door still took 4 call(s) in its last 86400 s"
+  ],
+  "index": {
+    "folded": 135,
+    "next": 135,
+    "size": 135,
+    "refused": 0,
+    "unknown": 0,
+    "unattributed": 0,
+    "owner_channel": 0,
+    "chain_ok": true,
+    "behind": 0,
+    "ledger_changed": null
+  },
+  "callers_source": "the story's list",
+  "old_door_error": null,
+  "refresh_error": null
+}

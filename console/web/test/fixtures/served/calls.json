@@ -1,1 +1,190 @@
-{}
+{
+  "now": 1794992400,
+  "totals": {
+    "ok": 4,
+    "refused": 1,
+    "failed": 0,
+    "timed_out": 1,
+    "not_understood": 0,
+    "in_flight": 0,
+    "stuck": 0
+  },
+  "callers": {
+    "rows": [
+      {
+        "caller": "kyle",
+        "ok": 2,
+        "refused": 0,
+        "failed": 0,
+        "timed_out": 0,
+        "not_understood": 0,
+        "stuck": 0,
+        "last_ok": 1794985860,
+        "last_not_ok": null,
+        "wrote_ok": 0,
+        "held": null
+      },
+      {
+        "caller": "quinn",
+        "ok": 0,
+        "refused": 1,
+        "failed": 0,
+        "timed_out": 0,
+        "not_understood": 0,
+        "stuck": 0,
+        "last_ok": null,
+        "last_not_ok": 1794985980,
+        "wrote_ok": 0,
+        "held": null
+      },
+      {
+        "caller": "rachel",
+        "ok": 1,
+        "refused": 0,
+        "failed": 0,
+        "timed_out": 0,
+        "not_understood": 0,
+        "stuck": 0,
+        "last_ok": 1794985925,
+        "last_not_ok": null,
+        "wrote_ok": 1,
+        "held": null
+      },
+      {
+        "caller": "sara",
+        "ok": 1,
+        "refused": 0,
+        "failed": 0,
+        "timed_out": 1,
+        "not_understood": 0,
+        "stuck": 0,
+        "last_ok": 1794986100,
+        "last_not_ok": 1794986040,
+        "wrote_ok": 0,
+        "held": null
+      }
+    ],
+    "total": 4
+  },
+  "answered": {
+    "rows": [
+      {
+        "caller": "sara",
+        "path": "memory/homelab/recall",
+        "class": "read",
+        "outcome": "ok",
+        "verdict": "ok",
+        "rule": "team-read",
+        "squire": null,
+        "options": false,
+        "status": "200",
+        "record_key": null,
+        "key_not_valid": 0,
+        "calls": 1,
+        "first": 1794986100,
+        "last": 1794986100,
+        "last_index": 131
+      },
+      {
+        "caller": "rachel",
+        "path": "memory/homelab/remember",
+        "class": "write",
+        "outcome": "ok",
+        "verdict": "ok",
+        "rule": "team-write",
+        "squire": null,
+        "options": false,
+        "status": null,
+        "record_key": null,
+        "key_not_valid": 0,
+        "calls": 1,
+        "first": 1794985925,
+        "last": 1794985925,
+        "last_index": 128
+      },
+      {
+        "caller": "kyle",
+        "path": "memory/homelab/recall",
+        "class": "read",
+        "outcome": "ok",
+        "verdict": "ok",
+        "rule": "team-read",
+        "squire": null,
+        "options": false,
+        "status": "200",
+        "record_key": null,
+        "key_not_valid": 0,
+        "calls": 2,
+        "first": 1794985800,
+        "last": 1794985860,
+        "last_index": 126
+      }
+    ],
+    "total": 3
+  },
+  "not_ok": {
+    "rows": [
+      {
+        "caller": "sara",
+        "path": "memory/homelab/recall",
+        "class": "read",
+        "outcome": "svc_timeout",
+        "verdict": "timed_out",
+        "rule": "team-read",
+        "squire": null,
+        "options": false,
+        "status": null,
+        "record_key": null,
+        "key_not_valid": 0,
+        "calls": 1,
+        "first": 1794986040,
+        "last": 1794986040,
+        "last_index": 130
+      },
+      {
+        "caller": "quinn",
+        "path": "memory/homelab/recall",
+        "class": "read",
+        "outcome": "acl_denied",
+        "verdict": "refused",
+        "rule": "deny-other-teams",
+        "squire": null,
+        "options": false,
+        "status": null,
+        "record_key": null,
+        "key_not_valid": 0,
+        "calls": 1,
+        "first": 1794985980,
+        "last": 1794985980,
+        "last_index": 129
+      }
+    ],
+    "total": 2
+  },
+  "stuck": {
+    "rows": [],
+    "total": 0
+  },
+  "stuck_after": 90,
+  "groups_capped": false,
+  "open_dropped": 0,
+  "done_without_intent": 0,
+  "done_by_another": 0,
+  "malformed": 0,
+  "key_not_valid": 0,
+  "own_options_bad_path": null,
+  "own_options_bad_header": null,
+  "index": {
+    "folded": 135,
+    "next": 135,
+    "size": 135,
+    "refused": 0,
+    "unknown": 0,
+    "unattributed": 0,
+    "owner_channel": 0,
+    "chain_ok": true,
+    "behind": 0,
+    "ledger_changed": null
+  },
+  "refresh_error": null
+}

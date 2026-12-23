@@ -254,8 +254,7 @@ const SCREENS = {
   overview: {
     draw: servedScreen('overview', '/api/overview', 'overview.json', 'loadOverview'),
     places: ['overview-cards', 'overview-tables'],
-    tables: ['Top senders', 'Top pairs', 'Waiting, by recipient', 'Last seen'],
-    none: { Stuck: 'no message of the story is old enough to be stuck' },
+    tables: ['Top senders', 'Top pairs', 'Stuck', 'Waiting, by recipient', 'Last seen'],
     plain: ['Messages sent', 'Enrolled vs expected', 'Denials', 'Ledger head'],
   },
   security: {
