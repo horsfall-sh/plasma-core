@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-console-verify"
-version = "0.1.0"
+version = "1.4.0-rc.3"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -1739,19 +1739,18 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-crypto"
-version = "0.1.0"
+version = "1.4.0-rc.3"
 dependencies = [
- "chacha20poly1305",
  "ciborium",
  "curve25519-dalek",
  "ed25519-dalek",
  "hex",
  "hkdf",
+ "hmac",
  "hpke",
  "hybrid-array",
  "libcrux-kem",
  "sha2 0.11.1",
- "sha3",
  "shake",
  "subtle",
  "thiserror 2.0.21",
@@ -1760,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-proto"
-version = "0.1.0"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "ed25519-dalek",
@@ -2199,17 +2198,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
-]
-
-[[package]]
-name = "sha3"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
-dependencies = [
- "digest 0.11.3",
- "keccak",
- "sponge-cursor",
 ]
 
 [[package]]
