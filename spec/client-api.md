@@ -510,7 +510,10 @@ the closed §8 code (for example `stopped_signing`) once the sidecar has stopped
 string, and absent while it signs. `halted` never carries the bus's detail text, which goes only
 to the sidecar's log, escaped and once per process. A bus that answers **anything**, an error
 included, is reachable; only a transport failure is not. The flush of a recovered bus runs once,
-on the edge from unreachable to reachable, in the journal's order.
+on the edge from unreachable to reachable, in the journal's order. A row that a reachable bus did
+not take (`store_unavailable`, `store_warming`, `rate_limited`, or an answer that was lost)
+crosses no such edge: the maintenance tick flushes again, at least 10 s apart, until the outbox
+is empty. It does not while the signer is halted or `paused`.
 
 ## 8. Errors
 
@@ -518,7 +521,7 @@ The SDK maps protocol error codes (§15) one-to-one and adds these client-side c
 
 | code | meaning | security event |
 |---|---|---|
-| `queued` | the bus is unreachable; the send is in `outbox` | no |
+| `queued` | the bus is unreachable or did not take the send now (§7); the send is in `outbox` | no |
 | `bus_unreachable` | no reply at all: the transport failed before anything answered | no |
 | `bad_reply` | something answered, but not with a §13 reply (unreadable CBOR, missing `ok`, a result of the wrong shape). The bus was reached; do not treat it as down | no (incident) |
 | `keys_missing` | the identity exists but the key files do not; the sidecar refuses to run | no (incident) |

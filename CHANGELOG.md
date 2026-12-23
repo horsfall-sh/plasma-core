@@ -10,6 +10,13 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+### Fixed
+
+- A send that a reachable bus did not take (`state: queued` because its store was busy, a rate
+  limit was reached or its answer was lost) now goes out by itself, usually within 15 seconds. It
+  stayed in the outbox until `bus_flush`, a restart or the end of the next outage. The same signed
+  bytes are resent, so there is no second delivery.
+
 ## [1.4.0-rc.2] - 2026-12-23
 
 A release candidate for 1.4.0. Wire version unchanged; everything here is additive on the wire.

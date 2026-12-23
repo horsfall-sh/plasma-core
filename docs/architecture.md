@@ -383,7 +383,7 @@ The fence follows these rules:
 | `bus_done` | mark a held message processed and ack it |
 | `bus_defer` | nack a held message so it is redelivered later |
 | `bus_txn_open` | open a transaction for one exchange with one peer |
-| `bus_flush` | resend anything queued while the bus was unreachable |
+| `bus_flush` | resend the outgoing queue now |
 
 Request retries cover `store_unavailable`, `store_warming` and `rate_limited`. Design notes:
 [docs/design/m4-sidecar.md](design/m4-sidecar.md), and for the bus,
