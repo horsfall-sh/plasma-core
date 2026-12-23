@@ -124,12 +124,28 @@ Why each rule exists: `docs/design/console-audit-views.md`.
   runs the service, re-read on every request. Missing means "no count"; unreadable is reported
   in `old_door_error`. Neither is ever read as "quiet".
 - `GET /api/overview[?smoke=1]`, `GET /api/security`, `GET /api/calls`, `GET /api/parallel-run`, `GET /api/factory`. `POST /api/verify`: a hex envelope in the body.
+- `GET /api/live[?after=<ledger index>]`: the page names the last index it drew. `after` that
+  is not a whole number is refused (400). One-way: nothing the page sends after its request
+  is read as anything.
 
 ## Outputs
 - JSON on `/api/pins`, `/api/health`, `/api/expected`, `/api/overview`, `/api/security`, `/api/calls`, `/api/parallel-run`, `/api/factory`, `/api/ledger`,
   `/api/registry?subject=`, `/api/verify`; the UI's files on `/` and `/ui/`. Field names are
   part of this contract: renaming one breaks the UI.
-- Kept in memory only: volume rings of 1500 minutes, 48 hours and 60 days; top-N of 10;
+- Server-sent events on `/api/live` (`src/feed.rs`), three kinds. `entry`: one ledger entry
+  as the body-free view `/api/ledger` serves, **its event id the entry's ledger index**; a
+  page that connects again with `after=` is sent every entry after that index, in order, each
+  once. `reload` (`{next, why}`): the page's index is of no use (further behind than is kept,
+  ahead of the ledger, no index named, or the ledger was read again), so the page fetches the
+  views whole. `doubt` (`{text, ledger_changed}`): the ledger got shorter or was replaced; it
+  has no id, goes to every open page at once, and a `reload` follows when a fold of the ledger
+  as it is now has taken over. Nothing but a doubt is sent while the fold is behind. A comment
+  line every 15 seconds keeps a quiet stream open. Proof: the tests in `src/feed.rs`, the
+  `t10_` and `t13_` feed tests in `src/index.rs`, and the stream tests in `src/http.rs`.
+- At most 16 event streams at once (`MAX_STREAMS`); one more closes the oldest. A page that
+  takes no bytes for 30 seconds while it is owed some is closed.
+- Kept in memory only: the last 16384 entry views for the live feed (`KEPT_MAX`);
+  volume rings of 1500 minutes, 48 hours and 60 days; top-N of 10;
   at most 1000 invented Security groups plus one overflow per kind, and one group per enrolled
   actor and outcome code, each with a 48-hour ring; 100 listed; at most 4096 call groups
   and 4096 open write intents.

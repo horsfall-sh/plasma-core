@@ -49,7 +49,6 @@ pub const UNNAMED: &str = "the page named no index";
 
 /// The last entries folded, and what happened to the fold they came from.
 #[derive(Default)]
-#[allow(dead_code)]
 pub struct Feed {
     /// The last entries folded, oldest first, as JSON, with no index left out.
     kept: VecDeque<(u64, String)>,
@@ -69,7 +68,6 @@ pub struct Feed {
 
 /// One open page's place in the feed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct Place {
     /// The index of the next entry this page is owed. `None` for a page that named no index,
     /// until the feed is caught up: it then starts at the head and is told where that is.
@@ -79,7 +77,6 @@ pub struct Place {
     renewals: u64,
 }
 
-#[allow(dead_code)]
 fn reload(next: u64, why: &str) -> String {
     let data = serde_json::json!({ "next": next, "why": why });
     match next.checked_sub(1) {
@@ -91,28 +88,67 @@ fn reload(next: u64, why: &str) -> String {
 impl Feed {
     /// The fold on show took a page. `entries` is that page as verified; of it, the entries
     /// with an index in `from..to` are the ones folded just now. `size` is the ledger's size
-    /// as the page stated it. NOT BUILT YET: nothing is kept.
+    /// as the page stated it.
     pub fn add(&mut self, entries: &[EntryView], from: u64, to: u64, size: u64) {
-        let _ = (entries, from, size);
+        if from != self.next {
+            // The fold is not where this feed left it: the reader started over after a fault
+            // of its own. What is kept does not join on to what comes now.
+            self.kept.clear();
+        }
+        let mut at = from;
+        for e in entries {
+            if at >= to {
+                break;
+            }
+            if e.index != at {
+                continue;
+            }
+            let Ok(json) = serde_json::to_string(e) else {
+                break;
+            };
+            self.kept.push_back((at, json));
+            if self.kept.len() > KEPT_MAX {
+                self.kept.pop_front();
+            }
+            at += 1;
+        }
+        if at != to {
+            // An entry was folded and is not kept. Keep nothing, so that a page which needs
+            // it is told to reload and is never sent a feed with a hole in it.
+            self.kept.clear();
+        }
         self.next = to;
+        self.caught_up = to >= size;
     }
 
     /// The ledger was found changed behind the fold on show; `last` is the last entry folded
-    /// before the change. NOT BUILT YET.
+    /// before the change.
     pub fn doubt(&mut self, last: u64) {
-        let _ = last;
+        self.doubts += 1;
+        self.doubted = Some(last);
+        self.standing = true;
+        self.kept.clear();
     }
 
     /// A fold of the ledger as it is now has read all of it and taken the doubted one's place.
-    /// NOT BUILT YET.
     pub fn renewed(&mut self, next: u64) {
+        self.renewals += 1;
+        self.standing = false;
+        self.kept.clear();
         self.next = next;
+        self.caught_up = true;
     }
 
     /// The reader threw its fold away after a fault of its own and reads the ledger again from
-    /// its first entry. NOT BUILT YET.
+    /// its first entry. The open pages keep their places; what they have been told stays told.
     pub fn restarted(&mut self) {
+        if self.standing {
+            self.renewals += 1;
+        }
+        self.standing = false;
+        self.kept.clear();
         self.next = 0;
+        self.caught_up = false;
     }
 
     /// The index after the last entry this feed was given.
@@ -125,16 +161,57 @@ impl Feed {
     pub fn open(&self, after: Option<u64>) -> Place {
         Place {
             want: after.map(|a| a.saturating_add(1)),
-            doubts: 0,
-            renewals: 0,
+            // A page that connects while a doubt stands is told of it.
+            doubts: if self.standing {
+                self.doubts.saturating_sub(1)
+            } else {
+                self.doubts
+            },
+            renewals: self.renewals,
         }
     }
 
     /// What this page is owed now, as server-sent events, with its place moved past them.
-    /// NOT BUILT YET: a page is sent nothing, so the tests below fail until the next commit.
+    /// Empty when it is owed nothing.
     pub fn frames(&self, place: &mut Place) -> String {
-        let _ = place;
-        String::new()
+        let mut out = String::new();
+        if place.doubts != self.doubts {
+            place.doubts = self.doubts;
+            place.want = None;
+            let data = serde_json::json!({ "text": DOUBT, "ledger_changed": self.doubted });
+            out.push_str(&format!("event: doubt\ndata: {data}\n\n"));
+        }
+        if self.standing || !self.caught_up {
+            return out;
+        }
+        if place.renewals != self.renewals {
+            place.renewals = self.renewals;
+            place.want = Some(self.next);
+            out.push_str(&reload(self.next, RENEWED));
+            return out;
+        }
+        let Some(want) = place.want else {
+            // The page starts at the head. Its views may be older than the head, so unless
+            // the ledger is empty it is told to fetch them whole: no entry falls between.
+            place.want = Some(self.next);
+            if self.next > 0 {
+                out.push_str(&reload(self.next, UNNAMED));
+            }
+            return out;
+        };
+        let first = self.next.saturating_sub(self.kept.len() as u64);
+        if !(first..=self.next).contains(&want) {
+            place.want = Some(self.next);
+            out.push_str(&reload(self.next, if want < first { BEHIND } else { AHEAD }));
+            return out;
+        }
+        let mut sent = want;
+        for (index, json) in self.kept.iter().skip((want - first) as usize).take(BATCH) {
+            out.push_str(&format!("id: {index}\nevent: entry\ndata: {json}\n\n"));
+            sent = index + 1;
+        }
+        place.want = Some(sent);
+        out
     }
 }
 

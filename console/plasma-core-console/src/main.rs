@@ -10,7 +10,8 @@ use plasma_core_client::keys::Keys;
 use plasma_core_console::api::{ApiError, Console, KeyPin};
 use plasma_core_console::asks::AskSource;
 use plasma_core_console::calls::{OldDoor, RUN_WINDOW, Run};
-use plasma_core_console::http::{self, Request, Response};
+use plasma_core_console::feed::{Feed, Place};
+use plasma_core_console::http::{self, Reply, Request, Response};
 use plasma_core_console::index::{Index, Live, REFRESH_PAGES, verify_page};
 use plasma_core_console::reels;
 use plasma_core_proto::checkpoint::parse_verifier_key;
@@ -238,7 +239,7 @@ fn serve(argv: &[String]) -> Result<(), String> {
     let checkpoint_keys = keypins(&f, "--checkpoint-key")?;
     let witness_keys = keypins(&f, "--witness-key")?;
 
-    let mut console = Console::new(
+    let console = Console::new(
         &bus,
         &bus_id,
         &name,
@@ -297,19 +298,87 @@ fn serve(argv: &[String]) -> Result<(), String> {
     started();
     let mut live = Live::default();
     live.index.set_builder(builder.clone());
-    let mut faults = http::refused().faults;
-    http::serve(listener, move |req| {
-        // A request that ended in a fault may have left the fold half changed. Nothing half
-        // changed is served: the ledger is folded again from its first entry.
+    let reader = Reader {
+        console,
+        live,
+        web,
+        ui,
+        sources,
+        builder,
+        faults: http::refused().faults,
+    };
+    http::serve_events(listener, http::Pace::default(), reader).map_err(|e| e.to_string())
+}
+
+/// The console as its server sees it: the routes, and between requests the live feed.
+struct Reader {
+    console: Console,
+    live: Live,
+    web: PathBuf,
+    ui: BTreeMap<String, (PathBuf, &'static str)>,
+    sources: Sources,
+    builder: String,
+    /// The faults counted when the fold was last known whole.
+    faults: u64,
+}
+
+impl Reader {
+    /// A request, a tick or a stream that ended in a fault may have left the fold half
+    /// changed. Nothing half changed is served: the ledger is folded again from its first
+    /// entry. The feed is kept, so the pages that are open keep their places.
+    fn whole(&mut self) {
         let seen = http::refused().faults;
-        if seen != faults {
-            faults = seen;
-            live = Live::default();
-            live.index.set_builder(builder.clone());
+        if seen != self.faults {
+            self.faults = seen;
+            let mut feed = std::mem::take(&mut self.live.feed);
+            feed.restarted();
+            self.live = Live::default();
+            self.live.index.set_builder(self.builder.clone());
+            self.live.feed = feed;
         }
-        route(&mut console, &mut live, &web, &ui, &sources, req)
-    })
-    .map_err(|e| e.to_string())
+    }
+}
+
+impl http::Host<Place> for Reader {
+    fn answer(&mut self, req: Request) -> Reply<Place> {
+        self.whole();
+        if req.method == "GET" && req.path == LIVE {
+            return match live_place(&self.live.feed, &req) {
+                Ok(place) => Reply::Events(place),
+                Err(e) => Reply::Whole(err_response(e)),
+            };
+        }
+        Reply::Whole(route(
+            &mut self.console,
+            &mut self.live,
+            &self.web,
+            &self.ui,
+            &self.sources,
+            req,
+        ))
+    }
+
+    /// Once a second while a page is open on [`LIVE`]: look for new entries. An error is not
+    /// news for a stream. The views carry it (`refresh_error`), and a page's health step shows
+    /// a bus that is away.
+    fn tick(&mut self) {
+        self.whole();
+        let _ = refresh(&mut self.console, &mut self.live);
+    }
+
+    fn frames(&mut self, place: &mut Place) -> Vec<u8> {
+        self.live.feed.frames(place).into_bytes()
+    }
+}
+
+/// The live feed (A-258 section 6): server-sent events of the same body-free entry views the
+/// ledger route serves, each under its ledger index. Read only, as every route here.
+const LIVE: &str = "/api/live";
+
+/// Where a page that connects to [`LIVE`] starts: after the last ledger index it drew, which
+/// it names as `?after=`. A page that names none starts at the head.
+fn live_place(feed: &Feed, req: &Request) -> Result<Place, ApiError> {
+    Ok(feed.open(q_u64_strict(req, "after")?))
 }
 
 /// When this process started serving, in Unix seconds. A console that was stopped and started
@@ -1472,6 +1541,25 @@ mod tests {
             path: "/api/ledger".into(),
             query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_page_names_the_last_index_it_drew_and_anything_else_there_is_refused() {
+        let feed = Feed::default();
+        assert_eq!(
+            live_place(&feed, &get(&[("after", "41")])).unwrap(),
+            feed.open(Some(41))
+        );
+        assert_eq!(live_place(&feed, &get(&[])).unwrap(), feed.open(None));
+        assert_eq!(
+            live_place(&feed, &get(&[("after", "41"), ("nonsense", "1")])).unwrap(),
+            feed.open(Some(41)),
+            "an unknown key is ignored, as everywhere"
+        );
+        for bad in ["", "-1", "4.5", "last", "41 "] {
+            let e = live_place(&feed, &get(&[("after", bad)])).unwrap_err();
+            assert_eq!(e.code, "bad_request", "after={bad:?}");
         }
     }
 

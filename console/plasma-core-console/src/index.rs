@@ -2075,12 +2075,17 @@ impl Live {
             // way, and must not latch the receipt's chain_ok to false for good. Only a fold that
             // has taken no entry gets this far with an empty page.
             let chain_ok = v.chain_ok || v.entries.is_empty();
+            let on_show = self.again.is_none();
             let fed = self.again.as_mut().unwrap_or(&mut self.index);
             fed.fold(&v.entries, page.size, chain_ok);
             let now = fed.next();
+            if on_show {
+                self.feed.add(&v.entries, next, now, page.size);
+            }
             if now >= page.size {
                 if let Some(again) = self.again.take() {
                     self.index = again;
+                    self.feed.renewed(now);
                 }
                 break;
             }
@@ -2099,6 +2104,7 @@ impl Live {
             self.index.state.ledger_changed = Some(self.index.state.next.saturating_sub(1));
         }
         self.again = Some(self.index.fresh());
+        self.feed.doubt(self.index.state.next.saturating_sub(1));
     }
 
     /// The latched refusal, if there is one, for the answer to carry.

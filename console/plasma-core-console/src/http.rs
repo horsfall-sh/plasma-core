@@ -3,20 +3,27 @@
 //! A deliberately small HTTP/1.1 server: enough to serve one operator's browser, and no
 //! dependency added to an in-house repo for the privilege.
 //!
-//! It is single-threaded with `Connection: close` and read/write timeouts. That is a real
-//! limitation and an intentional one — the console binds loopback (or the LAN, behind the
-//! operator's own authentication) and serves one or two readers, so a connection pool would be
-//! machinery without a job. The timeouts are what stop a stalled reader from wedging it.
+//! One thread reads and answers, one request at a time, with `Connection: close` and read/write
+//! timeouts. That is a real limitation and an intentional one — the console binds loopback (or
+//! the LAN, behind the operator's own authentication) and serves one or two readers, so a
+//! connection pool would be machinery without a job. The timeouts are what stop a stalled
+//! reader from wedging it.
+//!
+//! The one kind of connection that stays open is an event stream (`/api/live`, A-258 section 6
+//! and test T10). The same thread writes to the open streams between requests and never waits
+//! for one: a stream takes what its connection takes at once, and a page that stops reading is
+//! closed. A second thread only accepts connections and hands them over.
 //!
 //! No request stops it (A-258 section 6, test T12). Bytes that are not a well-formed request
 //! get a 400 and are counted; a fault inside one request ends that request only, with a 500,
 //! and is counted too. Neither count holds anything the client sent.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 const MAX_HEADERS: usize = 64;
@@ -344,36 +351,173 @@ impl Default for Pace {
 /// still there, connects again with the last index it drew and misses nothing.
 pub const MAX_STREAMS: usize = 16;
 
-/// Serve until the process is stopped. NOT BUILT YET: this is the server as it was, one whole
-/// response per connection. A host that opens an event stream is answered 404, so the tests
-/// of the streams below fail until the next commit.
-pub fn serve_events<P, H: Host<P>>(listener: TcpListener, pace: Pace, mut host: H) -> std::io::Result<()> {
-    for stream in listener.incoming() {
-        let mut stream = match stream {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        let _ = stream.set_write_timeout(Some(pace.within));
-        // A fault while reading or answering one request ends that request, not the server.
-        // The host's own state is the host's to doubt afterwards: see `Refused::faults`.
-        let answered = catch_unwind(AssertUnwindSafe(|| {
-            read_request(&stream, pace.within).map(|req| host.answer(req))
-        }));
-        let res = match answered {
-            Ok(Some(Reply::Whole(res))) => res,
-            Ok(Some(Reply::Events(_))) => Response::text(404, "no event stream here yet\n"),
-            Ok(None) => {
-                BAD_REQUESTS.fetch_add(1, Ordering::Relaxed);
-                Response::text(400, "bad request\n")
-            }
-            Err(_) => {
-                FAULTS.fetch_add(1, Ordering::Relaxed);
-                Response::text(500, "this request failed inside the console\n")
-            }
-        };
-        write_response(&mut stream, &res);
+/// How soon the streams are looked at again after a look in which one was opened, was sent
+/// something, or could not take all it was owed.
+const SOON: Duration = Duration::from_millis(20);
+
+/// One open event stream.
+struct Open<P> {
+    stream: TcpStream,
+    place: P,
+    /// Bytes owed to the page that the connection has not taken yet.
+    owed: Vec<u8>,
+    /// When the connection last took a byte.
+    moved: Instant,
+}
+
+/// The head of an event stream, and the page's wait before it connects again: one second.
+fn events_head() -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\
+         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
+         Referrer-Policy: no-referrer\r\nX-Accel-Buffering: no\r\n\
+         Content-Security-Policy: {CSP}\r\n\r\nretry: 1000\n\n"
+    )
+}
+
+/// Whether the far end has closed. A page sends nothing after its request, so the end of its
+/// bytes is the end of the page.
+fn gone(stream: &TcpStream) -> bool {
+    let mut some = [0u8; 64];
+    let mut stream = stream;
+    match stream.read(&mut some) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted),
     }
-    Ok(())
+}
+
+/// One look at one open stream: ask the host what it is owed, and write what the connection
+/// takes without waiting. `false` when the stream is to be closed. A stream is never waited
+/// for, so a page that reads slowly, or not at all, holds nobody else up.
+fn look<P, H: Host<P>>(host: &mut H, o: &mut Open<P>, pace: &Pace, soon: &mut bool) -> bool {
+    if gone(&o.stream) {
+        return false;
+    }
+    if o.owed.is_empty() {
+        match catch_unwind(AssertUnwindSafe(|| host.frames(&mut o.place))) {
+            Ok(bytes) => o.owed = bytes,
+            Err(_) => {
+                // The fault ends this stream only. The host's own state is the host's to
+                // doubt afterwards: see `Refused::faults`.
+                FAULTS.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+        }
+        if !o.owed.is_empty() {
+            *soon = true;
+        } else if o.moved.elapsed() >= pace.quiet {
+            o.owed.extend_from_slice(b": quiet\n\n");
+        }
+    }
+    while !o.owed.is_empty() {
+        match o.stream.write(&o.owed) {
+            Ok(0) => return false,
+            Ok(n) => {
+                o.owed.drain(..n);
+                o.moved = Instant::now();
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                *soon = true;
+                break;
+            }
+            Err(_) => return false,
+        }
+    }
+    o.owed.is_empty() || o.moved.elapsed() < pace.stall
+}
+
+/// Read one request and answer it. `true` when it opened an event stream.
+fn request<P, H: Host<P>>(mut stream: TcpStream, pace: &Pace, host: &mut H, open: &mut Vec<Open<P>>) -> bool {
+    let _ = stream.set_write_timeout(Some(pace.within));
+    // A fault while reading or answering one request ends that request, not the server.
+    // The host's own state is the host's to doubt afterwards: see `Refused::faults`.
+    let answered = catch_unwind(AssertUnwindSafe(|| {
+        read_request(&stream, pace.within).map(|req| host.answer(req))
+    }));
+    let res = match answered {
+        Ok(Some(Reply::Whole(res))) => res,
+        Ok(Some(Reply::Events(place))) => {
+            if stream.set_nonblocking(true).is_err() {
+                return false;
+            }
+            open.push(Open {
+                stream,
+                place,
+                owed: events_head().into_bytes(),
+                moved: Instant::now(),
+            });
+            if open.len() > MAX_STREAMS {
+                open.remove(0);
+            }
+            return true;
+        }
+        Ok(None) => {
+            BAD_REQUESTS.fetch_add(1, Ordering::Relaxed);
+            Response::text(400, "bad request\n")
+        }
+        Err(_) => {
+            FAULTS.fetch_add(1, Ordering::Relaxed);
+            Response::text(500, "this request failed inside the console\n")
+        }
+    };
+    write_response(&mut stream, &res);
+    false
+}
+
+/// Serve until the process is stopped: requests one at a time, and the event streams the host
+/// opens, each looked at about once per [`Pace::every`] and sooner while there is news.
+pub fn serve_events<P, H: Host<P>>(listener: TcpListener, pace: Pace, mut host: H) -> std::io::Result<()> {
+    // Accepting is all the second thread does. Requests are read and answered on this one,
+    // one at a time, so the host needs no lock and never sees two things at once. It hands
+    // over a few connections at most: the rest wait where they always did, with the system.
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(MAX_STREAMS);
+    std::thread::Builder::new().name("accept".to_string()).spawn(move || {
+        for stream in listener.incoming() {
+            let stream = match stream {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            if tx.send(stream).is_err() {
+                break;
+            }
+        }
+    })?;
+    let mut open: Vec<Open<P>> = Vec::new();
+    let mut ticked = Instant::now();
+    let mut soon = false;
+    loop {
+        let got = if open.is_empty() {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else if soon {
+            rx.recv_timeout(SOON)
+        } else {
+            rx.recv_timeout(pace.every.saturating_sub(ticked.elapsed()))
+        };
+        soon = match got {
+            Ok(stream) => request(stream, &pace, &mut host, &mut open),
+            Err(RecvTimeoutError::Timeout) => false,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        };
+        if open.is_empty() {
+            continue;
+        }
+        if ticked.elapsed() >= pace.every {
+            ticked = Instant::now();
+            if catch_unwind(AssertUnwindSafe(|| host.tick())).is_err() {
+                FAULTS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let mut i = 0;
+        while i < open.len() {
+            if look(&mut host, &mut open[i], &pace, &mut soon) {
+                i += 1;
+            } else {
+                open.remove(i);
+            }
+        }
+    }
 }
 
 /// A handler of whole responses, as a host with no event stream.
