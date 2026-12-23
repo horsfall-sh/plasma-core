@@ -58,6 +58,18 @@ if [ "${SKIP_NOTE_GO:-0}" != 1 ]; then
 fi
 # perl strips comments and literals for the unsafe-site count (D87).
 perl -e 1 >/dev/null 2>&1 || missing+=("perl, for the unsafe-site count (ci/unsafe-sites.sh)")
+# plasma-core-ossl-fips links OpenSSL, and its tests and the desk's need the OpenSSL FIPS Provider
+# 3.5.9. A machine that keeps it under its own prefix names a file to source (OPENSSL_LIB_DIR,
+# OPENSSL_CONF, OPENSSL_MODULES, LD_LIBRARY_PATH); otherwise the caller sets those itself.
+fips_env="${PLASMA_FIPS_ENV:-/work/cargo/registry/openssl-3.5.9/env.sh}"
+if [ -r "${fips_env}" ]; then
+  set +u
+  # shellcheck source=/dev/null
+  . "${fips_env}" || missing+=("the OpenSSL FIPS Provider 3.5.9 (${fips_env} failed)")
+  set -u
+elif [ -z "${OPENSSL_CONF:-}" ]; then
+  missing+=("the OpenSSL FIPS Provider 3.5.9 (set OPENSSL_LIB_DIR, OPENSSL_CONF and OPENSSL_MODULES, or PLASMA_FIPS_ENV)")
+fi
 if [ "${#missing[@]}" -gt 0 ]; then
   echo "ci: ENVIRONMENT INCOMPLETE -- no gate was run, nothing was judged." >&2
   printf '  missing: %s\n' "${missing[@]}" >&2

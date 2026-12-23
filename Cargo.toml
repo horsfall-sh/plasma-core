@@ -6,6 +6,7 @@ members = [
   "core/plasma-core-core",
   "core/plasma-core-recall",
   "crypto/plasma-core-crypto",
+  "crypto/plasma-core-ossl-fips",
   "proto/plasma-core-proto",
   "sdk/plasma-core-client",
   "sdk/plasma-core-fdpass",

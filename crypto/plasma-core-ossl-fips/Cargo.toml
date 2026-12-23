@@ -1,0 +1,11 @@
+[package]
+name = "plasma-core-ossl-fips"
+description = "The one crate that calls OpenSSL: a small safe interface to the OpenSSL FIPS Provider 3.5.9 for suite 2. Holds the unsafe foreign calls so the crates above it can forbid them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zeroize.workspace = true

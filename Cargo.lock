@@ -2108,6 +2108,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "plasma-core-ossl-fips"
+version = "1.4.0-rc.2"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "plasma-core-proto"
 version = "1.4.0-rc.2"
 dependencies = [

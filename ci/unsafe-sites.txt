@@ -3,6 +3,8 @@
 conformance/wasm32-probe/src/lib.rs 2
 console/plasma-core-console-verify/src/lib.rs 11
 crypto/plasma-core-crypto/tests/zeroize.rs 1
+crypto/plasma-core-ossl-fips/src/ffi.rs 1
+crypto/plasma-core-ossl-fips/src/lib.rs 49
 sdk/plasma-core-fdpass/src/lib.rs 1
 store/plasma-core-store-server/src/main.rs 1
 store/plasma-core-store/src/lib.rs 1
