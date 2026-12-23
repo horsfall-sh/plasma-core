@@ -31,7 +31,8 @@ const tests = {
   'an allowed path names what is allowed, its methods and class'() {
     const v = view({ allow: ['call'], methods: ['get', 'put'], class: 'admin', rules: [rule('r1', 'allow')] });
     const t = permissionsText(v);
-    assert.equal(t.tone, 'ok');
+    // A-258, finding 41: the answer is the bus's word, served and not checked, so never green.
+    assert.equal(t.tone, 'info');
     assert.equal(t.headline, 'smoke-sender may call on ops/a/b');
     assert.ok(t.notes.includes('methods: get, put'));
     assert.ok(t.notes.includes('class: admin'));
@@ -89,7 +90,7 @@ const tests = {
     const t = permissionsText(view({ rules }));
     assert.deepEqual(t.rules[0].cells, ['r2', 'allow', 'ops/**', 'any', 'group:crew']);
     assert.deepEqual(t.rules[1].cells, ['r3', 'allow', 'ops/**', 'a, b', '*']);
-    assert.equal(t.rules[0].tone, 'v-ok');
+    assert.equal(t.rules[0].tone, '');
   },
 };
 

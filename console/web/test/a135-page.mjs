@@ -44,7 +44,9 @@ const tests = {
     // A plain deny stays a refusal, even when its outcome word is a would_ one.
     assert.equal(row('deny', 'would_deny').className, 'v-bad');
     assert.equal(row('deny_summary', 'denied').className, 'v-bad');
-    assert.equal(row('send', 'ok').className, 'v-ok');
+    // Green only on an entry this page verified (A-258, finding 41).
+    assert.equal(row('send', 'ok').className, 'dim');
+    assert.equal(page.outcomeSpan({ ev: 'send', outcome: 'ok', verified: true, error: null, prev_ok: true }).className, 'v-ok');
     // The outcome is set as text: a crafted word is shown, never parsed.
     assert.equal(row('deny_summary', '<b>x</b>').children.length, 0);
   },

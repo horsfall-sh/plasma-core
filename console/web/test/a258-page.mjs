@@ -1,4 +1,5 @@
 // What A-258 asks of this page after findings 39 to 41 of the deep read (tests T13 to T15).
+// T15's list of every green mark of the page is here too, above the tests.
 // Run: node console/web/test/a258-page.mjs   -- prints "a258-page: ok" and exits 0, or names
 // every failing test and exits 1.
 //
@@ -6,11 +7,11 @@
 // two parts that each pass alone can still break each other, and did (finding 40).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fixture, loadPage, tableRows } from './page-dom.mjs';
+import { Node, fixture, loadPage, tableRows } from './page-dom.mjs';
 
 const APP = new URL('../app.js', import.meta.url);
 
@@ -26,6 +27,183 @@ const classes = (n) => String(n.className).split(' ');
 const green = (node) =>
   [...node.byClass('ok').filter((n) => !classes(n).includes('banner')), ...node.byClass('v-ok')]
     .map((n) => n.textContent);
+
+// ---- T15: the list of every green mark of this page -------------------------------------------
+//
+// Each mark names the one place in app.js that draws it (`site`), the check it stands on, a
+// drawing in which that check passes (`holds`) and one in which it fails (`fails`). Both return
+// the texts drawn green. The tests at the end of this file refuse a green place in app.js that
+// is not on this list, and a mark that stays green when its check fails.
+
+const PINS = {
+  bus_id: 'bus', bus_url: 'http://bus', console_name: 'reader', ledger_pk: 'ab'.repeat(32),
+  checkpoint_keys: [], witness_keys: [], max_page: 256,
+};
+const HEALTH = { bus_url: 'http://bus', bus: 'ok', detail: null, ledger_size: 10, version: '0', started: 1 };
+
+// What a person sees green inside one screen. A screen whose fold is in doubt is drawn with no
+// green at all: app.js marks the screen and style.css takes the colour away inside it.
+const greenIn = (page, screen, ...nodes) => (page.$(screen).dataset.doubt ? [] : nodes.flatMap(green));
+
+function pinsDrawn(bus) {
+  const page = loadPage(APP, {}, ['renderPins']);
+  page.state.pins = PINS;
+  page.state.health = { ...HEALTH, bus };
+  page.renderPins();
+  return green(page.$('pins'));
+}
+
+// A window of one message from ann to bob: its send, then what `after` says happened to it.
+// `good` is whether this page's verifier passed every entry of the window.
+function ledgerScreen(good, after = ['deliver', 'ack']) {
+  const page = loadPage(APP, {}, ['renderLedger', 'renderTraffic', 'trafficModel']);
+  const entry = (ev, index) => ({
+    index, ev, msg: 'm1', actor: index ? 'bob' : 'ann', peer: 'inbox:bob', ts: 1700000000 + index,
+    txn: null, step: null, outcome: 'ok', count: null, labels: [], blen: null,
+    verified: good, error: good ? null : 'the signature does not verify',
+    prev_ok: index === 0 ? null : good,
+  });
+  const entries = ['send', ...after].map(entry);
+  page.state.page = { from: 0, to: entries.length, size: entries.length };
+  page.state.verdict = {
+    error: null, chain_ok: good, head_hash_matches: null, unknown_count: 0,
+    verified_count: good ? entries.length : 0, failed_count: good ? 0 : entries.length,
+    entries, checkpoint: { present: false },
+  };
+  page.state.traffic = page.trafficModel(entries);
+  page.state.foldAcks = false; // every entry keeps its own row, so every row mark is drawn
+  return page;
+}
+
+function ledgerRows(good, after) {
+  const page = ledgerScreen(good, after);
+  page.renderLedger();
+  return [...green(page.$('ledger-banner')), ...green(page.$('ledger-rows'))];
+}
+
+function traffic(good) {
+  const page = ledgerScreen(good);
+  page.renderTraffic();
+  return [...green(page.$('traffic-banner')), ...green(page.$('traffic-rows'))];
+}
+
+function checkpoint(witnessed) {
+  const page = loadPage(APP, {}, ['renderCheckpoint']);
+  page.state.verdict = {
+    checkpoint: {
+      present: true, error: null, origin: 'bus', size: 3, root: 'ab'.repeat(32), signers: ['bus-key'],
+      signed: true, witnessed, witnesses: witnessed ? [{ name: 'w1', ts: 1700000000 }] : [],
+      root_matches: null,
+    },
+  };
+  page.renderCheckpoint();
+  return green(page.$('checkpoint-banner'));
+}
+
+function roster(good) {
+  const page = loadPage(APP, {}, ['renderRoster']);
+  page.state.expected = { configured: true, source: 'a file', expected: [{ name: 'quinn', note: 'an agent' }] };
+  page.state.verdict = {
+    entries: [{
+      index: 0, ev: 'registry', labels: ['subject-quinn', 'op-enrol'], ts: 1700000000, actor: 'admin',
+      verified: good, error: good ? null : 'the signature does not verify', prev_ok: null,
+    }],
+  };
+  page.renderRoster();
+  return green(page.$('expected-body'));
+}
+
+function receipt(over) {
+  const page = loadPage(APP, {}, ['overviewReceipt']);
+  page.overviewReceipt({ index: fold(over), refresh_error: null });
+  return green(page.$('overview-banner'));
+}
+
+// The parallel-run screen, drawn whole from one answer with one caller that is clean and quiet.
+function runScreen(over) {
+  const page = loadPage(APP, {}, ['renderRun']);
+  page.state.run = {
+    index: fold(over), refresh_error: null, now: 1700000000, ready_to_close: true, blockers: [],
+    callers_source: 'a list', old_door_as_of: null, old_door_window_s: 0, old_door_unit: 'calls',
+    window_s: 60, old_door_limits: [], old_door_error: null,
+    rows: [{
+      caller: 'quinn', expected: true, moved: 'clean', old_door: { calls: 0 },
+      new_door: {
+        ok: 1, refused: 0, failed: 0, timed_out: 0, not_understood: 0, wrote_ok: 0, stuck: 0,
+        last_ok: 1700000000,
+      },
+    }],
+  };
+  page.renderRun();
+  return greenIn(page, 'tab-run', page.$('run-cards'), page.$('run-tables'));
+}
+
+// One cell of a reader screen, worded by the page and put under that screen's receipt. The Calls
+// and Spaces screens have no served fixture yet, so their marks are drawn this way and not whole.
+function cell(screen, place, over, words) {
+  const page = loadPage(APP, {}, ['overviewReceipt', 'worded', 'outcomeText', 'chainText']);
+  page.overviewReceipt({ index: fold(over), refresh_error: null }, place);
+  const box = new Node('div');
+  box.appendChild(page.worded(words(page)));
+  return greenIn(page, screen, box);
+}
+const answered = (over) => cell('tab-calls', 'calls-banner', over, (p) => p.outcomeText('ok', 'read'));
+const whole = (over) => cell('tab-spaces', 'spaces-banner', over,
+  (p) => p.chainText({ findings: [], not_held: 0, versions: 1 }));
+
+const CHANGED = { ledger_changed: 9 };
+const FOLD = 'the console\'s fold of the signed ledger, verified whole';
+const WHEN_FOLD = 'the ledger changed behind the fold';
+const WHEN_WINDOW = 'no entry of the window verified';
+
+const MARKS = [
+  { mark: 'bus ok', site: "h.bus === 'ok' ? 'ok'",
+    stands_on: 'the reader asked the bus for its health and was answered',
+    when: 'the reader could not reach the bus', holds: () => pinsDrawn('ok'), fails: () => pinsDrawn('down') },
+  { mark: '✓✓ acked', site: "'✓✓ acked'",
+    stands_on: 'an ack entry that verified here', when: WHEN_WINDOW,
+    holds: () => ledgerRows(true), fails: () => ledgerRows(false) },
+  { mark: '✓ collected', site: "'✓ collected'",
+    stands_on: 'a deliver entry that verified here', when: WHEN_WINDOW,
+    holds: () => ledgerRows(true, ['deliver']), fails: () => ledgerRows(false, ['deliver']) },
+  { mark: 'all 3 entries on screen verified', site: "v.head_hash_matches === false ? 'bad' : 'ok'",
+    stands_on: 'every signature and chain link of the window, checked in this page', when: WHEN_WINDOW,
+    holds: () => ledgerRows(true), fails: () => ledgerRows(false) },
+  { mark: '✓ verified', site: "'✓ verified'",
+    stands_on: 'this entry\'s signature, checked in this page', when: WHEN_WINDOW,
+    holds: () => ledgerRows(true), fails: () => ledgerRows(false) },
+  { mark: '✓', site: "el('span', 'v-ok', '✓')",
+    stands_on: 'this entry\'s link to the one before it, checked in this page', when: WHEN_WINDOW,
+    holds: () => ledgerRows(true), fails: () => ledgerRows(false) },
+  { mark: 'ok', site: "trustedEntry(e) ? 'v-ok' : 'dim'",
+    stands_on: 'the outcome word of an entry that verified here', when: WHEN_WINDOW,
+    holds: () => ledgerRows(true), fails: () => ledgerRows(false) },
+  { mark: 'every message in this window was collected', site: "'every message in this window was collected'",
+    stands_on: 'a window that verified whole, with a pickup for every send in it', when: WHEN_WINDOW,
+    holds: () => traffic(true), fails: () => traffic(false) },
+  { mark: '0', site: "whole ? 'v-ok' : 'dim'",
+    stands_on: 'a window that verified whole, with nothing of this pair left waiting', when: WHEN_WINDOW,
+    holds: () => traffic(true), fails: () => traffic(false) },
+  { mark: 'checkpoint witnessed', site: "'checkpoint witnessed'",
+    stands_on: 'a witness cosignature on the note, checked in this page',
+    when: 'no witness cosigned the note', holds: () => checkpoint(true), fails: () => checkpoint(false) },
+  { mark: '✓ enrolled', site: "'✓ enrolled'",
+    stands_on: 'a registry entry for the name that verified here',
+    when: 'the registry entry did not verify', holds: () => roster(true), fails: () => roster(false) },
+  { mark: 'up to date, chain verified', site: "'up to date, chain verified'",
+    stands_on: FOLD, when: 'the chain of the fold did not verify',
+    holds: () => receipt({}), fails: () => receipt({ chain_ok: false }) },
+  { mark: 'answered', site: "['v-ok', 'answered']",
+    stands_on: FOLD, when: WHEN_FOLD, holds: () => answered({}), fails: () => answered(CHANGED) },
+  { mark: 'clean on the new door', site: "['v-ok', 'clean on the new door']",
+    stands_on: FOLD, when: WHEN_FOLD, holds: () => runScreen({}), fails: () => runScreen(CHANGED) },
+  { mark: 'quiet', site: "['v-ok', 'quiet']",
+    stands_on: FOLD, when: WHEN_FOLD, holds: () => runScreen({}), fails: () => runScreen(CHANGED) },
+  { mark: 'nothing here says no', site: "'ov-big v-ok'",
+    stands_on: FOLD, when: WHEN_FOLD, holds: () => runScreen({}), fails: () => runScreen(CHANGED) },
+  { mark: 'whole', site: "['v-ok', 'whole']",
+    stands_on: FOLD, when: WHEN_FOLD, holds: () => whole({}), fails: () => whole(CHANGED) },
+];
 
 const tests = {
   'T13: counts from before a change of the ledger are never under the green line'() {
@@ -143,6 +321,69 @@ const tests = {
     assert.ok(!/ledger, registry and envelope reads[^.]*\. This page checks the signatures/.test(text),
       'the About text still says this page checks the signatures of registry and envelope reads');
     assert.match(text, /registry[^.]*served, not checked/i);
+  },
+
+  'T15: a screen whose fold is in doubt is marked, and the mark goes when the doubt does'() {
+    const page = loadPage(APP, {}, ['overviewReceipt']);
+    const draw = (over) => page.overviewReceipt({ index: fold(over), refresh_error: null }, 'calls-banner');
+    draw({ ledger_changed: 9 });
+    assert.equal(page.$('tab-calls').dataset.doubt, 'changed');
+    draw({ chain_ok: false });
+    assert.equal(page.$('tab-calls').dataset.doubt, 'chain');
+    draw({});
+    assert.equal(page.$('tab-calls').dataset.doubt, undefined, 'the doubt is gone and the screen is still marked');
+    // The mark does nothing by itself: the style sheet takes the green away inside a marked screen.
+    const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+    for (const sel of ['.v-ok', '.pill.ok', '.banner .hd.ok', '.banner.ok']) {
+      assert.ok(css.includes(`section[data-doubt] ${sel}`), `style.css leaves ${sel} green on a screen in doubt`);
+    }
+  },
+
+  'T15: every place the page can draw green is on the list, and the list holds nothing else'() {
+    // A green class in the page's code is the text 'ok' or v-ok, outside a comparison.
+    const sites = readFileSync(APP, 'utf8').split('\n').map((l) => l.trim())
+      .filter((l) => !/^(\/\/|\/\*|\*)/.test(l))
+      .filter((l) => /'ok'|v-ok/.test(l.replace(/[!=]==\s*'ok'/g, '')));
+    for (const line of sites) {
+      const owners = MARKS.filter((m) => line.includes(m.site));
+      assert.equal(owners.length, 1, `a green mark that is not on the list, or is on it twice: ${line}`);
+    }
+    for (const m of MARKS) {
+      const n = sites.filter((l) => l.includes(m.site)).length;
+      assert.equal(n, 1, `the list names "${m.mark}", which the page draws at ${n} places`);
+    }
+    // Green is the colour of these classes and of no other, and nothing in the markup is green
+    // before the script has checked anything.
+    const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+    const greenRules = css.split('\n').filter((l) => l.includes('var(--ok)')).map((l) => l.split('{')[0].trim());
+    assert.deepEqual(greenRules, ['.pill.ok', '.banner.ok', '.banner .hd.ok', '.v-ok']);
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    assert.ok(!/class="[^"]*\b(v-ok|ok)\b/.test(html), 'index.html holds a mark that is green before any check ran');
+  },
+
+  'T15: each green mark on the list is green when its check passes and not when it fails'() {
+    for (const m of MARKS) {
+      const good = m.holds();
+      assert.ok(good.includes(m.mark),
+        `"${m.mark}": not drawn green when its check passes, so this test could not see it fail (green: ${good.join(' | ')})`);
+      const bad = m.fails();
+      assert.ok(!bad.includes(m.mark),
+        `"${m.mark}" is still green when ${m.when} (it stands on: ${m.stands_on})`);
+    }
+  },
+
+  'T15: the outcome word of a row and the answer to a permissions question are not green unchecked'() {
+    const page = loadPage(APP, {}, ['permissionsText']);
+    // No field says this entry verified, so its word "ok" is the bus's alone.
+    assert.equal(page.outcomeSpan({ ev: 'send', outcome: 'ok' }).className, 'dim');
+    const t = page.permissionsText({
+      identity: 'quinn', asked: 'ops/a', kind: 'path', allow: ['call'], methods: [], class: null,
+      rules: [{ id: 'r1', effect: 'allow', pattern: 'ops/**', classes: [], via: '*' }],
+      rules_not_understood: 0, items_not_understood: 0, more: false,
+    });
+    assert.equal(t.tone, 'info', 'an answer nobody checked is shown as checked');
+    assert.equal(t.rules[0].tone, '');
+    assert.ok(t.notes.some((n) => n.startsWith('Served, not checked')), t.notes.join(' | '));
   },
 };
 
