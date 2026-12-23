@@ -207,7 +207,7 @@ fn bus_code(e: &bus::Error) -> &str {
 fn nothing_queued(e: Error) -> Error {
     match e {
         Error::View(ViewError::Bus(bus::Error::Http(d))) | Error::Bus(bus::Error::Http(d)) => Error::Rejected {
-            code: UNREACHABLE_NOT_QUEUED.to_string(),
+            code: UNREACHABLE_NOT_QUEUED,
             detail: format!("recipient key read failed, nothing queued: {d}"),
         },
         e => e,
