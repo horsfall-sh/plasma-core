@@ -315,9 +315,16 @@ never picked up, picked up and not marked done, and expired since your own previ
 peer. An answered message is in none of them. It is absent from a queued send and from a bus
 that does not count.
 
-`state` is `acked_by_bus` when the bus accepted the message, or `queued` when it could not
-be reached. A queued message is already signed and saved to the outbox, and it is resent
-automatically or by `bus_flush`.
+`state` is `acked_by_bus` when the bus accepted the message. It is `queued` when the bus could
+not be reached, answered that it cannot take the message now (its store is busy, or the sender is
+over a rate limit), or its answer was lost. A queued message is already signed and saved to the
+outbox, and it goes out by itself; do not send it again. The sidecar resends it when the bus is
+reachable again, and about every 10 seconds while a reachable bus does not take it. While the
+sender is suspended it waits. `bus_flush` resends it at once.
+
+The bus takes the same message only once, so a resend is never a second delivery. The `msg_id`
+stays the same for a resend within 60 seconds of the send. After that the bus refuses the old
+signature as stale, and the sidecar signs the same message again under a new `msg_id`.
 
 **When the bus does not answer:**
 
@@ -423,7 +430,8 @@ transaction gives `step_taken`.
 
 ### bus_flush
 
-Resends the outgoing queue now, instead of waiting for the background retry.
+Resends the outgoing queue now, instead of waiting for the background retry (about every
+10 seconds while the bus is reachable).
 
 **Parameters:** none.
 

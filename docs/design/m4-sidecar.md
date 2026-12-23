@@ -429,7 +429,9 @@ clock does not get a signer of its own.
   the one case `HttpLink` reports as `Error::Http`.
 - **Recovery is a transition, not a poll.** The flush happens on the edge where health goes
   unreachable → reachable, so the ordered resend of §8.4 runs once per outage rather than every
-  tick, and the order is the journal's (`created, step`), which is what A4.7 asks for.
+  tick, and the order is the journal's (`created, step`), which is what A4.7 asks for. Later
+  corrected: a row that a reachable bus did not take (a busy store) crosses no edge, so the tick
+  also flushes while rows are pending, at least 10 s apart.
 - **Presence is recorded locally even while the bus refuses it.** `checkin` answers
   `not_implemented` until M5 (`core/plasma-core-core/src/bus.rs` §8), so M4 can hold up only the
   sidecar's half of A4.6: the timer runs, `status` is derived, the attempt is journalled in

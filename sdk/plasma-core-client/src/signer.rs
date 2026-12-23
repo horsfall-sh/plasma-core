@@ -18,7 +18,7 @@
 
 use crate::audit::{AuditMode, AuditPins, AuditPolicy};
 use crate::bus::{self, BusLink, Identity};
-use crate::health::{Health, REGISTRY_FRESH_S, REGISTRY_MAX_AGE_S};
+use crate::health::{Health, REGISTRY_FRESH_S, REGISTRY_MAX_AGE_S, RESEND_PERIOD_S};
 use crate::journal::{self, Journal, Outbound, TxnRow};
 use crate::keys::{self, Keys};
 use crate::registry_view::{self, ClientView, Pins, SelfWatch, ViewError};
@@ -1922,6 +1922,10 @@ impl<L: BusLink> Signer<L> {
     ///
     /// The order is deliberate: the check-in is also the probe that discovers a bus is back, so
     /// the flush that edge owes runs in the same tick, ahead of the housekeeping refresh.
+    ///
+    /// A row can also stay `pending` with no outage at all: the bus answered `store_unavailable`
+    /// or `rate_limited`, or its answer was lost. No edge follows, so the tick looks for such rows
+    /// itself. The bytes are the stored ones, which the bus takes at most once (§8.4).
     pub fn tick(&mut self) -> Upkeep {
         let now = self.now();
         let mut up = Upkeep::default();
@@ -1932,7 +1936,8 @@ impl<L: BusLink> Signer<L> {
             }
         }
         // halted: the owed flush is not taken, so the rows stay queued and stay owed (§9.6)
-        if self.halted.is_none() && self.health.take_flush_owed() {
+        if self.halted.is_none() && (self.health.take_flush_owed() || self.resend_due(now)) {
+            self.health.resend_after = now + RESEND_PERIOD_S;
             match self.flush() {
                 Ok(n) => up.flushed = n,
                 Err(e) => up.trouble.push(format!("flush: {e}")),
@@ -1986,6 +1991,16 @@ impl<L: BusLink> Signer<L> {
             up.trouble.push(format!("audit_pin: {e}"));
         }
         up
+    }
+
+    /// Whether the tick has rows to resend to a bus that is reachable. Not while suspended: the
+    /// bus would refuse the row, and a refusal fails it for good. A journal that cannot be read
+    /// answers yes, so that the flush reports the fault.
+    fn resend_due(&self, now: i64) -> bool {
+        self.health.reachable()
+            && !self.paused
+            && now >= self.health.resend_after
+            && !matches!(self.journal.pending_outbox(), Ok(rows) if rows.is_empty())
     }
 
     /// One `inbox_summary` call, cached in the health record for `summary` to read (S0.3).

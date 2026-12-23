@@ -13,8 +13,8 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 ## [1.4.0-rc.3] - 2026-12-23
 
 A release candidate for 1.4.0. Wire version unchanged: nothing here changes a frame, a ledger
-entry or a signature. The bus, the client and the sidecar are as in 1.4.0-rc.2; this candidate
-adds the first slice of the new console page.
+entry or a signature. The bus is as in 1.4.0-rc.2. This candidate adds the first slice of the
+new console page, and one fix to the client, which the sidecar carries.
 
 ### Added
 
@@ -32,6 +32,13 @@ adds the first slice of the new console page.
   listed one. No other crate of this line uses the library, and the suite it was written for
   is not part of this line.
 - The picture script for the first screen in two sizes, phone and desk (`console/shots.sh`).
+
+### Fixed
+
+- A send that a reachable bus did not take (`state: queued` because its store was busy, a rate
+  limit was reached or its answer was lost) now goes out by itself, usually within 15 seconds. It
+  stayed in the outbox until `bus_flush`, a restart or the end of the next outage. The same signed
+  bytes are resent, so there is no second delivery.
 
 ### Known
 

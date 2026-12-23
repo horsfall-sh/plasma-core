@@ -37,6 +37,11 @@ pub const REGISTRY_MAX_AGE_S: i64 = 24 * 60 * 60;
 /// the tick is cheap when nothing is due, and a coarse ticker would make the periods coarse.
 pub const TICK_PERIOD_S: i64 = 5;
 
+/// The least time between two tries of the tick to resend rows a reachable bus did not take. It
+/// is well under the 60 s the bus accepts an envelope's `ts` for, so a short fault is over
+/// before the bytes go stale and the message keeps its id.
+pub const RESEND_PERIOD_S: i64 = 10;
+
 /// How often the tick asks the bus for its own inbox counts (S0.3). Read-only: no lease.
 pub const INBOX_POLL_PERIOD_S: i64 = 60;
 
@@ -65,8 +70,9 @@ pub const TASK_CLASS_NONE: &str = "none";
 ///
 /// `last_ok`/`unreachable_since` are a pair on purpose: "reachable" is not a sample but an
 /// edge. A bus that answers **anything**, an error included, is reachable; only a transport
-/// failure is not (client-api §7). The transition from unreachable back to reachable is the
-/// one moment a flush is owed, and [`Health::take_flush_owed`] hands it over exactly once.
+/// failure is not (client-api §7). The transition from unreachable back to reachable owes a
+/// flush at once, and [`Health::take_flush_owed`] hands it over exactly once. A row a reachable
+/// bus did not take crosses no edge: the tick resends it, [`RESEND_PERIOD_S`] apart.
 #[derive(Debug, Clone)]
 pub struct Health {
     /// When the bus last answered.
@@ -92,6 +98,8 @@ pub struct Health {
     pub last_inbox_poll: Option<i64>,
     /// A-282: no lease renewal is tried before this (local time).
     pub renew_after: i64,
+    /// The tick resends no pending row before this (local time).
+    pub resend_after: i64,
     /// bus − local, from the last trusted pickup measurement (S0.4).
     pub clock_offset: Option<i64>,
     /// Measurements in a row whose offset was past [`OFFSET_TRUST_S`].
@@ -132,6 +140,7 @@ impl Default for Health {
             on_bus: None,
             last_inbox_poll: None,
             renew_after: 0,
+            resend_after: 0,
             clock_offset: None,
             off_streak: 0,
             last_tool_call: None,
