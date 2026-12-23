@@ -11,8 +11,8 @@
 # system need not be (10-desk.yaml mounts a small memory volume there).
 #
 # This script decides nothing about the provider. The desk's start check does
-# (`require_fips`, called first in the desk's `serve`): if what is prepared here is not in
-# force, the desk refuses to start.
+# (`require_fips`, called in the desk's `serve` before it listens): if what is prepared here
+# is not in force, the desk refuses to start.
 #
 # Refusals, each one line on stderr with exit 2, before the desk is started:
 #   provider_dir      DESK_FIPS_DIR is not a plain absolute path to a directory that can be written

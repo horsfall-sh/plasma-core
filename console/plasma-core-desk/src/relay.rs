@@ -213,8 +213,7 @@ mod tests {
                 let mut r = BufReader::new(s.try_clone().unwrap());
                 let mut got = String::new();
                 let mut length = 0usize;
-                loop {
-                    let Some(line) = http::head_line(&mut r) else { break };
+                while let Some(line) = http::head_line(&mut r) {
                     if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                         length = v.trim().parse().unwrap_or(0);
                     }
