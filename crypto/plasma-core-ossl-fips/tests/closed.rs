@@ -22,6 +22,11 @@ fn refuses_without_the_provider() {
         assert_eq!(ossl::mlkem_generate().map(|_| ()), no);
         assert_eq!(ossl::mldsa_from_seed(&[0; 32]).map(|_| ()), no);
         assert_eq!(ossl::ed25519_from_seed(&[0; 32]).map(|_| ()), no);
+        assert_eq!(ossl::ed25519_public(&[0; 32]).map(|_| ()), no);
+        assert_eq!(ossl::ec_p256_public(&[4; 65]).map(|_| ()), no);
+        assert_eq!(ossl::sha256(b"text").map(|_| ()), no);
+        assert_eq!(ossl::sha512(b"text").map(|_| ()), no);
+        assert_eq!(ossl::hmac_sha256(&[7; 32], b"text").map(|_| ()), no);
         return;
     }
     // an empty configuration loads the default provider only

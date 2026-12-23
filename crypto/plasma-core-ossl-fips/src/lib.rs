@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The one crate that calls OpenSSL: a small safe interface for suite 2 to the OpenSSL FIPS
-//! Provider 3.5.9 (CMVP #5586).
+//! The one crate that calls OpenSSL: a small safe interface for suite 2, and for the console
+//! desk's sign-in, to the OpenSSL FIPS Provider 3.5.9 (CMVP #5586).
 //!
 //! The rules it keeps, all fail closed:
 //! - every algorithm is fetched with `provider=fips,fips=yes`;
 //! - each public entry point first checks that the provider serving that query is `fips`, version
 //!   3.5.9, and returns [`Error::Unavailable`] otherwise;
 //! - the module's approved indicator is read after each seal, open, encapsulation, key agreement,
-//!   derivation and signing, and anything but 1 is [`Error::NotApproved`]. It is not read after
-//!   an ML-KEM decapsulation or a signature verification;
+//!   derivation, signing and message authentication code, and anything but 1 is
+//!   [`Error::NotApproved`]. It is not read after an ML-KEM decapsulation or a signature
+//!   verification, and a digest has none to read;
 //! - no function takes an IV for sealing or randomness for ML-KEM: the module makes both.
 //!
 //! Only functions that exist since OpenSSL 3.0 are declared, so the crate links against any
@@ -50,6 +51,10 @@ pub const MLDSA_PK_LEN: usize = 2592;
 pub const MLDSA_SIG_LEN: usize = 4627;
 pub const ED25519_PK_LEN: usize = 32;
 pub const ED25519_SIG_LEN: usize = 64;
+/// An uncompressed P-256 point: `04`, then x and y.
+pub const P256_POINT_LEN: usize = 65;
+pub const SHA256_LEN: usize = 32;
+pub const SHA512_LEN: usize = 64;
 pub const GCM_IV_LEN: usize = 12;
 pub const GCM_TAG_LEN: usize = 16;
 
@@ -387,9 +392,22 @@ impl Key {
         approved(|p| unsafe { ffi::EVP_PKEY_CTX_get_params(pctx, p) })
     }
 
-    /// Verify a signature over `msg`.
+    /// Verify a signature over `msg` (ML-DSA with the empty context, or Ed25519).
     pub fn verify(&self, msg: &[u8], sig: &[u8]) -> Result<()> {
+        self.verify_md(None, msg, sig)
+    }
+
+    /// Verify an ECDSA signature over `msg` with SHA-256. `sig` is the DER form: a sequence of
+    /// the two integers.
+    pub fn verify_ecdsa_sha256(&self, msg: &[u8], sig: &[u8]) -> Result<()> {
+        self.verify_md(Some(c"SHA2-256"), msg, sig)
+    }
+
+    /// `md_name` is the digest the signature scheme hashes the message with; a scheme that
+    /// takes the message whole has none.
+    fn verify_md(&self, md_name: Option<&'static CStr>, msg: &[u8], sig: &[u8]) -> Result<()> {
         require_fips()?;
+        let md_name = md_name.map_or(null(), CStr::as_ptr);
         // SAFETY: no arguments.
         let md = Owned::new(unsafe { ffi::EVP_MD_CTX_new() }, ffi::EVP_MD_CTX_free, Error::Op)?;
         // SAFETY: context and key are live; buffers are passed with their own sizes.
@@ -398,7 +416,7 @@ impl Key {
                 ffi::EVP_DigestVerifyInit_ex(
                     md.get(),
                     null_mut(),
-                    null(),
+                    md_name,
                     null_mut(),
                     PROPQ.as_ptr(),
                     self.0.get(),
@@ -491,6 +509,24 @@ pub fn ec_p384_public(point: &[u8]) -> Result<Key> {
     )
 }
 
+/// A P-256 verification key from its uncompressed point. The module checks that the point is
+/// on the curve.
+pub fn ec_p256_public(point: &[u8]) -> Result<Key> {
+    require_fips()?;
+    if point.len() != P256_POINT_LEN || point[0] != 0x04 {
+        return Err(Error::Key);
+    }
+    let key = import(
+        c"EC",
+        PUBLIC_KEY,
+        &mut [p_str(c"group", c"P-256"), p_bytes(c"pub", point), p_end()],
+    )?;
+    let ctx = key.ctx()?;
+    // SAFETY: the context is live.
+    check(unsafe { ffi::EVP_PKEY_public_check(ctx.get()) }, Error::Key)?;
+    Ok(key)
+}
+
 pub fn ec_p384_generate() -> Result<Key> {
     require_fips()?;
     generate(c"EC", &[p_str(c"group", c"P-384"), p_end()])
@@ -548,6 +584,85 @@ pub fn ed25519_from_seed(seed: &[u8; 32]) -> Result<Key> {
         )
     };
     Key::new(ptr)
+}
+
+/// An Ed25519 verification key from its 32 bytes.
+pub fn ed25519_public(pk: &[u8; ED25519_PK_LEN]) -> Result<Key> {
+    require_fips()?;
+    // SAFETY: the pointer and length are those of `pk`.
+    let ptr = unsafe {
+        ffi::EVP_PKEY_new_raw_public_key_ex(null_mut(), c"ED25519".as_ptr(), PROPQ.as_ptr(), pk.as_ptr(), pk.len())
+    };
+    Key::new(ptr)
+}
+
+// ---- digests and message authentication ----
+
+/// One digest of `data`. `N` must be the length of the digest `name` names: the library writes
+/// that many bytes.
+fn digest<const N: usize>(name: &'static CStr, data: &[u8]) -> Result<[u8; N]> {
+    require_fips()?;
+    let mut out = [0u8; N];
+    let mut len = 0usize;
+    // SAFETY: static NUL-terminated strings, default library context; `data` is passed with its
+    // own length, and `out` holds the whole digest (see the two callers).
+    let ret = unsafe {
+        ffi::EVP_Q_digest(
+            null_mut(),
+            name.as_ptr(),
+            PROPQ.as_ptr(),
+            data.as_ptr().cast(),
+            data.len(),
+            out.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    check(ret, Error::Op)?;
+    if len == N { Ok(out) } else { Err(fail(Error::Op)) }
+}
+
+/// SHA-256 of `data`.
+pub fn sha256(data: &[u8]) -> Result<[u8; SHA256_LEN]> {
+    digest(c"SHA2-256", data)
+}
+
+/// SHA-512 of `data`.
+pub fn sha512(data: &[u8]) -> Result<[u8; SHA512_LEN]> {
+    digest(c"SHA2-512", data)
+}
+
+/// HMAC with SHA-256. The module does not approve a key shorter than 112 bits, so such a key
+/// is refused: by the module itself where it is set to, and otherwise here, by the indicator.
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<[u8; SHA256_LEN]> {
+    require_fips()?;
+    // SAFETY: static NUL-terminated strings, default library context.
+    let mac = unsafe { ffi::EVP_MAC_fetch(null_mut(), c"HMAC".as_ptr(), PROPQ.as_ptr()) };
+    let mac = Owned::new(mac, ffi::EVP_MAC_free, Error::Unavailable)?;
+    // SAFETY: `mac` is live; the context takes its own reference.
+    let ctx = unsafe { ffi::EVP_MAC_CTX_new(mac.get()) };
+    let ctx = Owned::new(ctx, ffi::EVP_MAC_CTX_free, Error::Op)?;
+    let params = [p_str(c"digest", c"SHA2-256"), p_str(c"properties", PROPQ), p_end()];
+    let mut out = [0u8; SHA256_LEN];
+    let mut len = 0usize;
+    // SAFETY: the context is live; the parameter array is terminated; every buffer is passed
+    // with its own length.
+    unsafe {
+        check(
+            ffi::EVP_MAC_init(ctx.get(), key.as_ptr(), key.len(), params.as_ptr()),
+            Error::Op,
+        )?;
+        check(ffi::EVP_MAC_update(ctx.get(), data.as_ptr(), data.len()), Error::Op)?;
+        check(
+            ffi::EVP_MAC_final(ctx.get(), out.as_mut_ptr(), &mut len, out.len()),
+            Error::Op,
+        )?;
+    }
+    if len != out.len() {
+        return Err(fail(Error::Op));
+    }
+    // SAFETY: the context is live and `p` is a terminated parameter array.
+    approved(|p| unsafe { ffi::EVP_MAC_CTX_get_params(ctx.get(), p) })?;
+    Ok(out)
 }
 
 // ---- key derivation ----
@@ -738,5 +853,92 @@ mod tests {
         let mut out = [0; 32];
         assert_eq!(drbg_fill(&mut out, DRBG_STRENGTH, DRBG_STRENGTH), Ok(()));
         assert_ne!(out, [0; 32]);
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_digests_and_the_mac_give_the_published_answers() {
+        assert_eq!(
+            sha256(b"abc").unwrap().to_vec(),
+            unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(
+            sha512(b"abc").unwrap().to_vec(),
+            unhex(
+                "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+                 2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+            )
+        );
+        // RFC 4231, test case 1
+        assert_eq!(
+            hmac_sha256(&[0x0b; 20], b"Hi There").unwrap().to_vec(),
+            unhex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+        );
+        // The same key and text give the same answer, another key another one.
+        assert_eq!(hmac_sha256(&[7; 32], b"text"), hmac_sha256(&[7; 32], b"text"));
+        assert_ne!(
+            hmac_sha256(&[7; 32], b"text").unwrap(),
+            hmac_sha256(&[8; 32], b"text").unwrap()
+        );
+        // RFC 4231, test case 2, has a key of 32 bits: under the 112 the module approves.
+        let short = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert!(matches!(short, Err(Error::NotApproved | Error::Op)), "{short:?}");
+    }
+
+    #[test]
+    fn a_p256_signature_is_checked_with_sha256() {
+        // A key made for this test and thrown away; the point and the signature are all that
+        // is left of it.
+        let point = unhex(
+            "04953ab3034211cdea18480ec37353e1a61494861488bebd05245d3c44e348b2d7\
+             edf439c57c3fc8cdaf91f24e0713f567c20643e14a2d0a3e96259ed4ec742368",
+        );
+        let sig = unhex(
+            "304502204e46ba69c665c64edfd74f84ecef7a328270857c1c54ae288c69de1a7c588509\
+             022100c650ac7bff0ce5d9fb3968ee6a7a1a4c653f781f6484b89200b8843f82f231c7",
+        );
+        let msg = b"the desk checks this line";
+        let key = ec_p256_public(&point).unwrap();
+        assert_eq!(key.verify_ecdsa_sha256(msg, &sig), Ok(()));
+        assert_eq!(
+            key.verify_ecdsa_sha256(b"the desk checks this lime", &sig),
+            Err(Error::Op)
+        );
+        let mut other = sig.clone();
+        let last = other.len() - 1;
+        other[last] ^= 1;
+        assert_eq!(key.verify_ecdsa_sha256(msg, &other), Err(Error::Op));
+        assert_eq!(key.verify_ecdsa_sha256(msg, &[]), Err(Error::Op));
+
+        // Not on the curve, the compressed form, and a wrong first byte.
+        let mut off = point.clone();
+        off[64] ^= 1;
+        assert_eq!(ec_p256_public(&off).map(|_| ()), Err(Error::Key));
+        assert_eq!(ec_p256_public(&point[..33]).map(|_| ()), Err(Error::Key));
+        let mut hybrid = point.clone();
+        hybrid[0] = 0x06;
+        assert_eq!(ec_p256_public(&hybrid).map(|_| ()), Err(Error::Key));
+    }
+
+    #[test]
+    fn an_ed25519_public_key_verifies() {
+        // RFC 8032, section 7.1, test 2: a message of one byte.
+        let pk: [u8; ED25519_PK_LEN] = unhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+            .try_into()
+            .unwrap();
+        let sig = unhex(
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
+             085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        );
+        let key = ed25519_public(&pk).unwrap();
+        assert_eq!(key.verify(&[0x72], &sig), Ok(()));
+        assert_eq!(key.verify(&[0x73], &sig), Err(Error::Op));
+        assert_eq!(key.verify(&[0x72], &sig[..63]), Err(Error::Op));
     }
 }

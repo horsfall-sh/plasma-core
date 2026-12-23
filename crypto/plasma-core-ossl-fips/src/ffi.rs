@@ -21,6 +21,8 @@ opaque!(
     EVP_CIPHER_CTX,
     EVP_KDF,
     EVP_KDF_CTX,
+    EVP_MAC,
+    EVP_MAC_CTX,
     EVP_MD_CTX,
     EVP_PKEY,
     EVP_PKEY_CTX,
@@ -116,6 +118,13 @@ unsafe extern "C" {
         key: *const c_uchar,
         len: usize,
     ) -> *mut EVP_PKEY;
+    pub fn EVP_PKEY_new_raw_public_key_ex(
+        ctx: *mut OSSL_LIB_CTX,
+        keytype: *const c_char,
+        propq: *const c_char,
+        key: *const c_uchar,
+        len: usize,
+    ) -> *mut EVP_PKEY;
     pub fn EVP_PKEY_get_octet_string_param(
         pkey: *const EVP_PKEY,
         name: *const c_char,
@@ -150,6 +159,7 @@ unsafe extern "C" {
     pub fn EVP_PKEY_keygen_init(ctx: *mut EVP_PKEY_CTX) -> c_int;
     pub fn EVP_PKEY_generate(ctx: *mut EVP_PKEY_CTX, pkey: *mut *mut EVP_PKEY) -> c_int;
     pub fn EVP_PKEY_pairwise_check(ctx: *mut EVP_PKEY_CTX) -> c_int;
+    pub fn EVP_PKEY_public_check(ctx: *mut EVP_PKEY_CTX) -> c_int;
     pub fn EVP_PKEY_derive_init(ctx: *mut EVP_PKEY_CTX) -> c_int;
     pub fn EVP_PKEY_derive_set_peer_ex(ctx: *mut EVP_PKEY_CTX, peer: *mut EVP_PKEY, validate: c_int) -> c_int;
     pub fn EVP_PKEY_derive(ctx: *mut EVP_PKEY_CTX, key: *mut c_uchar, len: *mut usize) -> c_int;
@@ -169,6 +179,25 @@ unsafe extern "C" {
         wrapped: *const c_uchar,
         wrapped_len: usize,
     ) -> c_int;
+
+    pub fn EVP_Q_digest(
+        ctx: *mut OSSL_LIB_CTX,
+        name: *const c_char,
+        propq: *const c_char,
+        data: *const c_void,
+        datalen: usize,
+        md: *mut c_uchar,
+        mdlen: *mut usize,
+    ) -> c_int;
+
+    pub fn EVP_MAC_fetch(ctx: *mut OSSL_LIB_CTX, name: *const c_char, propq: *const c_char) -> *mut EVP_MAC;
+    pub fn EVP_MAC_free(mac: *mut EVP_MAC);
+    pub fn EVP_MAC_CTX_new(mac: *mut EVP_MAC) -> *mut EVP_MAC_CTX;
+    pub fn EVP_MAC_CTX_free(ctx: *mut EVP_MAC_CTX);
+    pub fn EVP_MAC_init(ctx: *mut EVP_MAC_CTX, key: *const c_uchar, keylen: usize, params: *const OSSL_PARAM) -> c_int;
+    pub fn EVP_MAC_update(ctx: *mut EVP_MAC_CTX, data: *const c_uchar, datalen: usize) -> c_int;
+    pub fn EVP_MAC_final(ctx: *mut EVP_MAC_CTX, out: *mut c_uchar, outl: *mut usize, outsize: usize) -> c_int;
+    pub fn EVP_MAC_CTX_get_params(ctx: *mut EVP_MAC_CTX, params: *mut OSSL_PARAM) -> c_int;
 
     pub fn EVP_MD_CTX_new() -> *mut EVP_MD_CTX;
     pub fn EVP_MD_CTX_free(ctx: *mut EVP_MD_CTX);
