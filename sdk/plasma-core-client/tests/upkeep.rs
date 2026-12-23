@@ -681,3 +681,130 @@ fn an_explicit_status_holds_until_the_next_set_or_task_event() {
         Status::Working
     );
 }
+
+/// A bus that answers "my store is busy" is reachable, so no outage ends and no edge owes a
+/// flush. The row it leaves in the outbox goes out by the tick all the same: the same bytes, so
+/// the same message id, and one delivery.
+#[test]
+fn a_send_kept_on_a_busy_store_goes_out_by_itself_once() {
+    let w = world("upkeep-busy-store");
+    let mut alice = signer(&w, "alice", 1);
+    let mut bob = signer(&w, "bob", 2);
+
+    w.link.knob.set(Knob::ForceSend("store_unavailable"));
+    let queued = alice.send("bob", Kind::Fyi, b"kept", Default::default()).unwrap();
+    assert_eq!(queued.state, "queued");
+    let s = alice.summary().unwrap();
+    assert!(s.bus_reachable, "a busy store is an answer, not an outage");
+    assert_eq!(s.queued_out, 1);
+
+    // still busy: the row stays, and the ticks after it do not hammer the bus
+    let sends = w.link.sends.get();
+    for t in (5..=25).step_by(5) {
+        w.link.clock.set(T0 + t);
+        assert_eq!(alice.tick().flushed, 0);
+    }
+    let tries = w.link.sends.get() - sends;
+    assert!((1..=3).contains(&tries), "{tries} tries in 25 s");
+    assert_eq!(alice.summary().unwrap().queued_out, 1);
+
+    // the store is free again, well inside the window in which the bytes are still good
+    w.link.knob.set(Knob::Live);
+    w.link.clock.set(T0 + 40);
+    let up = alice.tick();
+    assert_eq!(up.flushed, 1, "{:?}", up.trouble);
+    assert_eq!(alice.summary().unwrap().queued_out, 0);
+
+    let got = bob.pickup(8, 0).unwrap();
+    let ids: Vec<Vec<u8>> = got.items.iter().map(|i| i.msg_id.clone()).collect();
+    assert_eq!(
+        ids,
+        vec![queued.msg_id.to_vec()],
+        "one delivery, under the id the sender was given"
+    );
+
+    // and nothing more is posted once the outbox is empty
+    let sends = w.link.sends.get();
+    w.link.clock.set(T0 + 60);
+    assert_eq!(alice.tick().flushed, 0);
+    assert_eq!(w.link.sends.get(), sends);
+}
+
+/// The bus took the step and its answer was lost on the way (a proxy's page). The row is still
+/// `pending`, so the tick posts it again; the bus knows the bytes and the peer gets one message.
+#[test]
+fn a_resend_of_a_send_the_bus_already_has_is_not_a_second_delivery() {
+    let w = world("upkeep-lost-answer");
+    let mut alice = signer(&w, "alice", 1);
+    let mut bob = signer(&w, "bob", 2);
+
+    w.link.knob.set(Knob::GarbageSend);
+    let queued = alice.send("bob", Kind::Fyi, b"once", Default::default()).unwrap();
+    assert_eq!(queued.state, "queued");
+
+    w.link.knob.set(Knob::Live);
+    w.link.clock.set(T0 + 20);
+    let up = alice.tick();
+    assert_eq!(up.flushed, 1, "{:?}", up.trouble);
+    assert_eq!(alice.summary().unwrap().queued_out, 0);
+
+    let got = bob.pickup(8, 0).unwrap();
+    let ids: Vec<Vec<u8>> = got.items.iter().map(|i| i.msg_id.clone()).collect();
+    assert_eq!(ids, vec![queued.msg_id.to_vec()]);
+    assert!(bob.pickup(8, 0).unwrap().items.is_empty(), "no second copy behind it");
+}
+
+/// A suspended signer's kept row waits. Posting it would be refused `identity_suspended`, which
+/// fails the row for good; it goes out after the reactivate instead.
+#[test]
+fn a_kept_send_waits_out_a_suspend() {
+    use plasma_core_proto::registry::Body;
+    let w = world("upkeep-busy-suspend");
+    let mut alice = signer(&w, "alice", 1);
+    let mut bob = signer(&w, "bob", 2);
+    let ops = || {
+        vec![
+            (
+                Body::Suspend {
+                    reason: "host suspect".into(),
+                },
+                T0 + 5,
+            ),
+            (
+                Body::Reactivate {
+                    reason: "host cleared".into(),
+                },
+                T0 + 5 + REFRESH_PERIOD_S,
+            ),
+        ]
+    };
+    w.link.knob.set(Knob::ForceSend("store_unavailable"));
+    let queued = alice.send("bob", Kind::Fyi, b"kept", Default::default()).unwrap();
+    assert_eq!(queued.state, "queued");
+    w.link.knob.set(Knob::Live);
+
+    admin_ops(&w, "alice", ops()[..1].to_vec(), 0);
+    let sends = w.link.sends.get();
+    for t in [10, 30, 50] {
+        w.link.clock.set(T0 + t);
+        alice.tick();
+        assert!(alice.paused());
+    }
+    assert_eq!(w.link.sends.get(), sends, "nothing is posted while suspended");
+    assert_eq!(
+        alice.summary().unwrap().queued_out,
+        1,
+        "and the row is kept, not failed"
+    );
+
+    admin_ops(&w, "alice", ops(), 1);
+    let back = T0 + 10 + 2 * REFRESH_PERIOD_S;
+    w.link.clock.set(back);
+    alice.tick();
+    assert!(!alice.paused());
+    w.link.clock.set(back + 20);
+    let up = alice.tick();
+    assert_eq!(up.flushed, 1, "{:?}", up.trouble);
+    assert_eq!(alice.summary().unwrap().queued_out, 0);
+    assert_eq!(bob.pickup(8, 0).unwrap().items.len(), 1);
+}
