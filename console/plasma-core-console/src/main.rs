@@ -559,12 +559,21 @@ fn overview(console: &mut Console, live: &mut Live, expected: &Path, req: &Reque
     let refresh_error = refresh(console, live);
     let roster = expected_roster(expected);
     let names: Vec<String> = roster.expected.into_iter().map(|n| n.name).collect();
-    let now = now();
-    let include_smoke = req.q("smoke") == Some("1");
+    let expected = roster.configured.then_some(names.as_slice());
+    overview_answer(&live.index, now(), expected, req.q("smoke") == Some("1"), refresh_error)
+}
+
+/// What `/api/overview` answers from this index. A function of the index alone, so that the
+/// served shape can be pinned by a test (`served_shape`).
+fn overview_answer(
+    index: &Index,
+    now: i64,
+    expected: Option<&[String]>,
+    include_smoke: bool,
+    refresh_error: Option<ApiError>,
+) -> OverviewAnswer {
     OverviewAnswer {
-        overview: live
-            .index
-            .overview(now, roster.configured.then_some(names.as_slice()), include_smoke),
+        overview: index.overview(now, expected, include_smoke),
         refresh_error,
     }
 }
@@ -582,12 +591,23 @@ struct SecurityAnswer {
 /// finding whoever it came from.
 fn security(console: &mut Console, live: &mut Live) -> SecurityAnswer {
     let refresh_error = refresh(console, live);
+    let own = ConsoleRefusals {
+        http: http::refused(),
+        ledger_changes: live.ledger_changes(),
+    };
+    security_answer(&live.index, now(), own, refresh_error)
+}
+
+/// What `/api/security` answers from this index and this console's own counts (`served_shape`).
+fn security_answer(
+    index: &Index,
+    now: i64,
+    console: ConsoleRefusals,
+    refresh_error: Option<ApiError>,
+) -> SecurityAnswer {
     SecurityAnswer {
-        security: live.index.security(now()),
-        console: ConsoleRefusals {
-            http: http::refused(),
-            ledger_changes: live.ledger_changes(),
-        },
+        security: index.security(now),
+        console,
         refresh_error,
     }
 }
@@ -879,8 +899,13 @@ struct CallsAnswer {
 /// rule decided, and which writes never finished.
 fn calls(console: &mut Console, live: &mut Live) -> CallsAnswer {
     let refresh_error = refresh(console, live);
+    calls_answer(&live.index, now(), console.name(), refresh_error)
+}
+
+/// What `/api/calls` answers from this index for a console of this name (`served_shape`).
+fn calls_answer(index: &Index, now: i64, own: &str, refresh_error: Option<ApiError>) -> CallsAnswer {
     CallsAnswer {
-        calls: live.index.calls(now(), console.name()),
+        calls: index.calls(now, own),
         refresh_error,
     }
 }
@@ -1000,9 +1025,20 @@ fn parallel_run(console: &mut Console, live: &mut Live, files: &RunFiles) -> Par
         old: old.as_ref(),
         ledger_behind: refresh_error.is_some(),
     };
+    run_answer(&live.index, &run, roster.source, old_door_error, refresh_error)
+}
+
+/// What `/api/parallel-run` answers from this index for this run (`served_shape`).
+fn run_answer(
+    index: &Index,
+    run: &Run,
+    callers_source: String,
+    old_door_error: Option<String>,
+    refresh_error: Option<ApiError>,
+) -> ParallelRunAnswer {
     ParallelRunAnswer {
-        run: live.index.parallel_run(&run),
-        callers_source: roster.source,
+        run: index.parallel_run(run),
+        callers_source,
         old_door_error,
         refresh_error,
     }

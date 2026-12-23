@@ -16,11 +16,20 @@
 //! Labels are written in the order the bus writes them (contract v5.2 §2) and never more
 //! than 8 per entry.
 
-use super::{ask_answer, asks_answer, factory_answer, leakage_answer};
+use super::{
+    ConsoleRefusals, SpacesAnswer, ask_answer, asks_answer, calls_answer, factory_answer, leakage_answer,
+    overview_answer, run_answer, security_answer,
+};
+use ciborium::Value;
 use plasma_core_console::api::ApiError;
 use plasma_core_console::asks::{Ask, AskSet};
+use plasma_core_console::calls::{OldDoor, OldDoorCaller, Run};
+use plasma_core_console::http::Refused;
 use plasma_core_console::index::Index;
+use plasma_core_console::reels;
 use plasma_core_console_verify::EntryView;
+use plasma_core_proto::ledger::space::{Body, SpaceCreate, SpaceEntry, Version};
+use plasma_core_proto::space::Kind;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -151,21 +160,36 @@ impl Story {
         self.send(at, agent, "orchestrator", TXN_ASK, 0, &labels)
     }
 
-    /// Put the entries in time order (stable: one message's own entries keep theirs), number
-    /// them as the ledger would, and fold them.
-    fn fold(mut self) -> Index {
+    /// Put the entries in time order (stable: one message's own entries keep theirs) and
+    /// number them as the ledger would.
+    fn numbered(mut self) -> Vec<EntryView> {
         self.entries.sort_by_key(|e| e.ts);
         for (i, e) in self.entries.iter_mut().enumerate() {
             e.index = i as u64;
         }
-        let mut index = Index::default();
-        index.fold(&self.entries, self.entries.len() as u64, true);
-        index
+        self.entries
     }
+
+    /// The same, folded.
+    fn fold(self) -> Index {
+        folded(&self.numbered())
+    }
+}
+
+/// A whole ledger of these entries, every one verified, folded from its first entry.
+fn folded(entries: &[EntryView]) -> Index {
+    let mut index = Index::default();
+    index.fold(entries, entries.len() as u64, true);
+    index
 }
 
 /// A-135 in three cells, with every state the page has a word for.
 fn story() -> Index {
+    told().fold()
+}
+
+/// The story's entries, not yet in order.
+fn told() -> Story {
     let mut s = Story::default();
 
     // The week before: one untyped work message, so the trend has a prior week to compare.
@@ -612,7 +636,7 @@ fn story() -> Index {
     e.peer = None;
     e.count = Some(2);
 
-    s.fold()
+    s
 }
 
 /// The ask list and map as a configured source would give them.
@@ -663,18 +687,27 @@ fn writing() -> bool {
 
 /// Compare the answer with its file, or write the file when `SERVED_SHAPE_WRITE` is set.
 fn golden(name: &str, v: &impl Serialize) {
+    if let Some(why) = differs(name, v) {
+        panic!("{why}");
+    }
+}
+
+/// What `golden` would refuse `name` for, or nothing when the file is what this build serves.
+/// A test of several files collects these, so one run names every file that differs.
+fn differs(name: &str, v: &impl Serialize) -> Option<String> {
     let text = serde_json::to_string_pretty(v).expect("the answer serializes") + "\n";
     let path = fixture(name);
     if writing() {
         std::fs::write(&path, &text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-        return;
+        return None;
     }
     let have = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    assert!(
-        have == text,
-        "{name} is not what this build serves. If the change is meant, rewrite it with \
-         SERVED_SHAPE_WRITE=1 cargo test served_shape and review the diff.\n--- file\n{have}\n--- served\n{text}"
-    );
+    (have != text).then(|| {
+        format!(
+            "{name} is not what this build serves. If the change is meant, rewrite it with \
+             SERVED_SHAPE_WRITE=1 cargo test served_shape and review the diff.\n--- file\n{have}\n--- served\n{text}"
+        )
+    })
 }
 
 fn ask(index: &Index, set: &AskSet, id: &str, refresh_error: Option<ApiError>) -> serde_json::Value {
@@ -713,6 +746,262 @@ fn the_fixture_files_are_what_the_routes_serve() {
         "ask-a135-unmeasured.json",
         &ask_answer(&empty, &listed(), "A-135", NOW, None).expect("listed"),
     );
+    // A run that wrote the files compared nothing, so it is not allowed to pass.
+    assert!(
+        !writing(),
+        "the fixture files were rewritten, nothing was compared: review the diff, then run \
+         again without SERVED_SHAPE_WRITE"
+    );
+}
+
+// ---- The other screens of the page (A-258 T14) -------------------------------------------------
+//
+// The whole-page test draws every screen, and each needs an answer in the shape this build
+// serves. The A-135 story has no service call and no space, so a few of each are put after it.
+
+const RECALL: &str = "memory/homelab/recall";
+const REMEMBER: &str = "memory/homelab/remember";
+/// The invented space and its one memory, and the two versions of that memory.
+const SPACE: [u8; 48] = [0x51; 48];
+const MEMORY: [u8; 48] = [0x52; 48];
+const V1: [u8; 48] = [0x53; 48];
+const V2: [u8; 48] = [0x54; 48];
+
+/// One service call, `at` seconds into the story. A call has no recipient: its peer is a path.
+fn call(at: i64, caller: &str, path: &str, outcome: &str, labels: &[&str]) -> EntryView {
+    EntryView {
+        verified: true,
+        ev: Some("call".into()),
+        ts: Some(T0 + at),
+        actor: Some(caller.into()),
+        peer: Some(path.into()),
+        outcome: Some(outcome.into()),
+        labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+        ..EntryView::default()
+    }
+}
+
+/// One half of a write that is announced first and finished after (`phase` says which).
+fn write(at: i64, caller: &str, request: &str, phase: &str, outcome: &str) -> EntryView {
+    let mut e = call(
+        at,
+        caller,
+        REMEMBER,
+        outcome,
+        &["class-write", phase, "rule-team-write"],
+    );
+    e.r#ref = Some(request.into());
+    e
+}
+
+/// A space entry as the verifier shows one: kind, time, actor, outcome and labels beside the
+/// body. `i` is its place in the ledger.
+fn space_entry(i: u64, at: i64, actor: &str, body: Body) -> EntryView {
+    let e = SpaceEntry {
+        i,
+        prev: [0; 48],
+        ts: T0 + at,
+        actor: actor.into(),
+        outcome: "ok".into(),
+        labels: vec!["signed".into()],
+        body,
+    };
+    EntryView {
+        index: i,
+        verified: true,
+        ev: Some(e.kind().as_str().to_string()),
+        ts: Some(e.ts),
+        actor: Some(e.actor.clone()),
+        outcome: Some(e.outcome.clone()),
+        labels: e.labels.clone(),
+        space: Some(Box::new(e)),
+        ..EntryView::default()
+    }
+}
+
+/// The creation record of the invented space: a team space of two parties, not sealed.
+fn created() -> Body {
+    let t = |s: &str| Value::Text(s.into());
+    let grant =
+        |who: &str, rights: &[&str]| Value::Array(vec![t(who), Value::Array(rights.iter().map(|r| t(r)).collect())]);
+    let record = Value::Map(vec![
+        (t("v"), Value::Integer(0.into())),
+        (t("class"), t("team")),
+        (t("name"), t("served-shape")),
+        (
+            t("parties"),
+            Value::Array(vec![grant("sara", &["read", "write"]), grant("kyle", &["read"])]),
+        ),
+        (t("sealed"), Value::Bool(false)),
+        (t("retention"), t("standard")),
+        (t("notice"), t("parties")),
+    ]);
+    Body::SpaceCreate(SpaceCreate {
+        space: SPACE,
+        record,
+        entry: None,
+    })
+}
+
+/// One version of the invented memory, put on top of `prev`.
+fn put(version: [u8; 48], prev: Option<[u8; 48]>) -> Body {
+    Body::Version(Version {
+        space: SPACE,
+        mid: Some(MEMORY),
+        seq: 0,
+        version,
+        prev,
+        op: Kind::Put,
+        blen: Some(5),
+        class: "team".into(),
+        salt: None,
+        answers: None,
+        restores: None,
+    })
+}
+
+/// The A-135 story, then service calls of every outcome the Calls screen has a word for and a
+/// space with one memory in two versions. The added entries are the newest of the ledger.
+fn wide() -> Index {
+    let mut entries = told().numbered();
+    let calls = [
+        call(
+            42_000,
+            "kyle",
+            RECALL,
+            "ok",
+            &["class-read", "st-200", "rule-team-read"],
+        ),
+        call(
+            42_060,
+            "kyle",
+            RECALL,
+            "ok",
+            &["class-read", "st-200", "rule-team-read"],
+        ),
+        write(42_120, "rachel", "aa", "ph-intent", "pending"),
+        write(42_125, "rachel", "aa", "ph-done", "ok"),
+        call(
+            42_180,
+            "quinn",
+            RECALL,
+            "acl_denied",
+            &["class-read", "rule-deny-other-teams"],
+        ),
+        call(42_240, "sara", RECALL, "svc_timeout", &["class-read", "rule-team-read"]),
+        call(
+            42_300,
+            "sara",
+            RECALL,
+            "ok",
+            &["class-read", "st-200", "rule-team-read"],
+        ),
+    ];
+    for mut e in calls {
+        e.index = entries.len() as u64;
+        entries.push(e);
+    }
+    let i = entries.len() as u64;
+    entries.push(space_entry(i, 43_000, "sara", created()));
+    entries.push(space_entry(i + 1, 43_060, "sara", put(V1, None)));
+    entries.push(space_entry(i + 2, 43_120, "sara", put(V2, Some(V1))));
+    folded(&entries)
+}
+
+/// Every caller the parallel run expects to move, as a roster file would list them.
+fn expected() -> Vec<String> {
+    ["kyle", "quinn", "rachel", "sara"]
+        .iter()
+        .map(|n| (*n).to_owned())
+        .collect()
+}
+
+/// The answers the other screens of the page are drawn from (A-258 T14): Overview, Security,
+/// Calls, Parallel run, Spaces with its space page and one memory's history, and Reels.
+/// `web/test/a258-page.mjs` draws the whole page from these files and wants rows in each table.
+#[test]
+fn the_screen_fixtures_are_what_the_routes_serve() {
+    let index = wide();
+    let names = expected();
+
+    let mut wrong = Vec::new();
+    let overview = overview_answer(&index, NOW, Some(names.as_slice()), false, None);
+    wrong.extend(differs("overview.json", &overview));
+
+    // This console itself refused two requests and saw no change of the ledger behind it.
+    let own = ConsoleRefusals {
+        http: Refused {
+            bad_requests: 2,
+            faults: 0,
+        },
+        ledger_changes: 0,
+    };
+    wrong.extend(differs("security.json", &security_answer(&index, NOW, own, None)));
+
+    wrong.extend(differs("calls.json", &calls_answer(&index, NOW, "reader", None)));
+
+    // The old door's own count: one caller still uses it, the rest were not seen there.
+    let old = OldDoor {
+        as_of: NOW - 600,
+        window_s: DAY,
+        callers: vec![
+            OldDoorCaller {
+                caller: "quinn".into(),
+                unit: None,
+                calls: 3,
+                last: Some(NOW - 3_600),
+            },
+            OldDoorCaller {
+                caller: "nightly-job".into(),
+                unit: None,
+                calls: 1,
+                last: Some(NOW - 7_200),
+            },
+        ],
+        calls_total: Some(4),
+        ..OldDoor::default()
+    };
+    let run = Run {
+        now: NOW,
+        window_s: DAY,
+        expected: Some(names.as_slice()),
+        unread_lines: 0,
+        old: Some(&old),
+        ledger_behind: false,
+    };
+    let answer = run_answer(&index, &run, "the story's list".into(), None, None);
+    wrong.extend(differs("parallel-run.json", &answer));
+
+    let (space, memory) = (hex::encode(SPACE), hex::encode(MEMORY));
+    let spaces = index.spaces();
+    let list = SpacesAnswer {
+        answer: spaces.list(index.state()),
+        refresh_error: None,
+    };
+    wrong.extend(differs("spaces.json", &list));
+    let page = SpacesAnswer {
+        answer: spaces
+            .page(Some(space.as_str()), index.state())
+            .expect("the space is known"),
+        refresh_error: None,
+    };
+    wrong.extend(differs("space.json", &page));
+    let history = SpacesAnswer {
+        answer: spaces
+            .history(Some(space.as_str()), Some(memory.as_str()), index.state())
+            .expect("the memory is known"),
+        refresh_error: None,
+    };
+    wrong.extend(differs("space-history.json", &history));
+
+    // The Reels screen reads its records from a file, not from the ledger: the example file of
+    // this repo, asked for with no filter, as the page asks when its window is "all".
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/reels.example.json");
+    let records = reels::load_fixture(&example).expect("the example file is read");
+    let all = reels::Filter::parse(None, None, None, None).expect("no filter is a filter");
+    let reel = reels::build("fixture", records, &all).expect("the example file is in order");
+    wrong.extend(differs("reels.json", &reel));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // A run that wrote the files compared nothing, so it is not allowed to pass.
     assert!(
         !writing(),

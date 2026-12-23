@@ -56,7 +56,7 @@ function pinsDrawn(bus) {
 // A window of one message from ann to bob: its send, then what `after` says happened to it.
 // `good` is whether this page's verifier passed every entry of the window.
 function ledgerScreen(good, after = ['deliver', 'ack']) {
-  const page = loadPage(APP, {}, ['renderLedger', 'renderTraffic', 'trafficModel']);
+  const page = loadPage(APP, {}, ['renderLedger', 'renderTraffic', 'renderTxns', 'trafficModel']);
   const entry = (ev, index) => ({
     index, ev, msg: 'm1', actor: index ? 'bob' : 'ann', peer: 'inbox:bob', ts: 1700000000 + index,
     txn: null, step: null, outcome: 'ok', count: null, labels: [], blen: null,
@@ -100,7 +100,7 @@ function checkpoint(witnessed) {
   return green(page.$('checkpoint-banner'));
 }
 
-function roster(good) {
+function rosterScreen(good) {
   const page = loadPage(APP, {}, ['renderRoster']);
   page.state.expected = { configured: true, source: 'a file', expected: [{ name: 'quinn', note: 'an agent' }] };
   page.state.verdict = {
@@ -110,8 +110,9 @@ function roster(good) {
     }],
   };
   page.renderRoster();
-  return green(page.$('expected-body'));
+  return page;
 }
+const roster = (good) => green(rosterScreen(good).$('expected-body'));
 
 function receipt(over) {
   const page = loadPage(APP, {}, ['overviewReceipt']);
@@ -205,6 +206,258 @@ const MARKS = [
     stands_on: FOLD, when: WHEN_FOLD, holds: () => whole({}), fails: () => whole(CHANGED) },
 ];
 
+// T14: every screen of the page, by its tab name in index.html, and how this test draws it whole.
+// A screen the console answers for is drawn by the page's own loader from the answer this build
+// serves (fixtures/served, pinned by the reader's served-shape test); a screen the page works out
+// from the ledger window is drawn from a small window made here. Each entry says:
+//   draw     draws the screen and returns the page
+//   places   the places it fills; none may be left empty
+//   tables   headings of the tables that must be drawn with a header and at least one row
+//   none     headings of the tables the story leaves empty, each with why
+//   plain    headings of cards that hold no table
+//   may      headings of cards drawn once for each item of the answer, however many there are
+//   bare     places that hold a table with no heading of its own, with a header and a row
+//   rows     places that are the body of a table of the page, with a row
+//   also     anything more the screen must show
+// On a screen with `tables`, a card that is on none of the three lists fails the test, so a new
+// table cannot be left undrawn without this list saying so.
+const served = (routes) =>
+  Object.fromEntries(Object.entries(routes).map(([path, file]) => [path, { status: 200, body: fixture(file) }]));
+
+// Draws through the page's own guard, so a renderer that throws is caught as the page would
+// catch it and is then found by its words.
+async function panel(page, name, load) {
+  assert.ok(await page.drawPanel(name, load), `the ${name} panel could not be drawn: ${page.$(page.PANEL_PLACE[name]).textContent}`);
+}
+
+const servedScreen = (name, path, file, loader) => async () => {
+  const page = loadPage(APP, served({ [path]: file }), ['drawPanel', 'PANEL_PLACE', loader]);
+  await panel(page, name, page[loader]);
+  return page;
+};
+
+const SCREENS = {
+  ask: {
+    async draw() {
+      const page = loadPage(APP, served({
+        '/api/asks': 'asks.json', '/api/leakage': 'leakage.json', '/api/ask?id=A-135': 'ask-a135.json',
+      }), ['drawPanel', 'PANEL_PLACE']);
+      await panel(page, 'asks', page.loadAsks);
+      await new Promise((r) => setTimeout(r, 10)); // the leakage card loads beside the list
+      await panel(page, 'ask', () => page.openAsk('A-135'));
+      return page;
+    },
+    places: ['ask-body'],
+    tables: ['Timeline', 'Measure'],
+    plain: ['Waiting on', 'Who talked to whom', 'Stuck'],
+  },
+  overview: {
+    draw: servedScreen('overview', '/api/overview', 'overview.json', 'loadOverview'),
+    places: ['overview-cards', 'overview-tables'],
+    tables: ['Top senders', 'Top pairs', 'Waiting, by recipient', 'Last seen'],
+    none: { Stuck: 'no message of the story is old enough to be stuck' },
+    plain: ['Messages sent', 'Enrolled vs expected', 'Denials', 'Ledger head'],
+  },
+  security: {
+    draw: servedScreen('security', '/api/security', 'security.json', 'loadSecurity'),
+    places: ['security-cards', 'security-tables'],
+    tables: ['Refusals, grouped'],
+    plain: ['Denied requests', 'Security events'],
+  },
+  calls: {
+    draw: servedScreen('calls', '/api/calls', 'calls.json', 'loadCalls'),
+    places: ['calls-cards', 'calls-tables'],
+    tables: ['Not answered: refusals, failures and timeouts', 'Answered', 'Callers'],
+    none: { 'Stuck writes': 'the one write of the story was finished' },
+    plain: ['Calls', 'Writes'],
+  },
+  run: {
+    draw: servedScreen('run', '/api/parallel-run', 'parallel-run.json', 'loadRun'),
+    places: ['run-cards', 'run-tables'],
+    tables: ['Callers, old door against new'],
+    plain: ['May the old door close?', 'What this is built from'],
+  },
+  spaces: {
+    async draw() {
+      const list = fixture('spaces.json');
+      const space = fixture('space.json');
+      assert.ok(list.spaces && list.spaces.rows.length, 'the spaces fixture holds no space');
+      assert.ok(space.memories && space.memories.rows.length, 'the space fixture holds no memory');
+      const id = list.spaces.rows[0].space;
+      const mid = space.memories.rows[0].memory;
+      const page = loadPage(APP, served({
+        '/api/spaces': 'spaces.json',
+        [`/api/space?space=${encodeURIComponent(id)}`]: 'space.json',
+        [`/api/space/history?space=${encodeURIComponent(id)}&memory=${encodeURIComponent(mid)}`]: 'space-history.json',
+      }), ['drawPanel', 'PANEL_PLACE', 'loadSpaces', 'openSpace', 'openMemory']);
+      await panel(page, 'spaces', page.loadSpaces);
+      await panel(page, 'spaces', () => page.openSpace(id));
+      await panel(page, 'spaces', () => page.openMemory(mid));
+      return page;
+    },
+    places: ['spaces-list', 'spaces-detail', 'spaces-history'],
+    tables: ['Spaces, the latest changed first', 'Memories', 'Memory '],
+    none: { Leaves: 'nobody of the story left the space' },
+    plain: ['Space '],
+  },
+  factory: {
+    draw: servedScreen('factory', '/api/factory', 'factory.json', 'loadFactory'),
+    places: ['factory-tables'],
+    tables: ['K1 pickup', 'Ack time', 'K4 load', 'K8 delivery faults'],
+    may: ['week from'],
+  },
+  reels: {
+    async draw() {
+      const page = loadPage(APP, served({ '/api/reels': 'reels.json' }), ['drawPanel', 'PANEL_PLACE', 'loadReels']);
+      page.$('reels-window').value = 'all'; // no window, so the page asks for /api/reels and no more
+      await panel(page, 'reels', page.loadReels);
+      return page;
+    },
+    places: ['reels-list', 'reels-summary'],
+    also(page) {
+      const talks = page.$('reels-list').byClass('reel');
+      assert.ok(talks.length >= 1, 'no conversation is drawn');
+      for (const t of talks) assert.ok(t.byClass('reel-msg').length >= 1, 'a conversation with no message');
+    },
+  },
+  traffic: {
+    draw: async () => {
+      const page = ledgerScreen(true);
+      page.renderTraffic();
+      return page;
+    },
+    places: ['traffic-rows'],
+    rows: ['traffic-rows'],
+  },
+  ledger: {
+    draw: async () => {
+      const page = ledgerScreen(true);
+      page.renderLedger();
+      return page;
+    },
+    places: ['ledger-rows'],
+    rows: ['ledger-rows'],
+  },
+  txn: {
+    draw: async () => {
+      const page = ledgerScreen(true);
+      for (const e of page.state.verdict.entries) {
+        e.txn = 'ab'.repeat(16);
+        e.step = e.index + 1;
+      }
+      page.renderTxns();
+      return page;
+    },
+    places: ['txn-body'],
+    also(page) {
+      const cards = page.$('txn-body').byClass('card');
+      assert.equal(cards.length, 1, 'one transaction, one card');
+      assert.ok(cards[0].textContent.includes('#0 send → #1 deliver → #2 ack'), cards[0].textContent);
+    },
+  },
+  roster: {
+    draw: async () => rosterScreen(true),
+    places: ['roster-body', 'expected-body'],
+    bare: ['roster-body', 'expected-body'],
+  },
+  subject: {
+    async draw() {
+      const view = {
+        subject: 'quinn', entries: ['ab'.repeat(60)], note: 'a checkpoint note',
+        proofs: [{ index: 3, size: 8, path: ['00'.repeat(32)], leaf: '22'.repeat(32) }],
+      };
+      const page = loadPage(APP, { '/api/registry?subject=quinn': { status: 200, body: view } }, ['loadSubject']);
+      page.$('subject').value = 'quinn';
+      await page.loadSubject();
+      return page;
+    },
+    places: ['subject-body'],
+    bare: ['subject-body'],
+  },
+  permissions: {
+    async draw() {
+      const view = {
+        asked: 'ops/a/b', kind: 'path', identity: 'quinn', allow: ['call'], methods: ['get'], class: 'admin',
+        rules: [{ id: 'r1', effect: 'allow', pattern: 'ops/**', classes: [], via: '*' }],
+        rules_not_understood: 0, items_not_understood: 0, more: false,
+      };
+      const page = loadPage(APP, { '/api/permissions?path=ops%2Fa%2Fb': { status: 200, body: view } }, ['loadPermissions']);
+      page.$('perm-path').value = 'ops/a/b';
+      await page.loadPermissions();
+      return page;
+    },
+    places: ['permissions-body'],
+    bare: ['permissions-body'],
+  },
+  envelope: {
+    async draw() {
+      const view = {
+        checks: [{ name: 'the signature', ok: true, detail: null }], index: 3, msg_id: 'cd'.repeat(32),
+        proof: { index: 3, size: 8, path: ['00'.repeat(32)] }, note: null,
+      };
+      const page = loadPage(APP, { '/api/verify': { status: 200, body: view } }, ['checkEnvelope']);
+      page.$('envelope').value = 'ab'.repeat(8);
+      await page.checkEnvelope();
+      return page;
+    },
+    places: ['envelope-body'],
+    also(page) {
+      assert.equal(page.$('envelope-body').all('li').length, 1, 'one check served, one line');
+    },
+  },
+  about: {
+    draw: async () => {
+      const page = loadPage(APP, {}, ['renderAbout']);
+      page.renderAbout();
+      return page;
+    },
+    places: ['about-body'],
+    also(page) {
+      assert.ok(page.$('about-body').byClass('card').length >= 1, 'no card is drawn');
+    },
+  },
+};
+
+const heading = (card) => (card.all('h3')[0] ? card.all('h3')[0].textContent : null);
+const filled = (table) => table.all('th').length >= 1 && table.all('tr').length >= 2;
+
+// One screen, drawn and read as `SCREENS` says. Throws at the first thing that is not so.
+async function drawnWhole(screen) {
+  const page = await screen.draw();
+  const nodes = screen.places.map((id) => page.$(id));
+  for (const [i, node] of nodes.entries()) {
+    assert.ok(node.textContent.trim() !== '', `${screen.places[i]} is left empty`);
+    assert.doesNotMatch(node.textContent, /could not be (drawn|read)/, screen.places[i]);
+    for (const t of node.all('table')) assert.ok(filled(t), `${screen.places[i]}: a table with no header or no row`);
+  }
+  const cards = nodes.flatMap((n) => n.byClass('card')).filter((c) => heading(c) !== null);
+  const titled = (title) => cards.find((c) => heading(c).startsWith(title));
+  for (const title of screen.tables || []) {
+    const card = titled(title);
+    assert.ok(card, `no "${title}" table`);
+    assert.ok(card.all('table').length >= 1 && card.all('table').every(filled), `"${title}" has no row`);
+  }
+  for (const [title, why] of Object.entries(screen.none || {})) {
+    const card = titled(title);
+    assert.ok(card, `no "${title}" card`);
+    assert.equal(card.all('table').length, 0, `"${title}" has rows now (it was empty because ${why}): name it under tables`);
+  }
+  for (const title of screen.plain || []) assert.ok(titled(title), `no "${title}" card`);
+  if (screen.tables) {
+    const known = [...screen.tables, ...Object.keys(screen.none || {}), ...(screen.plain || []), ...(screen.may || [])];
+    for (const c of cards) {
+      assert.ok(known.some((k) => heading(c).startsWith(k)), `"${heading(c)}" is drawn and is on no list of this test`);
+    }
+  }
+  for (const id of screen.bare || []) {
+    assert.ok(page.$(id).all('table').length >= 1, `${id} holds no table`);
+  }
+  for (const id of screen.rows || []) {
+    assert.ok(page.$(id).all('tr').length >= 1, `${id} holds no row`);
+  }
+  if (screen.also) screen.also(page);
+}
+
 const tests = {
   'T13: counts from before a change of the ledger are never under the green line'() {
     const page = loadPage(APP, {}, ['overviewReceipt']);
@@ -262,6 +515,24 @@ const tests = {
       assert.deepEqual(rows.slice(1).map((r) => r[0]), names, `${title}: one row per agent`);
       for (const r of rows.slice(1)) assert.ok(r.slice(1).every((c) => c !== ''), `${title}: an empty cell`);
     }
+  },
+
+  async 'T14: every screen of the page is drawn whole, and each named table has its rows'() {
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const tabs = [...html.matchAll(/data-tab="([a-z]+)"/g)].map((m) => m[1]);
+    assert.ok(tabs.length >= 16, `index.html names ${tabs.length} screens`);
+    assert.deepEqual(Object.keys(SCREENS).sort(), [...tabs].sort(),
+      'a screen of the page has no drawing in this test, or a drawing has no screen');
+    assert.ok((fixture('overview.json').last_activity || {}).total >= 1, 'the ledger of the story names no agent');
+    const wrong = [];
+    for (const tab of tabs) {
+      try {
+        await drawnWhole(SCREENS[tab]);
+      } catch (e) {
+        wrong.push(`${tab}: ${e.message}`);
+      }
+    }
+    assert.deepEqual(wrong, [], 'a screen is not drawn whole');
   },
 
   async 'T14: a panel that cannot be drawn says so in its place, and the refresh goes on'() {
