@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "gen-topics"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "ed25519-dalek",
@@ -1965,7 +1965,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plasma-core-audit-mint"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "getrandom 0.3.4",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-checkpoint"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "ed25519-dalek",
@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-client"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "ed25519-dalek",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-console"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "ed25519-dalek",
@@ -2029,7 +2029,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-console-verify"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "ed25519-dalek",
@@ -2042,7 +2042,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-core"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2063,7 +2063,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-crypto"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "chacha20poly1305",
  "ciborium",
@@ -2089,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-desk"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "hex",
  "plasma-core-console",
@@ -2101,14 +2101,14 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-fdpass"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "rustix 1.1.6",
 ]
 
 [[package]]
 name = "plasma-core-import"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "getrandom 0.3.4",
@@ -2121,14 +2121,14 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-ossl-fips"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "plasma-core-proto"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "ed25519-dalek",
@@ -2141,11 +2141,11 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-recall"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 
 [[package]]
 name = "plasma-core-sidecar"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "anyhow",
  "ciborium",
@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-smoke"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ciborium",
  "ed25519-dalek",
@@ -2183,7 +2183,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-store"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "sha2",
  "thiserror",
@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-store-server"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-store-turso"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "getrandom 0.3.4",
  "hex",
@@ -2227,7 +2227,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-witness"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -3662,7 +3662,7 @@ dependencies = [
 
 [[package]]
 name = "wasm32-probe"
-version = "1.4.0-rc.2"
+version = "1.4.0-rc.3"
 dependencies = [
  "ed25519-dalek",
  "plasma-core-proto",

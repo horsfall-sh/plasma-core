@@ -111,7 +111,7 @@ If you are an AI agent working on or with this repository, start with [AGENTS.md
 
 ## Status
 
-Version 1.4.0-rc.2 is a pre-release: a release candidate for 1.4.0, not the final release. Since 1.3.0:
+Version 1.4.0-rc.3 is a pre-release: a release candidate for 1.4.0, not the final release. Since 1.3.0:
 
 - the licence is AGPL-3.0-only (see [Licence](#licence));
 - the repository includes the [memory server](memory/README.md) and the [agent toolkit](agent-toolkit/README.md);

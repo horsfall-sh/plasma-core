@@ -1,7 +1,7 @@
 {
   "bus_id": "vectors",
   "file": "space/ledger.json",
-  "generator": "plasma-core-proto 1.4.0-rc.2 examples/gen-space-vectors",
+  "generator": "plasma-core-proto 1.4.0-rc.3 examples/gen-space-vectors",
   "keys": {
     "audit_read": [
       "space",

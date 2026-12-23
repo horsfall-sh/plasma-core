@@ -10,6 +10,34 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+## [1.4.0-rc.3] - 2026-12-23
+
+A release candidate for 1.4.0. Wire version unchanged: nothing here changes a frame, a ledger
+entry or a signature. The bus, the client and the sidecar are as in 1.4.0-rc.2; this candidate
+adds the first slice of the new console page.
+
+### Added
+
+- Console, the first screen of the new page (read only). It draws from the reader's live feed
+  (`GET /api/live`), each panel on its own, so one failed read leaves the others standing and
+  says when it failed. A green mark is shown only where a check stands behind it: an entry the
+  page did not check says so.
+- Console, a sign-in desk (`plasma-core-desk`), the one part of the console with a route. It
+  lets a device in on a passkey, and only a device that a signed device list names. It reads;
+  it writes nothing to the bus. Its deploy files under `console/deploy/desk/` are a draft and
+  are applied by nobody yet.
+- `crypto/plasma-core-ossl-fips`, the one crate that calls OpenSSL. The desk checks passkey and
+  device-list signatures through it: it uses the FIPS 140-3 validated OpenSSL FIPS Provider
+  3.5.9 (CMVP #5586), operated outside its tested environment unless the OS and CPU match a
+  listed one. No other crate of this line uses the library, and the suite it was written for
+  is not part of this line.
+- The picture script for the first screen in two sizes, phone and desk (`console/shots.sh`).
+
+### Known
+
+- Building and testing the workspace now needs the OpenSSL FIPS Provider 3.5.9 on the build
+  machine, because the desk links it (`ci.sh` names what is missing before any gate runs).
+
 ## [1.4.0-rc.2] - 2026-12-23
 
 A release candidate for 1.4.0. Wire version unchanged; everything here is additive on the wire.
