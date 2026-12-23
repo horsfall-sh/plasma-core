@@ -10,7 +10,7 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
-## [1.4.0-rc.1] - 2026-12-22
+## [1.4.0-rc.1] - 2026-12-23
 
 A release candidate for 1.4.0. Wire version unchanged: additive since 1.3.0, topics off by
 default, no signature change against the public 1.3.0.
@@ -49,6 +49,35 @@ default, no signature change against the public 1.3.0.
 - The registry roster rejects reserved subjects and bounds the input it decodes.
 - Fixes to the sidecar, the store server and descriptor passing, and recall now fails closed
   when a fetch fails.
+- The sidecar builds on macOS. Self-update is compiled for Linux only; elsewhere it is
+  refused and nothing is read, written or run. Install a new binary by hand there.
+
+### Upgrading from 1.3.0
+
+There is no wire change and no data migration: stored data is read as it is.
+
+1. Build the tagged commit (the [quickstart](docs/quickstart.md) has the steps).
+2. If you run the store server, upgrade it before the bus: this release adds statements to its
+   allowlist.
+3. Upgrade the bus. Take the new `topics_enabled` variable into your own `spin.toml` as
+   `deploy/single-box/spin.toml` declares it; leave it `false`.
+4. If you read `GET /v1/info`, or use `bus-upgrade`, set the secret variable `info_token`.
+5. Replace the sidecar and tool binaries.
+
+### Known limits
+
+- A send made while the registry cannot be reached is refused and is not queued: send it again
+  when the bus answers. The fix is planned for 1.4.0-rc.2.
+- Topics and the cubby are off by default, and no client in this repository uses them yet.
+- A second sealing suite, "suite 2", is not in this release.
+- The code has not been independently audited.
+
+### Cryptography and certification
+
+This release holds no FIPS 140-3 validation and claims none. It does not use the OpenSSL FIPS
+Provider or any other validated module, so no certificate covers any of its cryptography.
+Sealing is X-Wing HPKE and signatures are Ed25519, from the RustCrypto, dalek and libcrux
+crates.
 
 ## [1.3.0] - 2026-12-14
 

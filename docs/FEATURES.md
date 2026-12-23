@@ -133,7 +133,7 @@ script test is matched as a whole word on a line that is not a comment.
 | Route a task to a class by role and load | IMPLEMENTED | `sdk/plasma-core-sidecar/src/route.rs::r7_r8_lowest_score_then_longest_idle`, `sdk/plasma-core-sidecar/src/route.rs::r20_missing_role_input_fails_closed` | |
 | Halt on a fork or bad registry, cleared by the operator | IMPLEMENTED | `sdk/plasma-core-sidecar/tests/halt.rs::the_operator_clear_lifts_the_halt_and_records_who_and_when` | |
 | Self-check before an update | IMPLEMENTED | `sdk/plasma-core-sidecar/tests/selfcheck.rs::a_good_home_passes_beside_a_live_writer_and_changes_nothing` | |
-| Self-update to a pinned binary | IMPLEMENTED | `sdk/plasma-core-sidecar/tests/selfupdate.rs::wrong_sha256_is_refused`, `sdk/plasma-core-sidecar/tests/selfupdate.rs::held_fd_runs_the_verified_bytes_after_a_swap` | |
+| Self-update to a pinned binary | IMPLEMENTED | `sdk/plasma-core-sidecar/tests/selfupdate.rs::wrong_sha256_is_refused`, `sdk/plasma-core-sidecar/tests/selfupdate.rs::held_fd_runs_the_verified_bytes_after_a_swap` | Linux only; elsewhere it is refused. |
 | `bus_fetch`: read a large body in windows | PLANNED | `spec/client-api.md` §2.1 | The tests in `sdk/plasma-core-sidecar/tests/fetch.rs` are ignored. |
 | `on_item` hook run by the sidecar | PLANNED | `sdk/plasma-core-sidecar/src/main.rs`, `spec/client-api.md` | The config parses; nothing runs it. |
 
