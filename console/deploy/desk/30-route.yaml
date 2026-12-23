@@ -1,0 +1,57 @@
+# The console's one route: to the desk, on the home network and the tailnet, and nowhere else.
+#
+# Apply this LAST (desk/README.md step 5), after the desk's log names the list it holds. It is
+# also the object the emergency step deletes and the undo applies again.
+#
+# The AuthorizationPolicy is the narrowing the reader's old route had (45-authorizationpolicy.yaml:
+# read its comments, they hold here word for word): a DENY at the ingress gateway for the desk's
+# host from every direct peer outside the two networks. It matches `ipBlocks`, the TCP peer, and
+# never a forwarded header. It is not the sign-in: the desk checks that itself, on every call.
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: plasma-core-desk-home-and-tailnet-only
+  namespace: istio-system
+  labels:
+    app.kubernetes.io/name: plasma-core-desk
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  selector:
+    matchLabels:
+      istio: ingressgateway
+  action: DENY
+  rules:
+    - from:
+        - source:
+            notIpBlocks:
+              - __HOME_CIDR__
+              - __TAILNET_CIDR__
+      to:
+        - operation:
+            hosts:
+              - __DESK_HOST__
+              - __DESK_HOST__:*
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: plasma-core-desk
+  namespace: istio-system
+  labels:
+    app.kubernetes.io/name: plasma-core-desk
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  hosts:
+    - __DESK_HOST__
+  gateways:
+    - __DESK_GATEWAY__
+  http:
+    - route:
+        - destination:
+            host: plasma-core-desk.plasma-core-dev.svc.cluster.local
+            port:
+              number: 8089
+      # The live feed is one long answer. No route timeout may cut it; the desk ends a stream
+      # itself when its sign-in ends.
+      timeout: 0s

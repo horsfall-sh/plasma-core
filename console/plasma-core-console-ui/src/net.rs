@@ -31,6 +31,11 @@ pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
         .map_err(|_| "could not read the body".to_string())?;
     let text = text_val.as_string().unwrap_or_default();
 
+    if resp.status() == 401 {
+        // Behind the sign-in desk this says one thing: the device's sign-in has ended. The
+        // reader itself never answers 401.
+        let _ = win.location().set_href("/desk/sign-in");
+    }
     if !resp.ok() {
         return Err(match serde_json::from_str::<ApiError>(&text) {
             Ok(e) => {

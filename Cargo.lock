@@ -2088,6 +2088,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "plasma-core-desk"
+version = "1.4.0-rc.2"
+dependencies = [
+ "hex",
+ "plasma-core-console",
+ "plasma-core-ossl-fips",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "plasma-core-fdpass"
 version = "1.4.0-rc.2"
 dependencies = [

@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* The desk's sign-in page. One column that fits a phone; nothing is loaded from elsewhere. */
+
+:root {
+  color-scheme: dark;
+  --ground: #101418;
+  --panel: #182028;
+  --line: #2c3844;
+  --text: #e6edf3;
+  --quiet: #9aa7b4;
+  --mark: #7cc4ff;
+  --warn: #f2c14e;
+  --bad: #ff8a80;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+main {
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+
+h1 {
+  font-size: 1.5rem;
+  margin: 0 0 0.5rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+  margin: 0 0 0.5rem;
+}
+
+h3 {
+  font-size: 0.95rem;
+  margin: 1rem 0 0.25rem;
+  color: var(--quiet);
+}
+
+section {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 1rem;
+  margin-top: 1rem;
+}
+
+p {
+  margin: 0.5rem 0;
+}
+
+.quiet {
+  color: var(--quiet);
+  font-size: 0.9rem;
+}
+
+.note {
+  border-left: 3px solid var(--warn);
+  padding: 0.25rem 0 0.25rem 0.75rem;
+  color: var(--warn);
+}
+
+.said {
+  min-height: 1.5rem;
+}
+
+.bad {
+  color: var(--bad);
+}
+
+button,
+.button {
+  display: inline-block;
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--mark);
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--mark);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+label {
+  display: block;
+  margin-bottom: 0.25rem;
+}
+
+input {
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--ground);
+  color: var(--text);
+  font: inherit;
+}
+
+.code {
+  font: 600 1.4rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.05em;
+  overflow-wrap: anywhere;
+}
+
+pre {
+  margin: 0.25rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--ground);
+  font: 0.85rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -70,6 +70,8 @@ version = "0.3.81"
 features = [
   "Window", "Document", "Element", "HtmlElement", "DomRect", "CssStyleDeclaration",
   "Request", "RequestInit", "Response", "Headers",
+  # After a 401 from the sign-in desk the page goes to the desk's sign-in page: src/net.rs.
+  "Location",
   "HtmlCanvasElement", "CanvasRenderingContext2d", "TextMetrics", "MouseEvent", "console",
   # The live feed (GET /api/live), opened by the page itself: src/first_view.rs.
   "EventSource", "MessageEvent", "Event", "EventTarget",

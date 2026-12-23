@@ -36,6 +36,13 @@ talk to the same read ops and both verify in the browser with the same
 the Leptos tree falsifiable — if a verdict differs between the two readers, one
 of them is wrong, and you can see it without a debugger.
 
+## The sign-in desk (slice 0)
+
+`plasma-core-desk` stands in front of the reader where the console has a route: passkey
+sign-in on a device that a signed device list names, then a pass-through of read calls. It is
+its own crate with its own page and README: [plasma-core-desk/README.md](plasma-core-desk/README.md).
+Without the desk the reader is what it was: bound to the loopback address, with no sign-in.
+
 ## Runbook
 
 ### 1. A local bus
@@ -65,6 +72,7 @@ produces an **unwitnessed** checkpoint on purpose — that is acceptance case 2.
 ```sh
 ./console/build.sh                 # builds web/verify.wasm, asserts zero imports
 ./console/build-ui.sh              # tests + fmt + clippy, then trunk-builds web-ui/ (needs trunk)
+                                   # --build-only: the trunk build alone, for a caller that ran the rest
 ./console/run-local.sh             # serve on 127.0.0.1:8099, log ~/plasma-core-local/console.log
 ```
 

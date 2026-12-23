@@ -135,6 +135,9 @@ async function api(path, opts) {
   }
   const r = await fetch(path, opts);
   const body = await r.json().catch(() => ({ code: 'proxy', detail: `HTTP ${r.status}` }));
+  // Behind the sign-in desk, 401 with this code says one thing: the device's sign-in has
+  // ended. The reader itself never answers 401.
+  if (r.status === 401 && body.code === 'sign_in') location.assign('/desk/sign-in');
   if (!r.ok) {
     const e = new Error(body.detail || `HTTP ${r.status}`);
     e.code = body.code;

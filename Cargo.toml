@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "console/plasma-core-console",
   "console/plasma-core-console-verify",
+  "console/plasma-core-desk",
   "core/plasma-core-core",
   "core/plasma-core-recall",
   "crypto/plasma-core-crypto",

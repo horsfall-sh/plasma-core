@@ -12,3 +12,6 @@ ENTROPY  console/export/plasma-core-console-export.html  # embedded gzip+base64 
 ENTROPY  core/plasma-core-core/src/call.rs  # the 64-char base64 alphabet constant, not a secret
 ENTROPY  proto/plasma-core-proto/src/checkpoint.rs  # the 64-char base64 alphabet constant, not a secret
 ENTROPY  proto/plasma-core-proto/examples/gen-proto-vectors.rs  # checkpoint head hash in the vector generator (a hash, test vector)
+ENTROPY  console/plasma-core-desk/src/fixtures.rs  # public halves of throwaway test keys, passkey answers and list signatures made for the tests; no private key is kept
+ENTROPY  console/plasma-core-desk/src/b64.rs  # the two 64-char base64 alphabet constants, not a secret
+NET-INTERNAL-HOST  console/deploy/desk/**  # Kubernetes service names of this package in their in-cluster DNS form, the same on every cluster, not a host of ours

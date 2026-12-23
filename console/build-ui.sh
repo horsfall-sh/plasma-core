@@ -14,8 +14,27 @@
 #
 # The UI is its own cargo workspace (see its Cargo.toml), so the root `cargo test` does not reach
 # it; the layout tests are run here, natively, with no browser.
+#
+# Usage: ./console/build-ui.sh [--build-only]
+#
+#   --build-only   only the trunk build and the boot.js step: no crate tests, no fmt, no clippy.
+#                  For a caller that has run those three already (the build service has a row
+#                  of its own for them) and for the image recipe. Without the switch nothing is
+#                  skipped. Any other argument stops the script, so that a misspelt switch
+#                  cannot quietly run the long form or the short one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+build_only=0
+for arg in "$@"; do
+  case "$arg" in
+    --build-only) build_only=1 ;;
+    *)
+      echo "build-ui: unknown argument: $arg (usage: build-ui.sh [--build-only])" >&2
+      exit 2
+      ;;
+  esac
+done
 UI=console/plasma-core-console-ui
 DIST=console/web-ui
 
@@ -33,12 +52,16 @@ command -v trunk >/dev/null || {
 # never makes a displayed time wrong.
 export CHRONO_TZ_TIMEZONE_FILTER='^America/New_York$'
 
-echo "== layout tests (native, no browser) =="
-cargo test --manifest-path "$UI/Cargo.toml"
+if [ "$build_only" -eq 1 ]; then
+  echo "== --build-only: layout tests, fmt and clippy are NOT run here =="
+else
+  echo "== layout tests (native, no browser) =="
+  cargo test --manifest-path "$UI/Cargo.toml"
 
-echo "== fmt + clippy =="
-cargo fmt --manifest-path "$UI/Cargo.toml" --all -- --check
-cargo clippy --manifest-path "$UI/Cargo.toml" --all-targets -- -D warnings
+  echo "== fmt + clippy =="
+  cargo fmt --manifest-path "$UI/Cargo.toml" --all -- --check
+  cargo clippy --manifest-path "$UI/Cargo.toml" --all-targets -- -D warnings
+fi
 
 echo "== trunk build (release) =="
 # Printed so a build log says what produced the wasm. Trunk fetches the wasm-bindgen CLI that

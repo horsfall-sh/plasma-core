@@ -15,7 +15,8 @@
 # more than it shows: the layout and the words of the first screen, not a live system.
 #
 # Exit: 0 both pictures written and the page passed; 1 the page was blank or showed an error
-# (the pictures are still written); 2 the run could not start.
+# (the pictures are still written, but the build service publishes them from a green row only:
+# on a red row read the log lines instead); 2 the run could not start.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Console: sign in</title>
+<link rel="stylesheet" href="/desk/sign-in.css">
+<script src="/desk/sign-in.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Console</h1>
+  <p id="list" class="quiet">Asking the desk for its device list.</p>
+  <p id="note" class="note" hidden></p>
+
+  <section id="sign-in">
+    <button id="go" type="button">Sign in with this device's passkey</button>
+    <p id="said" class="said" role="status" aria-live="polite"></p>
+    <p id="on" hidden><a id="next" class="button" href="/ui/">Go on to the console</a></p>
+  </section>
+
+  <section id="enrol">
+    <h2>A new device</h2>
+    <p class="quiet">This makes a passkey on this device and shows a code. Nothing opens until the
+      operator has compared the code on the Mac and signed a device list that names this key.</p>
+    <form id="enrol-form">
+      <label for="name">A name for this device</label>
+      <input id="name" name="name" type="text" required maxlength="32" pattern="[a-z0-9][a-z0-9\-]{0,31}"
+             autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="phone">
+      <p class="quiet">1 to 32 of a-z, 0-9 and -.</p>
+      <button id="make" type="submit">Make a passkey for this device</button>
+    </form>
+    <p id="enrol-said" class="said" role="status" aria-live="polite"></p>
+    <div id="enrolled" hidden>
+      <h3>The code of this device's key</h3>
+      <p id="code" class="code"></p>
+      <p>On the Mac, within half an hour:</p>
+      <pre id="command"></pre>
+      <p>The command shows the code again, computed from the key it fetched. Sign the list only
+        when the two codes are the same.</p>
+      <p id="synced" class="note" hidden>This passkey says it may be synced to the other devices of
+        its account. The list will show it as one key on several devices: removing it removes
+        all of them.</p>
+      <h3>The line this key would stand on the list with</h3>
+      <pre id="line"></pre>
+    </div>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,174 @@
+# The sign-in desk (slice 0): its install values, its one small volume, its Service and its
+# Deployment. Read desk/README.md first: this is a tier 2 change with a new route behind it.
+#
+# The desk holds no Secret and no bus identity. What it is installed with is public: the public
+# half of the key the device list must be signed with, and the lowest list number it may take.
+# Those two decide who can sign in, so the ConfigMap is immutable: a change is a delete and a
+# new apply under review, never an edit.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plasma-core-desk-install
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-desk
+    app.kubernetes.io/part-of: plasma-core
+immutable: true
+data:
+  # One line of an SSH public key file: the operator's list signing key.
+  signer.pub: |
+    __LIST_SIGNER__
+  # The number of the first signed list. The desk takes no list under it.
+  list-floor: "__LIST_FLOOR__"
+  origin: "https://__DESK_HOST__"
+  rp-id: "__DESK_HOST__"
+---
+# The highest list number the desk has accepted. It must survive the pod: without it a restart
+# would let an older signed list back in. Not a secret. 16Mi is the smallest size the storage
+# class may round up from; the file is a few bytes.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: plasma-core-desk-store
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-desk
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: plasma-core-desk
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-desk
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: plasma-core-desk
+  ports:
+    - name: http
+      port: 8089
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: plasma-core-desk
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-desk
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  # One desk. The cookie key and the pending enrolments live in its memory, and the volume is
+  # ReadWriteOnce: the old pod ends before the new one starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: plasma-core-desk
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: plasma-core-desk
+        app.kubernetes.io/part-of: plasma-core
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: desk
+          image: 192.0.2.10:5000/plasma-core/console@__CONSOLE_DIGEST__
+          command: ["/usr/local/bin/plasma-core-desk"]
+          args:
+            - serve
+            - --listen
+            - 0.0.0.0:8089
+            - --reader
+            - plasma-core-console.plasma-core-dev.svc.cluster.local:8088
+            - --origin
+            - $(DESK_ORIGIN)
+            - --rp-id
+            - $(DESK_RP_ID)
+            - --list
+            - /etc/plasma-core-desk/list
+            - --store
+            - /var/lib/plasma-core-desk
+            - --signer
+            - /etc/plasma-core-desk/install/signer.pub
+            - --list-floor
+            - $(DESK_LIST_FLOOR)
+          env:
+            - name: DESK_ORIGIN
+              valueFrom:
+                configMapKeyRef: { name: plasma-core-desk-install, key: origin }
+            - name: DESK_RP_ID
+              valueFrom:
+                configMapKeyRef: { name: plasma-core-desk-install, key: rp-id }
+            - name: DESK_LIST_FLOOR
+              valueFrom:
+                configMapKeyRef: { name: plasma-core-desk-install, key: list-floor }
+          ports:
+            - name: http
+              containerPort: 8089
+              protocol: TCP
+          # /desk/health needs no sign-in and never asks the reader, so a reader that is down
+          # does not take the sign-in page with it.
+          readinessProbe:
+            httpGet: { path: /desk/health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /desk/health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: install
+              mountPath: /etc/plasma-core-desk/install
+              readOnly: true
+            # The whole folder, never a subPath: a subPath mount does not follow a change of
+            # the ConfigMap, and the desk must see a new list without a restart.
+            - name: list
+              mountPath: /etc/plasma-core-desk/list
+              readOnly: true
+            - name: store
+              mountPath: /var/lib/plasma-core-desk
+      volumes:
+        - name: install
+          configMap:
+            name: plasma-core-desk-install
+            items:
+              - key: signer.pub
+                path: signer.pub
+        # optional: the desk starts with no list, lets nobody sign in, and says so on
+        # /desk/health and in its log. The list arrives as desk/README.md step 4 says.
+        - name: list
+          configMap:
+            name: plasma-core-desk-device-list
+            optional: true
+        - name: store
+          persistentVolumeClaim:
+            claimName: plasma-core-desk-store

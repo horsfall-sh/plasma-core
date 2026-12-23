@@ -8,7 +8,9 @@
 // Exit 0: both pictures written and the page passed every check below.
 // Exit 1: the page was blank, showed a failed read, ran over the side of the screen, had no
 //         font to draw with, or the browser reported an error. The pictures are written first
-//         whenever the page opened at all, so that a red row still shows what was on screen.
+//         whenever the page opened at all, which helps on a desk. The build service copies
+//         files out of a green row only, so on a red row the pictures are lost and the log
+//         lines (the header, the text on screen, what was wrong) are all there is to read.
 // Exit 2: the run could not start (no page build, a fixture with no answer in it, no browser).
 //
 // playwright-core is looked up the CommonJS way so that NODE_PATH is honoured; an `import`

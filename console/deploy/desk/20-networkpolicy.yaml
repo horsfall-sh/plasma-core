@@ -1,0 +1,89 @@
+# Who may talk to the desk, whom the desk may talk to, and the one new source the reader admits.
+#
+# NetworkPolicies add up: none of these takes anything away from a policy already on the
+# cluster. What this package removes is named in desk/README.md step 6, as commands.
+---
+# The desk is reached from the ingress gateway and from nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: plasma-core-desk-from-ingressgateway
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-desk
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: plasma-core-desk
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: istio-system
+          podSelector:
+            matchLabels:
+              istio: ingressgateway
+      ports:
+        - port: 8089
+          protocol: TCP
+---
+# The desk reaches the reader, and the cluster's DNS to find it. Nothing else: not the bus, not
+# the store, not the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: plasma-core-desk-egress
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-desk
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: plasma-core-desk
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: plasma-core-console
+      ports:
+        - port: 8088
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# The reader's policy change: the reader admits the desk.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: plasma-core-console-from-desk
+  namespace: plasma-core-dev
+  labels:
+    app.kubernetes.io/name: plasma-core-console
+    app.kubernetes.io/part-of: plasma-core
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: plasma-core-console
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: plasma-core-desk
+      ports:
+        - port: 8088
+          protocol: TCP
