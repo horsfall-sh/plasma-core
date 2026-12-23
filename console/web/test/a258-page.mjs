@@ -86,6 +86,34 @@ const tests = {
     }
   },
 
+  async 'T14: a panel that cannot be drawn says so in its place, and the refresh goes on'() {
+    // The Factory answer is made to fail on purpose: it carries no fold state, and the first
+    // thing every screen draws is its receipt from that state.
+    const pins = {
+      bus_id: 'bus', bus_url: 'http://bus', console_name: 'reader', ledger_pk: 'ab'.repeat(32),
+      checkpoint_keys: [], witness_keys: [], max_page: 256,
+    };
+    const health = { bus_url: 'http://bus', bus: 'ok', detail: null, ledger_size: 10, version: '0', started: 1 };
+    const page = loadPage(APP, {
+      '/api/factory': { status: 200, body: { index: null, refresh_error: null } },
+      '/api/health': { status: 200, body: health },
+    }, ['followOnce']);
+    page.state.pins = pins;
+    page.state.health = health;
+    page.state.tab = 'factory';
+    page.$('live').checked = true;
+    for (const round of [1, 2]) {
+      await page.followOnce();
+      const place = page.$('factory-banner');
+      assert.ok(place.textContent.includes('this panel could not be drawn'), `round ${round}: ${place.textContent}`);
+      assert.match(place.textContent, /at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/, 'the place says when');
+      assert.deepEqual(green(place), [], 'a panel that could not be drawn shows nothing green');
+      assert.deepEqual(page.asked, Array(round).fill(['/api/factory', '/api/health']).flat(),
+        `round ${round}: the health step did not run after the panel that failed`);
+    }
+    assert.ok(page.$('pins').textContent.includes('10 entries'), 'the health step drew what it read');
+  },
+
   async 'T15: a proof this page did not check is never green on the Subject screen'() {
     // The proof is served with one hash of its path changed. Nothing on this page checks a
     // proof, so right or wrong it may only read "served, not checked".

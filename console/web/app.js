@@ -2569,6 +2569,37 @@ function renderHistory() {
 
 /* ---- tabs and boot ------------------------------------------------------------------------ */
 
+/* A-258, finding 40: each panel is drawn on its own. A panel whose drawing throws says so in its
+   own place, with the time. Nothing after it is skipped: the other panels, the next refresh and
+   its health step all still run. (One fault in the Factory tables used to end the refresh
+   before its health step, with nothing on the page to say so.) */
+const PANEL_PLACE = {
+  overview: 'overview-banner',
+  security: 'security-banner',
+  calls: 'calls-banner',
+  run: 'run-banner',
+  spaces: 'spaces-banner',
+  factory: 'factory-banner',
+  reels: 'reels-banner',
+  asks: 'ask-list-banner',
+  ask: 'ask-banner',
+};
+
+async function drawPanel(panel, load) {
+  try {
+    await load();
+    return true;
+  } catch (e) {
+    banner(PANEL_PLACE[panel], 'bad', 'this panel could not be drawn', [
+      `at ${new Date().toISOString()}`,
+      'the fault is in this page, not in the ledger. The other panels and the refresh go on.',
+      'anything still shown in this panel is from an earlier drawing, or is not complete',
+      e && e.message ? e.message : String(e),
+    ]);
+    return false;
+  }
+}
+
 function selectTab(name) {
   state.tab = name;
   for (const b of $('tabs').querySelectorAll('button')) {
@@ -2577,14 +2608,14 @@ function selectTab(name) {
   for (const s of document.querySelectorAll('main section')) {
     s.hidden = s.id !== `tab-${name}`;
   }
-  if (name === 'overview' && !EXPORT) loadOverview();
-  if (name === 'security') loadSecurity();
-  if (name === 'calls') loadCalls();
-  if (name === 'run') loadRun();
-  if (name === 'spaces') loadSpaces();
-  if (name === 'factory') loadFactory();
-  if (name === 'reels' && !state.reels) loadReels();
-  if (name === 'ask' && !state.asks) loadAsks();
+  if (name === 'overview' && !EXPORT) drawPanel('overview', loadOverview);
+  if (name === 'security') drawPanel('security', loadSecurity);
+  if (name === 'calls') drawPanel('calls', loadCalls);
+  if (name === 'run') drawPanel('run', loadRun);
+  if (name === 'spaces') drawPanel('spaces', loadSpaces);
+  if (name === 'factory') drawPanel('factory', loadFactory);
+  if (name === 'reels' && !state.reels) drawPanel('reels', loadReels);
+  if (name === 'ask' && !state.asks) drawPanel('asks', loadAsks);
   renderPlaces();
 }
 
@@ -3326,31 +3357,35 @@ function saveReels(kind) {
 function startFollowing() {
   if (state.timer) clearInterval(state.timer);
   if (EXPORT) return;
-  state.timer = setInterval(async () => {
-    if (!$('live').checked || state.tab === 'envelope') return;
-    if (state.tab === 'overview') await loadOverview();
-    if (state.tab === 'security') await loadSecurity();
-    if (state.tab === 'calls') await loadCalls();
-    if (state.tab === 'run') await loadRun();
-    if (state.tab === 'spaces') await loadSpaces();
-    if (state.tab === 'factory') await loadFactory();
-    if (state.tab === 'ask') {
-      await loadAsks();
-      await loadAsk();
+  state.timer = setInterval(followOnce, 5000);
+}
+
+/* One refresh: the panel on show, then the health step. Each is on its own, so the health step
+   runs whatever the panel did (drawPanel above). */
+async function followOnce() {
+  if (!$('live').checked || state.tab === 'envelope') return;
+  if (state.tab === 'overview') await drawPanel('overview', loadOverview);
+  if (state.tab === 'security') await drawPanel('security', loadSecurity);
+  if (state.tab === 'calls') await drawPanel('calls', loadCalls);
+  if (state.tab === 'run') await drawPanel('run', loadRun);
+  if (state.tab === 'spaces') await drawPanel('spaces', loadSpaces);
+  if (state.tab === 'factory') await drawPanel('factory', loadFactory);
+  if (state.tab === 'ask') {
+    await drawPanel('asks', loadAsks);
+    await drawPanel('ask', loadAsk);
+  }
+  try {
+    const h = await api('/api/health');
+    const grew = state.health && h.ledger_size !== state.health.ledger_size;
+    state.health = h;
+    renderPins();
+    if (grew && h.ledger_size) {
+      const count = Math.min(Number($('count').value) || 256, state.pins.max_page);
+      const from = Math.max(0, h.ledger_size - count);
+      $('from').value = String(from);
+      await loadLedger(from, count);
     }
-    try {
-      const h = await api('/api/health');
-      const grew = state.health && h.ledger_size !== state.health.ledger_size;
-      state.health = h;
-      renderPins();
-      if (grew && h.ledger_size) {
-        const count = Math.min(Number($('count').value) || 256, state.pins.max_page);
-        const from = Math.max(0, h.ledger_size - count);
-        $('from').value = String(from);
-        await loadLedger(from, count);
-      }
-    } catch { /* a proxy that is briefly away is not an event worth painting */ }
-  }, 5000);
+  } catch { /* a proxy that is briefly away is not an event worth painting */ }
 }
 
 async function boot() {
