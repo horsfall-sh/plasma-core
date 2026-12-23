@@ -13,6 +13,7 @@ use wasm_bindgen::JsCast;
 
 use crate::draw;
 use crate::first_view::{self, First, FixedPlace};
+use crate::marks::{self, Mark};
 use crate::net::get_json;
 use crate::timeline::{self, ev_color};
 use crate::types::{Health, KeyPinJson, LedgerPage, Pins};
@@ -176,9 +177,11 @@ pub fn App() -> impl IntoView {
                 // learned, so a reader has to be told when that number is missing.
                 {move || health.with(|h| match h {
                     Some(h) => {
-                        let up = h.bus == "ok" || h.bus == "up";
+                        // What the reader served, not something this page checked: plain when
+                        // the bus is up, red when it is not, and never green.
+                        let chip = marks::served_bus(&h.bus).chip();
                         view! {
-                            <span class=move || if up { "chip ok" } else { "chip bad" }>
+                            <span class=chip title="as the reader served it; not checked by this page">
                                 "bus " {h.bus.clone()}
                             </span>
                         }
@@ -271,21 +274,27 @@ fn Verdict(
             </Show>
             {move || result.get().map(|r| {
                 let n = r.entries.len() as u64;
-                let sigs_ok = r.failed_count == 0 && r.verified_count == n && n > 0;
                 let cp = r.checkpoint.clone();
                 let head = r.head_hash_matches;
+                // Every colour in this strip is decided in `marks`, where each green has a
+                // test with a case that keeps it from going green.
+                let sigs_chip = marks::signatures(r.verified_count, r.failed_count, n).chip();
+                let chain = marks::chain(r.chain_ok, n);
+                let chain_chip = chain.chip();
+                let head_chip = marks::head(head).chip();
+                let cp_chip = marks::checkpoint(&cp).chip();
                 view! {
-                    <span class=move || if sigs_ok { "chip ok" } else { "chip bad" }>
+                    <span class=sigs_chip>
                         {r.verified_count.to_string()} "/" {n.to_string()} " signatures verified"
                     </span>
-                    <span class=move || if r.chain_ok { "chip ok" } else { "chip bad" }>
-                        {if r.chain_ok { "chain intact" } else { "CHAIN BROKEN" }}
+                    <span class=chain_chip>
+                        {match chain {
+                            Mark::Checked => "chain intact",
+                            Mark::Failed => "CHAIN BROKEN",
+                            Mark::Plain | Mark::Amber => "chain: no entry to check",
+                        }}
                     </span>
-                    <span class=move || match head {
-                        Some(true) => "chip ok",
-                        Some(false) => "chip bad",
-                        None => "chip",
-                    }>
+                    <span class=head_chip>
                         {match head {
                             Some(true) => "head matches".to_string(),
                             Some(false) => "HEAD MISMATCH".to_string(),
@@ -294,15 +303,7 @@ fn Verdict(
                     </span>
                     // Signed-by-the-thing-being-checked is not evidence. A checkpoint the bus
                     // signed itself is amber and says so; it is never green.
-                    <span class=move || if !cp.present {
-                        "chip"
-                    } else if cp.root_matches == Some(false) || cp.error.is_some() {
-                        "chip bad"
-                    } else if cp.witnessed {
-                        "chip ok"
-                    } else {
-                        "chip warn"
-                    }>
+                    <span class=cp_chip>
                         {if !cp.present {
                             "no checkpoint note".to_string()
                         } else if let Some(e) = cp.error.clone() {
@@ -517,8 +518,9 @@ fn row(e: EntryView, selected: RwSignal<Option<u64>>) -> impl IntoView {
         }
         bits.join(" · ")
     };
-    let verified = e.verified;
-    let prev_ok = e.prev_ok;
+    let sig = marks::entry_signature(e.verified);
+    let link = marks::link(e.prev_ok);
+    let (sig_cell, link_cell) = (sig.cell(), link.cell());
     let ts = e.ts.map(timeline::et_time).unwrap_or_else(|| "—".into());
     // Eastern on screen, and the full date plus the instant actually recorded in the tooltip:
     // an audit compares instants, and the ledger's instant is the UTC second, not a clock face.
@@ -542,20 +544,13 @@ fn row(e: EntryView, selected: RwSignal<Option<u64>>) -> impl IntoView {
             <td><span class="ev" style=format!("background:{}", ev_color(&ev))></span>{ev}</td>
             <td>{who}</td>
             <td class="mono">{msg}</td>
-            <td class=if verified { "ok" } else { "bad" }>
-                {if verified { "ok" } else { "FAILED" }}
-            </td>
+            <td class=sig_cell>{sig.word()}</td>
             // "not checked" is its own answer. The first entry of a partial page has nothing to
             // chain to, and claiming it is fine would be the exact lie this console exists against.
-            <td class=match prev_ok {
-                Some(true) => "ok",
-                Some(false) => "bad",
-                None => "muted",
-            }>
-                {match prev_ok {
-                    Some(true) => "ok",
-                    Some(false) => "BROKEN",
-                    None => "not checked",
+            <td class=link_cell>
+                {match link {
+                    Mark::Failed => "BROKEN",
+                    other => other.word(),
                 }}
             </td>
             <td class="muted">{detail}</td>
@@ -578,6 +573,8 @@ fn Checkpoint(result: RwSignal<Option<VerifyResult>>, pins: RwSignal<Option<Pins
                 }.into_any(),
                 Some(cp) => {
                     let rm = cp.root_matches;
+                    let seen_cell = marks::witnessed(cp.witnessed).cell();
+                    let roots_cell = marks::roots(rm).cell();
                     view! {
                         <dl class="kv">
                             <dt>"signed by"</dt>
@@ -587,7 +584,7 @@ fn Checkpoint(result: RwSignal<Option<VerifyResult>>, pins: RwSignal<Option<Pins
                                 cp.signers.join(", ")
                             }}</dd>
                             <dt>"witnessed"</dt>
-                            <dd class=if cp.witnessed { "ok" } else { "warn" }>
+                            <dd class=seen_cell>
                                 {if cp.witnessed {
                                     cp.witnesses.iter()
                                         .map(|w| format!("{} @{}", w.name, w.ts))
@@ -606,11 +603,7 @@ fn Checkpoint(result: RwSignal<Option<VerifyResult>>, pins: RwSignal<Option<Pins
                             <dt>"root (recomputed here)"</dt>
                             <dd class="mono">{cp.computed_root.clone().unwrap_or_default()}</dd>
                             <dt>"roots agree"</dt>
-                            <dd class=match rm {
-                                Some(true) => "ok",
-                                Some(false) => "bad",
-                                None => "muted",
-                            }>
+                            <dd class=roots_cell>
                                 {match rm {
                                     Some(true) => "yes — the Merkle root over the entries on this \
                                                    page equals the signed root",

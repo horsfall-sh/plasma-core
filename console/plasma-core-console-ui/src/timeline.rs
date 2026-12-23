@@ -14,6 +14,8 @@ use chrono::DateTime;
 use chrono_tz::Tz;
 use plasma_core_console_verify::EntryView;
 
+use crate::marks::{self, Mark};
+
 /// A row. One per actor, plus a bus lane for entries that have no actor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lane {
@@ -34,7 +36,22 @@ pub struct Node {
     /// `prev` matched the entry before it. `None` means NOT CHECKED (start of a partial page),
     /// which is drawn differently from `Some(false)` on purpose.
     pub prev_ok: Option<bool>,
-    pub tip: Vec<String>,
+    pub tip: Vec<TipLine>,
+}
+
+/// One line of the hover card, with the mark it is drawn in. The mark is set here, from what
+/// this page checked, and never read off the words, which hold text from the ledger.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TipLine {
+    pub text: String,
+    pub mark: Mark,
+}
+
+fn plain(text: String) -> TipLine {
+    TipLine {
+        text,
+        mark: Mark::Plain,
+    }
 }
 
 /// The chain link between two consecutive entries, drawn so a break is visible as a break.
@@ -76,7 +93,8 @@ pub fn ev_color(ev: &str) -> &'static str {
     match ev {
         "send" => "#6aa9ff",
         "deliver" => "#4fc3f7",
-        "ack" => "#5ad19a",
+        // Not green: on this page green means "checked here", and a kind is not a check.
+        "ack" => "#e8eef2",
         "nack" => "#ffb347",
         "lease_expired" => "#c0a3ff",
         "dead" => "#ff7b7b",
@@ -84,7 +102,7 @@ pub fn ev_color(ev: &str) -> &'static str {
         "deny" => "#ff6b6b",
         "deny_summary" => "#ff8e8e",
         "security" => "#ff4d9d",
-        "registry" => "#9ad14b",
+        "registry" => "#d4a373",
         "checkin" => "#8fa3b0",
         "checkpoint" => "#ffd166",
         _ => "#8fa3b0",
@@ -179,26 +197,32 @@ pub fn layout(entries: &[EntryView], checkpoint_size: Option<u64>, width: f64) -
         }
         used.push((x, lane_y));
 
-        let mut tip = vec![format!("#{}  {}", e.index, e.ev.as_deref().unwrap_or("?"))];
+        let mut tip = vec![plain(format!("#{}  {}", e.index, e.ev.as_deref().unwrap_or("?")))];
         if let Some(err) = &e.error {
-            tip.push(format!("ERROR: {err}"));
+            tip.push(TipLine {
+                text: format!("ERROR: {err}"),
+                mark: Mark::Failed,
+            });
         }
         if let Some(o) = &e.outcome {
-            tip.push(format!("outcome: {o}"));
+            tip.push(plain(format!("outcome: {o}")));
         }
         if let Some(p) = &e.peer {
-            tip.push(format!("peer: {p}"));
+            tip.push(plain(format!("peer: {p}")));
         }
         if let Some(m) = &e.msg {
-            tip.push(format!("msg: {}", short(m)));
+            tip.push(plain(format!("msg: {}", short(m))));
         }
         if !e.labels.is_empty() {
-            tip.push(format!("labels: {}", e.labels.join(", ")));
+            tip.push(plain(format!("labels: {}", e.labels.join(", "))));
         }
-        tip.push(match e.prev_ok {
-            Some(true) => "chain: prev matches".into(),
-            Some(false) => "chain: PREV DOES NOT MATCH".into(),
-            None => "chain: not checked".into(),
+        tip.push(TipLine {
+            text: match e.prev_ok {
+                Some(true) => "chain: prev matches".into(),
+                Some(false) => "chain: PREV DOES NOT MATCH".into(),
+                None => "chain: not checked".into(),
+            },
+            mark: marks::link(e.prev_ok),
         });
 
         out.nodes.push(Node {
@@ -368,6 +392,75 @@ mod tests {
             ev: Some(ev.into()),
             prev_ok: if index == 0 { None } else { Some(true) },
             ..Default::default()
+        }
+    }
+
+    /// T15: the hover card's colours come from what this page checked, never from the words.
+    /// Before this, a line that held "verified" or "chain ok" was drawn green, and those lines
+    /// hold text a sender wrote.
+    #[test]
+    fn t15_words_from_the_ledger_never_turn_a_hover_line_green() {
+        let mut forged = e(0, 100, "alice", "send");
+        forged.outcome = Some("verified".into());
+        forged.peer = Some("chain ok".into());
+        forged.msg = Some("verified".into());
+        forged.labels = vec!["verified".into(), "chain ok".into()];
+        let l = layout(&[forged], None, 800.0);
+        let tip = &l.nodes[0].tip;
+        assert!(
+            tip.iter().any(|line| line.text.contains("verified")),
+            "the words are shown"
+        );
+        assert!(
+            tip.iter().all(|line| line.mark != Mark::Checked),
+            "and none of them is green"
+        );
+
+        // A link this page did check is the one green line, and a broken one is red.
+        let l = layout(&[e(0, 100, "alice", "send"), e(1, 101, "bob", "deliver")], None, 800.0);
+        let green: Vec<&TipLine> = l.nodes[1]
+            .tip
+            .iter()
+            .filter(|line| line.mark == Mark::Checked)
+            .collect();
+        assert_eq!(green.len(), 1);
+        assert_eq!(green[0].text, "chain: prev matches");
+        let mut broken = e(1, 101, "bob", "deliver");
+        broken.prev_ok = Some(false);
+        let l = layout(&[e(0, 100, "alice", "send"), broken], None, 800.0);
+        let last = l.nodes[1].tip.last().unwrap();
+        assert_eq!(
+            (last.text.as_str(), last.mark),
+            ("chain: PREV DOES NOT MATCH", Mark::Failed)
+        );
+    }
+
+    /// T15: no kind of event is drawn in a green, known kind or not. Green is a colour whose
+    /// green part stands clear of both its red and its blue.
+    #[test]
+    fn t15_no_event_kind_is_drawn_green() {
+        let kinds = [
+            "send",
+            "deliver",
+            "ack",
+            "nack",
+            "lease_expired",
+            "dead",
+            "failover",
+            "deny",
+            "deny_summary",
+            "security",
+            "registry",
+            "checkin",
+            "checkpoint",
+            "a kind this build does not know",
+        ];
+        for kind in kinds {
+            let hex = ev_color(kind).trim_start_matches('#');
+            assert_eq!(hex.len(), 6, "{kind}: a six digit colour");
+            let part = |at: usize| i32::from_str_radix(&hex[at..at + 2], 16).unwrap();
+            let (r, g, b) = (part(0), part(2), part(4));
+            assert!(!(g > r + 30 && g > b + 30), "{kind} is drawn in a green: #{hex}");
         }
     }
 

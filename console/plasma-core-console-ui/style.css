@@ -30,9 +30,9 @@ header {
   background: #0c1116; position: sticky; top: 0; z-index: 5;
 }
 .brand { display: flex; align-items: center; gap: 10px; }
+/* Not green: the dot is an ornament, and green on this page means "checked here". */
 .brand .dot {
-  width: 9px; height: 9px; border-radius: 50%; background: var(--ok);
-  box-shadow: 0 0 10px var(--ok);
+  width: 9px; height: 9px; border-radius: 50%; background: var(--dim);
 }
 .brandr { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 

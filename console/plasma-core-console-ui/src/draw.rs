@@ -6,15 +6,17 @@
 //! covered by native unit tests, and the untestable part is reduced to fill/stroke calls.
 use web_sys::CanvasRenderingContext2d as Ctx;
 
+use crate::marks::{self, Mark};
 use crate::timeline::{LANE_H, Layout, Node, PAD_T, ev_color};
 
 const BG: &str = "#0f1419";
 const GRID: &str = "#1d2730";
 const INK: &str = "#c8d3da";
 const DIM: &str = "#7d8c97";
-const OK: &str = "#5ad19a";
-const BAD: &str = "#ff6b6b";
-const AMBER: &str = "#ffd166";
+// There is no green here: a green line or a green word comes from a `Mark`, and only a
+// checked one has it.
+const BAD: &str = marks::RED;
+const AMBER: &str = marks::AMBER;
 
 fn set_fill(c: &Ctx, color: &str) {
     c.set_fill_style_str(color);
@@ -92,25 +94,26 @@ pub fn draw(c: &Ctx, l: &Layout, band_label: &str, hover: Option<u64>) {
     // Chain links under the nodes. A break is drawn as a break, not as a red line that still
     // connects: Some(false) gets a visible gap, None gets a dash and never reads as agreement.
     for link in &l.links {
-        match link.ok {
-            Some(true) => {
-                set_stroke(c, "rgba(90,209,154,0.55)");
+        let mark = marks::link(link.ok);
+        match mark {
+            Mark::Checked => {
+                set_stroke(c, mark.stroke());
                 c.set_line_dash(&js_sys::Array::new()).ok();
                 c.set_line_width(1.5);
                 seg(c, link.from, link.to, 0.0);
             }
-            Some(false) => {
-                set_stroke(c, BAD);
+            Mark::Failed => {
+                set_stroke(c, mark.stroke());
                 c.set_line_dash(&js_sys::Array::new()).ok();
                 c.set_line_width(2.0);
                 seg(c, link.from, link.to, 7.0);
             }
-            None => {
+            Mark::Plain | Mark::Amber => {
                 let d = js_sys::Array::new();
                 d.push(&3.0.into());
                 d.push(&4.0.into());
                 c.set_line_dash(&d).ok();
-                set_stroke(c, "rgba(125,140,151,0.7)");
+                set_stroke(c, mark.stroke());
                 c.set_line_width(1.0);
                 seg(c, link.from, link.to, 0.0);
             }
@@ -199,7 +202,7 @@ fn tooltip(c: &Ctx, l: &Layout, n: &Node) {
     let lh = 15.0;
     let mut w: f64 = 60.0;
     for line in lines {
-        if let Ok(m) = c.measure_text(line) {
+        if let Ok(m) = c.measure_text(&line.text) {
             w = w.max(m.width() + 16.0);
         }
     }
@@ -222,16 +225,11 @@ fn tooltip(c: &Ctx, l: &Layout, n: &Node) {
     c.set_line_width(1.0);
     c.stroke_rect(x.floor() + 0.5, y.floor() + 0.5, w, h);
     for (i, line) in lines.iter().enumerate() {
-        let color = if line.contains("FAILED") || line.contains("broken") {
-            BAD
-        } else if line.contains("verified") || line.contains("chain ok") {
-            OK
-        } else if i == 0 {
-            INK
-        } else {
-            DIM
-        };
+        // The colour is the line's own mark, set where the line was made. It is never read
+        // off the words: a line carries text from the ledger, and a sender could have written
+        // "verified" into it.
+        let color = line.mark.ink().unwrap_or(if i == 0 { INK } else { DIM });
         set_fill(c, color);
-        let _ = c.fill_text(line, x + 8.0, y + 5.0 + i as f64 * lh + lh / 2.0);
+        let _ = c.fill_text(&line.text, x + 8.0, y + 5.0 + i as f64 * lh + lh / 2.0);
     }
 }
