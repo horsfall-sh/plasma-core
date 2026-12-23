@@ -12,6 +12,7 @@ use plasma_core_client::journal::InboxItem;
 use plasma_core_client::signer::{Error, KillPoint, RESYNC_BUS_AHEAD, RESYNC_BUS_BEHIND, SendOpts};
 use plasma_core_proto::Kind;
 use plasma_core_proto::message::{self as message, parse_envelope};
+use plasma_core_proto::registry::Body;
 use rig::*;
 
 /// Q4-04: once the step is persisted, nothing short of the bus's own refusal is an error. Here
@@ -1608,4 +1609,70 @@ fn a_held_send_is_dropped_after_a_day_and_reported() {
     assert_eq!(s.held[0].dropped.as_deref(), Some("held_expired"));
     let mut bob = signer(&w, "bob", 2);
     assert!(bodies(&mut bob).is_empty());
+}
+
+/// A suspend is temporary: nothing held is released or dropped under it, and it goes out after
+/// the reactivation.
+#[test]
+fn a_held_send_waits_out_a_suspend() {
+    let w = world("held-suspend");
+    let mut alice = signer(&w, "alice", 1);
+    w.link.knob.set(Knob::Down);
+    alice.send("bob", Kind::Fyi, b"kept", Default::default()).unwrap();
+    w.link.knob.set(Knob::Live);
+
+    let suspend = Body::Suspend { reason: "test".into() };
+    admin_ops(&w, "alice", vec![(suspend.clone(), T0 - 10)], 0);
+    alice.watch_self().unwrap();
+    assert!(alice.paused());
+    alice.tick();
+    assert!(alice.flush().is_err(), "a paused signer posts nothing");
+    let s = alice.summary().unwrap();
+    assert_eq!((s.held.len(), s.held[0].dropped.as_deref()), (1, None));
+
+    let reactivate = Body::Reactivate { reason: "test".into() };
+    admin_ops(&w, "alice", vec![(suspend, T0 - 10), (reactivate, T0 - 5)], 1);
+    alice.watch_self().unwrap();
+    assert!(!alice.paused());
+    assert_eq!(alice.flush().unwrap(), 1);
+    assert!(alice.summary().unwrap().held.is_empty());
+    let mut bob = signer(&w, "bob", 2);
+    assert_eq!(bodies(&mut bob), [b"kept".to_vec()]);
+}
+
+/// A release the bus answers with a passing fault, after the outbox row is made, is not noted as
+/// dropped: the row is pending and goes once, by `flush`.
+#[test]
+fn a_release_left_pending_is_not_called_dropped() {
+    for code in ["stale_ts", "identity_suspended"] {
+        let w = world("held-pending");
+        let mut alice = signer(&w, "alice", 1);
+        w.link.knob.set(Knob::Down);
+        alice.send("bob", Kind::Fyi, b"once", Default::default()).unwrap();
+        w.link.knob.set(Knob::ForceSend(code));
+        alice.flush().unwrap();
+        let s = alice.summary().unwrap();
+        assert_eq!((s.held.len(), s.queued_out), (0, 1), "{code}");
+        w.link.knob.set(Knob::Live);
+        // the self-watch finds no suspend on the chain and lifts the pause
+        alice.watch_self().unwrap();
+        assert_eq!(alice.flush().unwrap(), 1, "{code}");
+        let mut bob = signer(&w, "bob", 2);
+        assert_eq!(bodies(&mut bob), [b"once".to_vec()], "{code}");
+    }
+}
+
+/// A definite answer about the recipient does drop the send, and says why.
+#[test]
+fn a_held_send_to_a_revoked_recipient_is_dropped() {
+    let w = world("held-revoked");
+    let mut alice = signer(&w, "alice", 1);
+    w.link.knob.set(Knob::Down);
+    alice.send("bob", Kind::Fyi, b"never", Default::default()).unwrap();
+    w.link.knob.set(Knob::Live);
+    admin_revoke(&w, "bob", "test", T0 - 10);
+    alice.flush().unwrap();
+    let s = alice.summary().unwrap();
+    assert_eq!(s.held.len(), 1);
+    assert_eq!(s.held[0].dropped.as_deref(), Some("unknown_rkid"));
 }

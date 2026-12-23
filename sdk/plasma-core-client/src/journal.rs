@@ -1315,6 +1315,20 @@ impl Journal {
         Ok(())
     }
 
+    /// Sends held for a bus other than `bus_id` since `before` or longer: the plaintext goes and
+    /// the note says `held_expired`.
+    pub fn expire_held_elsewhere(&mut self, bus_id: &str, before: i64, now: i64) -> Result<(), Error> {
+        self.writable()?;
+        self.conn
+            .execute(
+                "UPDATE held SET body = NULL, refs = '', class = NULL, bct = NULL, dropped = 'held_expired',
+                 dropped_at = ?3 WHERE dropped IS NULL AND bus_id <> ?1 AND held <= ?2",
+                params![bus_id, before, now],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
     /// `(recipient, held since, code if dropped)` for every held send and drop note.
     pub fn held_notes(&self) -> Result<Vec<(String, i64, Option<String>)>, Error> {
         if !self.has_held_table()? {

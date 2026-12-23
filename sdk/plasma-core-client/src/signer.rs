@@ -227,12 +227,19 @@ fn transport_or_stale(e: &Error) -> bool {
     )
 }
 
-/// A release that met this is tried again later; anything else drops the held send.
-fn release_later(e: &Error) -> bool {
-    transport_or_stale(e)
-        || matches!(e, Error::Journal(_))
-        || matches!(e, Error::View(ViewError::Bus(bus::Error::Bus { code, .. })) | Error::Bus(bus::Error::Bus { code, .. })
-            if RETRY_CODES.contains(&code.as_str()))
+/// The answers about the recipient or the message that no later try changes: only these drop a
+/// send still held. Anything else keeps it, up to [`HELD_MAX_S`].
+fn never_goes(e: &Error) -> bool {
+    matches!(e, Error::NoKemKey(_) | Error::Proto(_) | Error::DeadlinePassed)
+}
+
+/// After the held row became an outbox row: the answers that leave that row failed, so the send
+/// is over and is noted as dropped. With any other the row may be pending and go by `flush`.
+fn outbox_failed(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Refused { .. } | Error::DeadlinePassed | Error::TxnAbandoned(_)
+    )
 }
 
 /// How long a send waits for its recipient's key before it is dropped and reported.
@@ -940,6 +947,11 @@ impl<L: BusLink> Signer<L> {
 
     fn send_once(&mut self, to: &str, kind: Kind, body: &[u8], opts: SendOpts) -> Result<SendReceipt, Error> {
         let now = self.now();
+        let mut opts = opts;
+        // `held_since` is this signer's own word on a release; a caller's is not sent
+        if self.releasing.is_none() {
+            opts.refs.retain(|(k, _)| k != HELD_SINCE);
+        }
         let holdable = opts.txn.is_none()
             && opts.reply_to.is_none()
             && matches!(kind, Kind::Request | Kind::Fyi | Kind::Urgent | Kind::Notice)
@@ -1224,8 +1236,13 @@ impl<L: BusLink> Signer<L> {
     fn release_held(&mut self, only: Option<&str>) -> Result<usize, Error> {
         let mut acked = 0;
         let mut waiting: Vec<String> = Vec::new();
+        // a bus this signer has left releases nothing, but the age limit still holds there
+        let now = self.now();
+        self.journal
+            .expire_held_elsewhere(&self.pins.bus_id, now - HELD_MAX_S, now)?;
         for h in self.journal.held_sends(&self.pins.bus_id)? {
-            if self.halted.is_some() {
+            // a suspend is temporary: what is held waits for the reactivation
+            if self.halted.is_some() || self.paused {
                 break;
             }
             if only.is_some_and(|to| to != h.rcpt) || waiting.contains(&h.rcpt) {
@@ -1261,8 +1278,16 @@ impl<L: BusLink> Signer<L> {
                 Err(e @ Error::Killed(_)) => return Err(e),
                 // a halt keeps the row: an operator decides, not this loop
                 Err(e) if self.halted.is_some() => return Err(e),
-                Err(e) if release_later(&e) => waiting.push(h.rcpt.clone()),
-                Err(e) => self.journal.drop_held(&h, &self.pins.bus_id, e.code(), now)?,
+                Err(e) => {
+                    let kept = self.journal.held_sends(&self.pins.bus_id)?.iter().any(|x| x.id == h.id);
+                    let over = if kept { never_goes(&e) } else { outbox_failed(&e) };
+                    if over {
+                        self.journal.drop_held(&h, &self.pins.bus_id, e.code(), now)?;
+                    } else {
+                        // nothing later to this recipient goes before it
+                        waiting.push(h.rcpt.clone());
+                    }
+                }
             }
         }
         Ok(acked)
@@ -2330,7 +2355,8 @@ impl<L: BusLink> Signer<L> {
         if code == "stale_ts" && allow_refresh {
             return self.refresh_and_post(s, now);
         }
-        if RETRY_CODES.contains(&code) {
+        // a suspend met while releasing: the row stays pending, as the send was promised to go
+        if RETRY_CODES.contains(&code) || (code == "identity_suspended" && self.releasing.is_some()) {
             return Ok(Posted::Queued { msg_id: s.msg_id });
         }
         self.journal.mark_failed(&s.msg_id, code, now)?;
