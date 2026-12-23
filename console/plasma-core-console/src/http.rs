@@ -293,30 +293,75 @@ fn write_response(stream: &mut TcpStream, res: &Response) {
     let _ = stream.flush();
 }
 
-/// Serve until the process is stopped. `handler` sees one request at a time.
-pub fn serve<F>(listener: TcpListener, handler: F) -> std::io::Result<()>
-where
-    F: FnMut(Request) -> Response,
-{
-    serve_within(listener, IO_TIMEOUT, handler)
+/// What a handler answers a request with.
+pub enum Reply<P> {
+    /// One whole response, after which the connection is closed: every route but a live one.
+    Whole(Response),
+    /// The connection stays open and carries server-sent events. `P` is this page's place in
+    /// whatever the host sends; the host is asked for the page's bytes with it from then on.
+    Events(P),
 }
 
-/// [`serve`], with the time one request may take in all.
-fn serve_within<F>(listener: TcpListener, within: Duration, mut handler: F) -> std::io::Result<()>
-where
-    F: FnMut(Request) -> Response,
-{
+/// What [`serve_events`] serves for: one request at a time and, between requests, the open
+/// event streams.
+pub trait Host<P> {
+    /// Answer one request.
+    fn answer(&mut self, req: Request) -> Reply<P>;
+    /// Called about once per [`Pace::every`] while a stream is open, before the streams are
+    /// asked what they are owed: the moment to look for news.
+    fn tick(&mut self);
+    /// The bytes one open stream is owed now, as whole server-sent events; empty when it is
+    /// owed nothing. The place is moved past what is returned.
+    fn frames(&mut self, place: &mut P) -> Vec<u8>;
+}
+
+/// The times one server keeps.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// One request in all, from its first byte to its last, and again for its answer.
+    pub within: Duration,
+    /// How often the open streams are looked at when nothing else happens.
+    pub every: Duration,
+    /// A stream that was sent nothing for this long is sent a comment, so that a connection
+    /// which has gone away is found out and nothing between closes a quiet one.
+    pub quiet: Duration,
+    /// A stream that is owed bytes and takes none for this long is closed.
+    pub stall: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace {
+            within: IO_TIMEOUT,
+            every: Duration::from_secs(1),
+            quiet: Duration::from_secs(15),
+            stall: Duration::from_secs(30),
+        }
+    }
+}
+
+/// How many event streams stay open at once. One more closes the oldest: its page, if it is
+/// still there, connects again with the last index it drew and misses nothing.
+pub const MAX_STREAMS: usize = 16;
+
+/// Serve until the process is stopped. NOT BUILT YET: this is the server as it was, one whole
+/// response per connection. A host that opens an event stream is answered 404, so the tests
+/// of the streams below fail until the next commit.
+pub fn serve_events<P, H: Host<P>>(listener: TcpListener, pace: Pace, mut host: H) -> std::io::Result<()> {
     for stream in listener.incoming() {
         let mut stream = match stream {
             Ok(s) => s,
             Err(_) => continue,
         };
-        let _ = stream.set_write_timeout(Some(within));
+        let _ = stream.set_write_timeout(Some(pace.within));
         // A fault while reading or answering one request ends that request, not the server.
-        // The handler's own state is the handler's to doubt afterwards: see `Refused::faults`.
-        let answered = catch_unwind(AssertUnwindSafe(|| read_request(&stream, within).map(&mut handler)));
+        // The host's own state is the host's to doubt afterwards: see `Refused::faults`.
+        let answered = catch_unwind(AssertUnwindSafe(|| {
+            read_request(&stream, pace.within).map(|req| host.answer(req))
+        }));
         let res = match answered {
-            Ok(Some(res)) => res,
+            Ok(Some(Reply::Whole(res))) => res,
+            Ok(Some(Reply::Events(_))) => Response::text(404, "no event stream here yet\n"),
             Ok(None) => {
                 BAD_REQUESTS.fetch_add(1, Ordering::Relaxed);
                 Response::text(400, "bad request\n")
@@ -329,6 +374,47 @@ where
         write_response(&mut stream, &res);
     }
     Ok(())
+}
+
+/// A handler of whole responses, as a host with no event stream.
+struct Plain<F>(F);
+
+impl<F> Host<()> for Plain<F>
+where
+    F: FnMut(Request) -> Response,
+{
+    fn answer(&mut self, req: Request) -> Reply<()> {
+        Reply::Whole((self.0)(req))
+    }
+
+    fn tick(&mut self) {}
+
+    fn frames(&mut self, _place: &mut ()) -> Vec<u8> {
+        Vec::new()
+    }
+}
+
+/// Serve until the process is stopped. `handler` sees one request at a time.
+pub fn serve<F>(listener: TcpListener, handler: F) -> std::io::Result<()>
+where
+    F: FnMut(Request) -> Response,
+{
+    serve_within(listener, IO_TIMEOUT, handler)
+}
+
+/// [`serve`], with the time one request may take in all.
+fn serve_within<F>(listener: TcpListener, within: Duration, handler: F) -> std::io::Result<()>
+where
+    F: FnMut(Request) -> Response,
+{
+    serve_events(
+        listener,
+        Pace {
+            within,
+            ..Pace::default()
+        },
+        Plain(handler),
+    )
 }
 
 #[cfg(test)]
@@ -470,5 +556,240 @@ mod tests {
             "want a 500 or a closed connection, got {got:?}"
         );
         assert_eq!(t12_send(addr, T12_GOOD), Some((200, started)));
+    }
+
+    // ---- event streams beside requests (A-258 section 6; T10 and T12 on the wire) ------------
+    //
+    // The host here counts. A test sets how far the count has come; a stream is sent, as
+    // events, every number from its place on.
+
+    use std::sync::Arc;
+
+    struct Numbers(Arc<AtomicU64>);
+
+    /// The place of a stream on `/flood`: it is owed [`FLOOD_BYTES`] at once, as one comment,
+    /// which is more than a connection takes unread.
+    const FLOOD: u64 = u64::MAX - 1;
+    const FLOOD_BYTES: usize = 64 << 20;
+
+    impl Host<u64> for Numbers {
+        fn answer(&mut self, req: Request) -> Reply<u64> {
+            match req.path.as_str() {
+                "/live" => Reply::Events(req.q_u64("after").map_or(0, |a| a + 1)),
+                "/flood" => Reply::Events(FLOOD),
+                _ => Reply::Whole(Response::text(200, "answered")),
+            }
+        }
+
+        fn tick(&mut self) {}
+
+        fn frames(&mut self, place: &mut u64) -> Vec<u8> {
+            if *place == 13 {
+                panic!("a fault while one stream is asked what it is owed");
+            }
+            if *place == FLOOD {
+                *place = u64::MAX;
+                let mut all = vec![b':'; FLOOD_BYTES];
+                all.extend_from_slice(b"\n\n");
+                return all;
+            }
+            let mut out = String::new();
+            while *place < self.0.load(Ordering::SeqCst) {
+                out.push_str(&format!("id: {place}\ndata: a number\n\n"));
+                *place += 1;
+            }
+            out.into_bytes()
+        }
+    }
+
+    fn quick() -> Pace {
+        Pace {
+            every: Duration::from_millis(10),
+            ..Pace::default()
+        }
+    }
+
+    fn numbers(pace: Pace) -> (SocketAddr, Arc<AtomicU64>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicU64::new(0));
+        let host = Numbers(count.clone());
+        std::thread::spawn(move || {
+            let _ = serve_events(listener, pace, host);
+        });
+        (addr, count)
+    }
+
+    /// Reads up to and with `end`, a byte at a time so that nothing after it is taken. A stream
+    /// that ends first, or says nothing for five seconds, fails the test.
+    fn read_until(s: &mut TcpStream, end: &str) -> String {
+        let mut got = Vec::new();
+        let mut one = [0u8; 1];
+        while !got.ends_with(end.as_bytes()) {
+            match s.read(&mut one) {
+                Ok(1) => got.push(one[0]),
+                other => panic!(
+                    "the stream ended or stalled ({other:?}) after {:?}",
+                    String::from_utf8_lossy(&got)
+                ),
+            }
+        }
+        String::from_utf8(got).unwrap()
+    }
+
+    /// Asks for `target` and reads the head of the answer.
+    fn open_stream(addr: SocketAddr, target: &str) -> (TcpStream, String) {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(format!("GET {target} HTTP/1.1\r\nHost: console\r\n\r\n").as_bytes())
+            .unwrap();
+        let head = read_until(&mut s, "\r\n\r\n");
+        (s, head)
+    }
+
+    /// An event stream on `target`: the head must say so.
+    fn live(addr: SocketAddr, target: &str) -> TcpStream {
+        let (s, head) = open_stream(addr, target);
+        assert!(head.starts_with("HTTP/1.1 200 "), "want an open stream, got {head:?}");
+        assert!(head.contains("\r\nContent-Type: text/event-stream\r\n"), "{head:?}");
+        assert!(!head.contains("Content-Length"), "a stream has no length: {head:?}");
+        s
+    }
+
+    /// The ids of the next `n` events that carry one.
+    fn next_ids(s: &mut TcpStream, n: usize) -> Vec<u64> {
+        let mut ids = Vec::new();
+        while ids.len() < n {
+            let event = read_until(s, "\n\n");
+            if let Some(id) = event.lines().find_map(|l| l.strip_prefix("id: ")) {
+                ids.push(id.parse().unwrap());
+            }
+        }
+        ids
+    }
+
+    /// Whether the server closed the stream, within the five seconds a read waits.
+    fn closed(s: &mut TcpStream) -> bool {
+        let mut rest = Vec::new();
+        s.read_to_end(&mut rest).is_ok()
+    }
+
+    #[test]
+    fn a_stream_is_sent_what_it_is_owed_as_it_comes_and_requests_are_answered_beside_it() {
+        let (addr, count) = numbers(quick());
+        count.store(3, Ordering::SeqCst);
+        let mut s = live(addr, "/live");
+        assert_eq!(next_ids(&mut s, 3), vec![0, 1, 2]);
+        // The stream is open and the one thread is not held by it.
+        assert_eq!(t12_send(addr, T12_GOOD), Some((200, "answered".to_string())));
+        count.store(5, Ordering::SeqCst);
+        assert_eq!(
+            next_ids(&mut s, 2),
+            vec![3, 4],
+            "what comes later arrives with no new request"
+        );
+    }
+
+    #[test]
+    fn a_stream_tells_the_page_to_come_back_after_one_second() {
+        let (addr, _count) = numbers(quick());
+        let mut s = live(addr, "/live");
+        assert_eq!(read_until(&mut s, "\n\n"), "retry: 1000\n\n");
+    }
+
+    /// T10 on the wire. The first connection is lost after the page drew number 3. The page
+    /// connects again naming 3 and is sent 4 to 8: none it had, none left out.
+    #[test]
+    fn t10_a_page_that_connects_again_is_sent_what_it_missed_and_nothing_twice() {
+        let (addr, count) = numbers(quick());
+        count.store(4, Ordering::SeqCst);
+        let mut first = live(addr, "/live");
+        assert_eq!(next_ids(&mut first, 4), vec![0, 1, 2, 3]);
+        drop(first);
+        count.store(9, Ordering::SeqCst);
+        let mut again = live(addr, "/live?after=3");
+        assert_eq!(next_ids(&mut again, 5), vec![4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_quiet_stream_is_sent_a_comment_so_a_dead_connection_is_found_out() {
+        let (addr, _count) = numbers(Pace {
+            quiet: Duration::from_millis(50),
+            ..quick()
+        });
+        let mut s = live(addr, "/live");
+        let got = read_until(&mut s, ": quiet\n\n");
+        assert!(!got.contains("id: "), "a comment is no event: {got:?}");
+    }
+
+    #[test]
+    fn one_stream_more_than_the_most_closes_the_oldest_and_the_rest_go_on() {
+        let (addr, count) = numbers(quick());
+        let mut all: Vec<TcpStream> = (0..=MAX_STREAMS).map(|_| live(addr, "/live")).collect();
+        assert!(closed(&mut all[0]), "the oldest stream is closed");
+        count.store(1, Ordering::SeqCst);
+        for s in &mut all[1..] {
+            assert_eq!(next_ids(s, 1), vec![0]);
+        }
+    }
+
+    #[test]
+    fn a_fault_while_one_stream_is_asked_closes_that_stream_only() {
+        let (addr, count) = numbers(quick());
+        let mut other = live(addr, "/live");
+        let mut faulty = live(addr, "/live?after=12");
+        assert!(closed(&mut faulty), "the stream whose asking failed is closed");
+        assert_eq!(t12_send(addr, T12_GOOD), Some((200, "answered".to_string())));
+        count.store(2, Ordering::SeqCst);
+        assert_eq!(next_ids(&mut other, 2), vec![0, 1]);
+    }
+
+    /// T12 with a stream open: a malformed request is refused, the next good one is answered,
+    /// and the stream goes on.
+    #[test]
+    fn t12_a_malformed_request_beside_an_open_stream_stops_neither() {
+        let (addr, count) = numbers(quick());
+        let mut s = live(addr, "/live");
+        let got = t12_send(addr, b"GET /live?after=100% HTTP/1.1\r\n\r\n");
+        assert!(
+            matches!(got, None | Some((400, _))),
+            "want a 400 or a closed connection, got {got:?}"
+        );
+        assert_eq!(t12_send(addr, T12_GOOD), Some((200, "answered".to_string())));
+        count.store(1, Ordering::SeqCst);
+        assert_eq!(next_ids(&mut s, 1), vec![0]);
+    }
+
+    #[test]
+    fn a_page_that_stops_reading_is_closed_and_holds_nobody_up() {
+        // One second of stall is allowed here. The page asks for a stream that owes it far
+        // more than a connection takes unread, and never reads it.
+        let stall = Duration::from_secs(1);
+        let (addr, count) = numbers(Pace { stall, ..quick() });
+        let mut deaf = TcpStream::connect(addr).unwrap();
+        deaf.write_all(b"GET /flood HTTP/1.1\r\nHost: console\r\n\r\n").unwrap();
+        let mut s = live(addr, "/live");
+        count.store(2, Ordering::SeqCst);
+        assert_eq!(
+            next_ids(&mut s, 2),
+            vec![0, 1],
+            "a page that reads is served while another does not"
+        );
+        assert_eq!(t12_send(addr, T12_GOOD), Some((200, "answered".to_string())));
+        // Well past the stall the server has closed the deaf page's connection. Reading it now
+        // reaches an end (or a reset) short of all it was owed, not a silence.
+        std::thread::sleep(3 * stall);
+        deaf.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut rest = Vec::new();
+        let end = deaf.read_to_end(&mut rest);
+        let silent = matches!(
+            &end,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+        );
+        assert!(!silent, "the page that stopped reading was never closed: {end:?}");
+        assert!(
+            rest.len() < FLOOD_BYTES,
+            "the connection took all {FLOOD_BYTES} bytes unread, so this showed nothing"
+        );
     }
 }

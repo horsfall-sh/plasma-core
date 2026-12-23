@@ -20,6 +20,7 @@ pub mod asks;
 pub mod calls;
 pub mod drift;
 pub mod factory;
+pub mod feed;
 pub mod flow;
 pub mod http;
 pub mod index;

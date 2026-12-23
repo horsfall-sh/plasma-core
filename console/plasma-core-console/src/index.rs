@@ -31,6 +31,7 @@ use crate::api::{ApiError, LedgerPage, MAX_PAGE, Pins};
 use crate::calls::{Calls, CallsView, Comparison, OptionsRefused, Run};
 use crate::drift::{Drift, DriftView};
 use crate::factory::{Depths, Factory, FactoryView, Fault};
+use crate::feed::Feed;
 use crate::flow::{Flow, FlowView};
 use crate::week::{Handle, Week, WeeksView};
 use plasma_core_console_verify::{EntryView, UNKNOWN_KIND, VerifyRequest, VerifyResult};
@@ -2020,6 +2021,9 @@ pub struct Live {
     again: Option<Index>,
     /// How many times the ledger was found changed behind a fold since this console started.
     changes: u64,
+    /// What the fold on show took, entry by entry, for the pages open on `/api/live`. It is
+    /// told of a change at once and of the new fold when that has taken over.
+    pub feed: Feed,
 }
 
 /// At most this many pages per request: a cold start against a long ledger answers with
@@ -4128,5 +4132,123 @@ mod tests {
                 .doubts
                 .is_empty()
         );
+    }
+
+    // ---- /api/live (A-258 section 6): the fold tells the feed what it took --------------------
+
+    /// The kind of each event in `frames`, and for an entry its id.
+    fn live_events(frames: &str) -> Vec<(String, Option<u64>)> {
+        frames
+            .split("\n\n")
+            .filter(|f| !f.is_empty())
+            .map(|f| {
+                let field = |name: &str| f.lines().find_map(|l| l.strip_prefix(name)).map(str::to_string);
+                (
+                    field("event: ").expect("every event names its kind"),
+                    field("id: ").map(|id| id.parse().unwrap()),
+                )
+            })
+            .collect()
+    }
+
+    fn live_entry(index: u64) -> (String, Option<u64>) {
+        ("entry".to_string(), Some(index))
+    }
+
+    /// T10, at the fold. What a refresh folds is what an open page is sent, each entry once,
+    /// under its ledger index; a refresh that folds nothing sends nothing.
+    #[test]
+    fn t10_what_a_refresh_folds_is_what_the_feed_sends_once() {
+        let mut live = t13_ten_folded();
+        let mut page = live.feed.open(Some(6));
+        assert_eq!(
+            live_events(&live.feed.frames(&mut page)),
+            vec![live_entry(7), live_entry(8), live_entry(9)]
+        );
+
+        let bus = FakeBus::new(t13_ledger("ann", 13));
+        refresh(&mut live, &bus).unwrap();
+        assert_eq!(
+            live_events(&live.feed.frames(&mut page)),
+            vec![live_entry(10), live_entry(11), live_entry(12)]
+        );
+        refresh(&mut live, &bus).unwrap();
+        assert_eq!(live.feed.frames(&mut page), "", "nothing new, nothing sent");
+    }
+
+    #[test]
+    fn t10_a_cold_start_over_many_pages_feeds_every_entry_in_order() {
+        let n = 3 * MAX_PAGE + 7;
+        let bus = FakeBus::new(t13_ledger("ann", n));
+        let mut live = Live::default();
+        let mut page = live.feed.open(None);
+        refresh(&mut live, &bus).unwrap();
+        assert_eq!(live.index.state().behind, 0);
+        // The page named no index and the ledger is not empty: it is told where the head is.
+        assert_eq!(
+            live_events(&live.feed.frames(&mut page)),
+            vec![("reload".to_string(), Some(n - 1))]
+        );
+        let mut from_five = live.feed.open(Some(4));
+        let mut got = Vec::new();
+        loop {
+            let frames = live.feed.frames(&mut from_five);
+            if frames.is_empty() {
+                break;
+            }
+            got.extend(live_events(&frames));
+        }
+        assert_eq!(got, (5..n).map(live_entry).collect::<Vec<_>>());
+    }
+
+    /// T13, at the fold. The refresh that meets the change sends the doubt, as an event of its
+    /// own; no entry of the changed ledger is sent as if it followed the old one; and when the
+    /// new fold has taken over the page is told to reload, and entries follow from there.
+    #[test]
+    fn t13_the_refresh_that_meets_a_change_sends_a_doubt_and_the_new_fold_a_reload() {
+        let mut live = t13_ten_folded();
+        let mut page = live.feed.open(Some(9));
+        assert_eq!(live.feed.frames(&mut page), "");
+
+        let bus = FakeBus::new(t13_ledger("bea", 12));
+        let _ = refresh(&mut live, &bus);
+        let frames = live.feed.frames(&mut page);
+        assert_eq!(live_events(&frames), vec![("doubt".to_string(), None)], "{frames}");
+        assert!(frames.contains(crate::feed::DOUBT), "{frames}");
+
+        let mut after = Vec::new();
+        for _ in 0..4 {
+            let _ = refresh(&mut live, &bus);
+            after.extend(live_events(&live.feed.frames(&mut page)));
+        }
+        assert_eq!(
+            after,
+            vec![("reload".to_string(), Some(11))],
+            "one reload once the new fold has read the changed ledger, and no entry before it"
+        );
+        assert!(
+            live.index.state().doubts().is_empty(),
+            "the fold on show is the new one"
+        );
+
+        let bus = FakeBus::new(t13_ledger("bea", 14));
+        refresh(&mut live, &bus).unwrap();
+        assert_eq!(
+            live_events(&live.feed.frames(&mut page)),
+            vec![live_entry(12), live_entry(13)]
+        );
+    }
+
+    #[test]
+    fn t13_every_kind_of_change_reaches_an_open_page_as_a_doubt() {
+        for changed in [t13_ledger("ann", 5), t13_ledger("bea", 12), t13_ledger("bea", 10)] {
+            let mut live = t13_ten_folded();
+            let mut page = live.feed.open(Some(9));
+            let _ = refresh(&mut live, &FakeBus::new(changed));
+            assert_eq!(
+                live_events(&live.feed.frames(&mut page)),
+                vec![("doubt".to_string(), None)]
+            );
+        }
     }
 }
