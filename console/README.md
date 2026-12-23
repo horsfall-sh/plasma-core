@@ -243,6 +243,22 @@ shared libraries nor **any font** (text renders as blank boxes, which looks
 like a broken page and is not). `scripts/` is not the place for that setup; it
 is environment-specific and lives in the session record instead.
 
+### The first screen, in two sizes
+
+`./console/shots.sh [out-folder]` draws the first screen of the `/ui/` page at 390×844
+(phone) and 1440×900 (desk) and writes `first-screen-390x844.png` and
+`first-screen-1440x900.png`. It needs a page build in `console/web-ui`, node,
+`playwright-core` on `NODE_PATH` and a headless Chromium with a font; it builds nothing and
+opens no connection beyond 127.0.0.1.
+
+**No bus and no reader run for these two pictures.** `shots/stand-in.mjs` serves the built
+page under the reader's own response headers, with recorded answers behind it: the reader's
+pinned overview and security answers (`web/test/fixtures/served`) and five hand-written files
+(`shots/answers`, with a note on each). The ledger it serves is empty, so the header reads "no
+entry to check" and nothing on the picture is drawn as checked. They show the layout and the
+words of the first screen in both sizes, and they fail the run if the page is blank, shows a
+failed read, runs over the side of the screen or has no font to draw with.
+
 ## Dependencies
 
 The bus-facing crates add **no new third-party crate**: `plasma-core-console` is std

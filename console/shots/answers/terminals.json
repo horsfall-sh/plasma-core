@@ -1,0 +1,6 @@
+{
+  "terminals": [
+    { "name": "kyle", "url": "https://terminal.invalid/kyle" },
+    { "name": "quinn", "url": "https://terminal.invalid/quinn" }
+  ]
+}

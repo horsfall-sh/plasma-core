@@ -171,6 +171,9 @@ git ls-files -z '*.sh' | xargs -0 -n1 bash -n
 # pass: a glob that matches nothing must not turn the gate silently green.
 gate "console web: syntax"
 node --check console/web/app.js
+# The picture scripts run only where a browser is (console/shots.sh). Here they must parse.
+node --check console/shots/stand-in.mjs
+node --check console/shots/shots.mjs
 gate "console web: tests"
 web_tests=(console/web/test/*.mjs)
 [ -e "${web_tests[0]}" ] || { echo "ci: no tests in console/web/test" >&2; false; }

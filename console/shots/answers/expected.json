@@ -1,0 +1,11 @@
+{
+  "configured": true,
+  "source": "stand-in",
+  "expected": [
+    { "name": "kyle", "note": "" },
+    { "name": "quinn", "note": "" },
+    { "name": "rachel", "note": "" },
+    { "name": "sara", "note": "" }
+  ],
+  "skipped": 0
+}

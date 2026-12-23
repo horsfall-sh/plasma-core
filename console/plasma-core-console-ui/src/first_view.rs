@@ -293,7 +293,7 @@ pub fn First(screen: Screen) -> impl IntoView {
                 let class = counted_class(screen, "fs-sentence");
                 view! { <p class=class>{s.text}</p> }
             }}
-            {move || screen.views.with(|v| v.overview.failure()).map(|why| view! { <p class="st-bad">{why}</p> })}
+            {move || screen.views.with(|v| v.overview.failure()).map(|why| view! { <p class="st-bad fs-failed">{why}</p> })}
 
             <div class="fs-pane">
                 {heading(screen, "Needs you", true)}
@@ -372,13 +372,13 @@ pub fn First(screen: Screen) -> impl IntoView {
                     screen
                         .views
                         .with(|v| v.expected.failure())
-                        .map(|why| view! { <p class="st-bad">"The roster: " {why}</p> })
+                        .map(|why| view! { <p class="st-bad fs-failed">"The roster: " {why}</p> })
                 }}
                 {move || {
                     screen
                         .views
                         .with(|v| v.terminals.failure())
-                        .map(|why| view! { <p class="st-bad">"The terminals: " {why}</p> })
+                        .map(|why| view! { <p class="st-bad fs-failed">"The terminals: " {why}</p> })
                 }}
             </div>
 
@@ -400,7 +400,7 @@ pub fn First(screen: Screen) -> impl IntoView {
                     screen
                         .follow
                         .with(|f| f.fault().map(str::to_string))
-                        .map(|said| view! { <p class="st-bad">{said}</p> })
+                        .map(|said| view! { <p class="st-bad fs-failed">{said}</p> })
                 }}
                 {move || {
                     let ids = screen.ids.get();
@@ -455,7 +455,7 @@ pub fn First(screen: Screen) -> impl IntoView {
                     }}
                 </h2>
                 {move || {
-                    screen.views.with(|v| v.security.failure()).map(|why| view! { <p class="st-bad">{why}</p> })
+                    screen.views.with(|v| v.security.failure()).map(|why| view! { <p class="st-bad fs-failed">{why}</p> })
                 }}
                 {move || {
                     let lines = both(screen, first::refusals);
