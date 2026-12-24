@@ -297,7 +297,8 @@ const tests = {
   },
 
   async 'the install steps name the namespace the desk runs in'() {
-    assert.doesNotMatch(INSTALL, /-n plasma-core-dev\b/);
+    // Only a kubectl step counts: the text also names a grep for the example namespace.
+    assert.doesNotMatch(INSTALL, /kubectl -n plasma-core-dev\b/);
     assert.match(INSTALL, /-n plasma-trial create configmap plasma-core-desk-device-list/);
   },
 
