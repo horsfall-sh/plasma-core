@@ -238,7 +238,19 @@ fn need(look: Look, counted: bool, text: String) -> Need {
     Need { text, look, counted }
 }
 
-/// What needs the operator, from the ledger alone. Empty reads "Nothing needs you".
+/// What the "Needs you" pane says when [`needs`] is empty. "Nothing needs you" is a statement
+/// about the bus, so it is said only with an overview that was read. Before the reader has
+/// answered, and after an answer that did not come or could not be read, the page does not
+/// know, and says that in grey.
+pub fn needs_empty(v: &Views) -> (Look, &'static str) {
+    match &v.overview {
+        Panel::Ready(_) => (Look::Plain, "Nothing needs you"),
+        Panel::Waiting => (Look::Grey, "Not known yet: the reader has not answered"),
+        Panel::Failed { .. } => (Look::Grey, "Not known: the reader's answer could not be read"),
+    }
+}
+
+/// What needs the operator, from the ledger alone. Empty reads what [`needs_empty`] says.
 pub fn needs(v: &Views, f: &Follow) -> Vec<Need> {
     let mut out = Vec::new();
     if let Some(d) = doubt(v, f) {
@@ -337,7 +349,8 @@ fn sentence_case(s: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
     pub name: String,
-    /// The state light's word: `stuck`, `mail waiting`, `active`, `quiet`, `never seen`.
+    /// The state light's word: `stuck`, `mail waiting`, `active`, `quiet`, `never seen`,
+    /// `not sent`.
     pub light: &'static str,
     pub look: Look,
     /// The state in a sentence.
@@ -392,6 +405,10 @@ pub fn cards(v: &Views) -> Vec<Card> {
     names.extend(o.stuck.rows.iter().map(|s| s.name.as_str()));
 
     let seen: BTreeMap<&str, i64> = o.last_activity.rows.iter().map(|s| (s.name.as_str(), s.last)).collect();
+    // The reader sends the last time of its most recent agents only, and the total beside
+    // them. When the total is larger, a name with no time may be one of those left out.
+    let sent = o.last_activity.rows.len() as u64;
+    let cut = o.last_activity.total > sent;
     let terminals: BTreeMap<&str, &str> = v
         .terminals
         .ready()
@@ -405,8 +422,12 @@ pub fn cards(v: &Views) -> Vec<Card> {
             let waiting = o.waiting.rows.iter().find(|w| w.name == name);
             let last = seen.get(name).copied().or(waiting.and_then(|w| w.last));
             let recent = last.is_some_and(|l| o.now - l <= ACTIVE_WINDOW);
+            // No time for this name, and the reader left agents out: the page was not told
+            // when it was last on the bus. That is not "never".
+            let not_sent = last.is_none() && cut;
             let seen = match last {
                 Some(l) => format!("last on the bus {} ago, {}", age(o.now - l), et_time(l)),
+                None if not_sent => "last time on the bus not sent by the reader".to_string(),
                 None => "never on the bus, as far as the reader has read".to_string(),
             };
             let (light, look, line) = if !stuck.is_empty() {
@@ -432,6 +453,15 @@ pub fn cards(v: &Views) -> Vec<Card> {
                     "quiet",
                     Look::Grey,
                     "nothing from it on the bus in the last 15 minutes".to_string(),
+                )
+            } else if not_sent {
+                (
+                    "not sent",
+                    Look::Grey,
+                    format!(
+                        "the reader sent the last time of {} only, and this one is not among them",
+                        count(sent, "agent")
+                    ),
                 )
             } else {
                 ("never seen", Look::Grey, "expected, and not seen".to_string())
@@ -917,6 +947,33 @@ mod tests {
         assert!(needs(&v, &open()).is_empty());
     }
 
+    /// Review finding 1: an empty list is "Nothing needs you" only when the overview was
+    /// read. While it is still being read, and after a read that failed, the list is empty
+    /// because nothing is known.
+    #[test]
+    fn nothing_needs_you_is_said_only_with_an_overview_that_was_read() {
+        let f = open();
+        let waiting = Views::default();
+        assert!(needs(&waiting, &f).is_empty());
+        assert_eq!(
+            needs_empty(&waiting),
+            (Look::Grey, "Not known yet: the reader has not answered")
+        );
+        let failed = Views {
+            overview: Panel::Failed {
+                why: "HTTP 502".to_string(),
+                at: "14:57:00 EST".to_string(),
+            },
+            ..Default::default()
+        };
+        assert!(needs(&failed, &f).is_empty());
+        assert_eq!(
+            needs_empty(&failed),
+            (Look::Grey, "Not known: the reader's answer could not be read")
+        );
+        assert_eq!(needs_empty(&views(overview())), (Look::Plain, "Nothing needs you"));
+    }
+
     #[test]
     fn the_sentence_says_when_it_has_nothing_to_count() {
         let f = open();
@@ -1029,6 +1086,40 @@ mod tests {
         assert_eq!(cards[2].terminal.as_deref(), Some("https://terminal.example/builder/"));
         assert_eq!(cards[3].seen, "never on the bus, as far as the reader has read");
         assert!(cards[2].seen.starts_with("last on the bus 1 minute ago, "));
+    }
+
+    /// Review finding 3: the reader sends the last time of its most recent agents only. A
+    /// roster agent outside them is not "never on the bus": the page was not told, and says
+    /// that. With every agent's time sent, a name with no time is "never seen", as before.
+    #[test]
+    fn an_agent_outside_the_rows_the_reader_sent_is_not_called_never_seen() {
+        let roster = Panel::Ready(Expected {
+            configured: true,
+            expected: vec![ExpectedName {
+                name: "scribe".to_string(),
+            }],
+        });
+        let mut o = overview();
+        o.last_activity.total = 14;
+        let mut v = views(o);
+        v.expected = roster.clone();
+        let all = cards(&v);
+        let scribe = all.iter().find(|c| c.name == "scribe").unwrap();
+        assert_eq!(scribe.light, "not sent");
+        assert_eq!(scribe.look, Look::Grey);
+        assert_eq!(
+            scribe.line,
+            "the reader sent the last time of 3 agents only, and this one is not among them"
+        );
+        assert_eq!(scribe.seen, "last time on the bus not sent by the reader");
+        assert!(!scribe.active);
+
+        let mut v = views(overview());
+        v.expected = roster;
+        let all = cards(&v);
+        let scribe = all.iter().find(|c| c.name == "scribe").unwrap();
+        assert_eq!(scribe.light, "never seen");
+        assert_eq!(scribe.seen, "never on the bus, as far as the reader has read");
     }
 
     #[test]

@@ -280,7 +280,10 @@ fn Verdict(
                 // Every colour in this strip is decided in `marks`, where each green has a
                 // test with a case that keeps it from going green.
                 let sigs_chip = marks::signatures(r.verified_count, r.failed_count, n).chip();
-                let chain = marks::chain(r.chain_ok, n);
+                // "chain intact" needs a link that was followed here: the count of entries whose
+                // link was compared, not the count of entries.
+                let links = r.entries.iter().filter(|e| e.prev_ok.is_some()).count() as u64;
+                let chain = marks::chain(r.chain_ok, n, links);
                 let chain_chip = chain.chip();
                 let head_chip = marks::head(head).chip();
                 let cp_chip = marks::checkpoint(&cp).chip();
@@ -289,11 +292,7 @@ fn Verdict(
                         {r.verified_count.to_string()} "/" {n.to_string()} " signatures verified"
                     </span>
                     <span class=chain_chip>
-                        {match chain {
-                            Mark::Checked => "chain intact",
-                            Mark::Failed => "CHAIN BROKEN",
-                            Mark::Plain | Mark::Amber => "chain: no entry to check",
-                        }}
+                        {chain.chain_words(n)}
                     </span>
                     <span class=head_chip>
                         {match head {

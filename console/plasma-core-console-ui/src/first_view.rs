@@ -300,7 +300,9 @@ pub fn First(screen: Screen) -> impl IntoView {
                 {move || {
                     let needs = both(screen, first::needs);
                     if needs.is_empty() {
-                        view! { <p class="st-plain">"Nothing needs you"</p> }.into_any()
+                        let (look, said) = screen.views.with(first::needs_empty);
+                        let class = look.class();
+                        view! { <p class=class>{said}</p> }.into_any()
                     } else {
                         view! {
                             <ul class="needs">

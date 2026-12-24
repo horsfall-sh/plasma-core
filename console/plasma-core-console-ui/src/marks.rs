@@ -71,6 +71,17 @@ impl Mark {
         }
     }
 
+    /// The words in the chain's chip, for the mark [`chain`] gave a page of `entries` entries.
+    /// A page that followed no link says that, and not that it had no entry.
+    pub fn chain_words(self, entries: u64) -> &'static str {
+        match self {
+            Mark::Checked => "chain intact",
+            Mark::Failed => "CHAIN BROKEN",
+            Mark::Plain | Mark::Amber if entries == 0 => "chain: no entry to check",
+            Mark::Plain | Mark::Amber => "chain: no link followed on this page",
+        }
+    }
+
     /// The colour of a line on the canvas.
     pub fn stroke(self) -> &'static str {
         match self {
@@ -130,15 +141,20 @@ pub fn signatures(verified: u64, failed: u64, entries: u64) -> Mark {
     }
 }
 
-/// "chain intact": green only when this page followed the links of at least one entry and they
-/// held. A page with no entry has no link, so it is plain.
-pub fn chain(chain_ok: bool, entries: u64) -> Mark {
+/// "chain intact": green only when this page followed at least one link and every link it
+/// followed held. `links` is the number of entries whose link to the entry before them was
+/// compared on this page, which is not the number of entries: a page that does not start at
+/// entry 0 has nothing to compare its first entry's link with. A page of one such entry
+/// followed no link, so it is plain, like a page with no entry.
+pub fn chain(chain_ok: bool, entries: u64, links: u64) -> Mark {
     if entries == 0 {
         Mark::Plain
-    } else if chain_ok {
-        Mark::Checked
-    } else {
+    } else if !chain_ok {
         Mark::Failed
+    } else if links == 0 {
+        Mark::Plain
+    } else {
+        Mark::Checked
     }
 }
 
@@ -224,7 +240,16 @@ mod tests {
                     signatures(3, 1, 3),
                 ],
             ),
-            "chain" => (chain(true, 3), vec![chain(false, 3), chain(true, 0)]),
+            "chain" => (
+                chain(true, 3, 2),
+                vec![
+                    chain(false, 3, 2),
+                    chain(true, 0, 0),
+                    chain(true, 1, 0),
+                    chain(true, 3, 0),
+                    chain(false, 1, 0),
+                ],
+            ),
             "head" => (head(Some(true)), vec![head(Some(false)), head(None)]),
             "checkpoint" => (
                 checkpoint(&note(true, true, Some(true), None)),
@@ -253,6 +278,23 @@ mod tests {
                 assert_ne!(mark, Mark::Checked, "{name}: green on a case that was not checked");
             }
         }
+    }
+
+    /// A page that holds one entry and does not start at entry 0 followed no link. It is not
+    /// "chain intact", and it does not say that there was no entry.
+    #[test]
+    fn t15_a_page_that_followed_no_link_is_not_chain_intact() {
+        let one_entry_past_the_start = chain(true, 1, 0);
+        assert_eq!(one_entry_past_the_start, Mark::Plain);
+        assert_eq!(
+            one_entry_past_the_start.chain_words(1),
+            "chain: no link followed on this page"
+        );
+        assert_eq!(chain(true, 0, 0).chain_words(0), "chain: no entry to check");
+        assert_eq!(chain(true, 3, 2).chain_words(3), "chain intact");
+        assert_eq!(chain(false, 3, 2).chain_words(3), "CHAIN BROKEN");
+        // A page the verifier calls broken is red, however few links were followed.
+        assert_eq!(chain(false, 1, 0), Mark::Failed);
     }
 
     #[test]
