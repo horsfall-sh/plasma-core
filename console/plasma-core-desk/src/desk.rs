@@ -1273,12 +1273,20 @@ mod tests {
         assert_eq!(said["line"], list::line("tablet", fx::TABLET_ID, fx::TABLET_KEY, 1));
         assert_eq!(said["synced"], true);
         assert_eq!(said["name"], "tablet");
+        // What the page fills the operator's command with: the public key a list must be signed
+        // with, and no first number, because this desk has a list.
+        assert_eq!(said["signer"], fx::SIGNER_ED.split(' ').nth(1).unwrap());
+        assert!(said["first"].is_null(), "{said}");
 
         // The operator's command fetches the line by the whole code, and only by it.
         let by_code = Request::new("GET", "/desk/pending").with_query("code", fx::TABLET_CODE);
         let fetched = whole(rig.desk.answer(by_code));
         assert_eq!(fetched.status, 200);
-        assert_eq!(body(&fetched), said);
+        let fetched = body(&fetched);
+        for field in ["name", "code", "line", "synced", "asked"] {
+            assert_eq!(fetched[field], said[field], "{field}");
+        }
+        assert!(fetched.get("signer").is_none(), "{fetched}");
         for code in ["", &fx::TABLET_CODE[..9], fx::MAC_CODE, "0000-0000-0000-0000-0000-0000"] {
             let req = Request::new("GET", "/desk/pending").with_query("code", code);
             assert_eq!(rig.status(req), 404, "{code}");
@@ -1745,5 +1753,8 @@ mod tests {
         ] {
             assert!(PAGE_JS.contains(must), "{must}");
         }
+        // The page takes the code away when the desk lets the key go, not before and not after.
+        let wait = format!("const WAIT_MS = {};", PENDING_LIFE * 1000);
+        assert!(PAGE_JS.contains(&wait), "{wait}");
     }
 }

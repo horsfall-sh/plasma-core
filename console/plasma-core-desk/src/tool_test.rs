@@ -138,9 +138,11 @@ fn what_the_list_tool_signs_the_desk_takes() {
     assert_eq!(keeper.look(&tool.dir), Some(Ok(true)));
     assert_eq!(number(&keeper), Some((7, 2)));
 
-    // A synced passkey stands on the list as one key on several devices.
-    let said = tool.ok("add", &["--line", &phone, "--devices", "2", "--yes"]);
+    // A synced passkey stands on the list as one key on several devices. The page gives the
+    // first list's number until the desk has a list; a folder that holds one goes on from it.
+    let said = tool.ok("add", &["--line", &phone, "--devices", "2", "--first", "6", "--yes"]);
     assert!(said.contains("one key on 2 device(s)"), "{said}");
+    assert!(said.contains("goes on from list number 7"), "{said}");
     assert_eq!(keeper.look(&tool.dir), Some(Ok(true)));
     assert_eq!(number(&keeper), Some((8, 3)));
     assert_eq!(keeper.list().unwrap().devices[2].devices, 2);
@@ -151,11 +153,9 @@ fn what_the_list_tool_signs_the_desk_takes() {
     tool.refused("add", &["--line", &twin, "--yes"], "already holds this key");
     let again = list::line("again", fx::MAC_ID, fx::TABLET_KEY, 1);
     tool.refused("add", &["--line", &again, "--yes"], "already holds this credential id");
-    tool.refused(
-        "add",
-        &["--line", &mac, "--first", "9", "--yes"],
-        "--first is for a folder with no list",
-    );
+    let new = list::line("new", "AAAA", fx::TABLET_KEY, 1);
+    tool.refused("add", &["--line", &new, "--first", "10", "--yes"], "under number 10");
+    tool.refused("add", &["--line", &new, "--first", "x", "--yes"], "--first is a number");
     for bad in [
         "device Mac es256 AAAA BBBB read 1".to_string(),
         list::line("new", "AAAA", "BBBB", 1),
@@ -212,6 +212,9 @@ fn what_the_list_tool_signs_the_desk_takes() {
     assert!(new_key(&other));
     let (ok, said) = tool.run("renew", &other, &["--yes"]);
     assert!(!ok && said.contains("is not built on"), "{said}");
+    // The page's line looks for the key's public file; when there is none, `--key` is empty.
+    let (ok, said) = tool.run("renew", Path::new(""), &["--yes"]);
+    assert!(!ok && said.contains("--key is empty"), "{said}");
     let file = tool.dir.join(list::LIST_FILE);
     let signed = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("{signed}{tablet}\n")).unwrap();
