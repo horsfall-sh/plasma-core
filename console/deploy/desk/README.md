@@ -64,8 +64,8 @@ the desk has no route.
 2. **The desk, with no route and no list:**
 
    ```
-   kubectl apply -f out/10-desk.yaml
    kubectl apply -f out/20-networkpolicy.yaml
+   kubectl apply -f out/10-desk.yaml
    kubectl -n plasma-core-dev rollout status deploy/plasma-core-desk
    kubectl -n plasma-core-dev logs deploy/plasma-core-desk
    ```
@@ -93,8 +93,10 @@ the desk has no route.
 
    Wanted, within about a minute and without a restart:
    `device list taken: in force number=<n> signed=… ends=… devices=<count>`. A refusal names
-   its reason and leaves the list before it in force. The admin cannot change the list: he
-   cannot sign it.
+   its reason and leaves the list before it in force. When the reason is the desk's own (the
+   list's number could not be stored, or the provider refused), the desk tries the same list
+   again every two seconds, says the refusal once, and takes the list when the fault is gone:
+   no restart. The admin cannot change the list: he cannot sign it.
 
    The first device has a chicken-and-egg step, and it is deliberate: a device can only show
    its key at the desk's page, and the page has no route before step 5. So the first list is

@@ -4,8 +4,9 @@
 //!
 //! The division of labour that matters: **every verdict on this page is computed in the browser
 //! by `plasma-core-console-verify`**, which is a shell over this repo's own `plasma-core-proto`. The proxy
-//! hands over signed bytes and pins; it is never asked for an opinion, and a lying proxy changes
-//! nothing but what you are looking at.
+//! hands over signed bytes and pins; it is never asked for an opinion. A proxy that changes the
+//! bytes is caught by the checks. The pins come from the same proxy (`/api/pins`), so a verdict
+//! says that the bytes fit those pins, not that the pins are the right ones.
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use plasma_core_console_verify::{EntryView, KeyPin, VerifyRequest, VerifyResult, verify};
@@ -694,7 +695,9 @@ fn About(pins: RwSignal<Option<Pins>>) -> impl IntoView {
                 " — a thin shell over this repo's own " <code>"plasma-core-proto"</code>
                 ", compiled to wasm. There is no second implementation of the signature, chain or
                  Merkle checks to drift from the bus's own. The proxy supplies signed bytes and
-                 pinned keys; it is never asked whether they are valid."
+                 pinned keys; it is never asked whether they are valid. The pinned keys come from
+                 the same proxy: a verdict says that the bytes fit those keys, not that the keys
+                 are the right ones."
             </p>
             <p>
                 "Three read ops exist and nothing else: " <code>"ledger_get"</code> ", "

@@ -285,6 +285,14 @@ fn write_mark(path: &Path, mark: &Mark) -> std::io::Result<()> {
     Ok(())
 }
 
+const NOT_STORED: &str = "the list's number could not be stored";
+
+/// A refusal whose cause is this desk and not the two files: the store could not be written, or
+/// the provider refused. It may be gone at the next look.
+fn passes(why: &str) -> bool {
+    why == NOT_STORED || why.starts_with("the provider refused")
+}
+
 /// What the desk holds of the list, and the rules for taking a new one.
 pub struct Keeper {
     signer: Signer,
@@ -298,6 +306,10 @@ pub struct Keeper {
     /// The two files as last read from the folder, so that an unchanged folder is not judged
     /// again every time it is looked at.
     seen: Option<(Vec<u8>, Vec<u8>)>,
+    /// The last look ended in a refusal that may pass ([`passes`]): the same two files are
+    /// judged again at the next look. A list that removes a device must not wait for a
+    /// restart because the store was full for a moment.
+    again: bool,
 }
 
 impl Keeper {
@@ -314,6 +326,7 @@ impl Keeper {
             list: None,
             refusal: None,
             seen: None,
+            again: false,
         })
     }
 
@@ -359,7 +372,7 @@ impl Keeper {
                     number: list.number,
                     digest: list.digest.clone(),
                 };
-                write_mark(&self.mark_path, &mark).map_err(|_| "the list's number could not be stored")?;
+                write_mark(&self.mark_path, &mark).map_err(|_| NOT_STORED)?;
                 self.mark = Some(mark);
             }
         }
@@ -369,7 +382,9 @@ impl Keeper {
     }
 
     /// Look at the list's folder. `None` when the two files are what they were at the last
-    /// look; otherwise the outcome of offering them.
+    /// look; otherwise the outcome of offering them. After a refusal that may pass, unchanged
+    /// files are offered again at every look, and `None` is given while the refusal stays the
+    /// same: it is said once.
     pub fn look(&mut self, dir: &Path) -> Option<Result<bool, &'static str>> {
         let read = |name: &str| -> Option<Vec<u8>> {
             let bytes = fs::read(dir.join(name)).ok()?;
@@ -382,13 +397,16 @@ impl Keeper {
                     return None;
                 }
                 self.seen = None;
+                self.again = false;
                 self.refusal = Some("the list's folder does not hold the list and its signature");
                 return Some(Err("the list's folder does not hold the list and its signature"));
             }
         };
-        if self.seen.as_ref() == Some(&now) {
+        let unchanged = self.seen.as_ref() == Some(&now);
+        if unchanged && !self.again {
             return None;
         }
+        let before = self.refusal;
         let outcome = match std::str::from_utf8(&now.1) {
             Ok(sig) => self.offer(&now.0, sig),
             Err(_) => {
@@ -397,6 +415,10 @@ impl Keeper {
             }
         };
         self.seen = Some(now);
+        self.again = matches!(outcome, Err(why) if passes(why));
+        if unchanged && outcome.is_err() && outcome.err() == before {
+            return None;
+        }
         Some(outcome)
     }
 }
@@ -636,5 +658,52 @@ mod tests {
         fx::put_list(&dir, fx::LIST_8, fx::LIST_8_SIG);
         assert_eq!(k.look(&dir), Some(Ok(false)));
         assert_eq!(k.refusal(), None);
+    }
+
+    /// The security reader's test: a store that cannot be written, and then can. The fault is
+    /// the desk's and not the list's, so the same list is tried again without a restart and
+    /// without a change to the folder.
+    #[test]
+    fn a_list_refused_for_a_passing_fault_is_tried_again() {
+        let store = fx::folder("retry-store").join("not-there-yet");
+        let dir = fx::folder("retry-list");
+        let mut k = keeper(1, &store);
+
+        fx::put_list(&dir, fx::LIST_7, fx::LIST_7_SIG);
+        assert_eq!(k.look(&dir), Some(Err(NOT_STORED)));
+        assert_eq!(k.look(&dir), None, "a fault that is still there is said once");
+        assert_eq!(k.refusal(), Some(NOT_STORED));
+        assert!(k.list().is_none() && k.number().is_none());
+        fs::create_dir_all(&store).unwrap();
+        assert_eq!(k.look(&dir), Some(Ok(true)), "the unchanged list is tried again");
+        assert_eq!(k.list().unwrap().number, 7);
+        assert_eq!(k.refusal(), None);
+        assert_eq!(k.look(&dir), None, "an accepted list is not judged again");
+
+        // The case that matters: the list that removes a device comes while the store is gone.
+        fs::remove_dir_all(&store).unwrap();
+        fx::put_list(&dir, fx::LIST_8, fx::LIST_8_SIG);
+        assert_eq!(k.look(&dir), Some(Err(NOT_STORED)));
+        assert!(
+            k.list().unwrap().device(fx::PHONE_ID).is_some(),
+            "the list before stays"
+        );
+        assert_eq!(k.look(&dir), None);
+        assert_eq!(k.refusal(), Some(NOT_STORED));
+        fs::create_dir_all(&store).unwrap();
+        assert_eq!(k.look(&dir), Some(Ok(true)));
+        assert_eq!(k.list().unwrap().number, 8);
+        assert!(
+            k.list().unwrap().device(fx::PHONE_ID).is_none(),
+            "the removed device is out"
+        );
+        assert_eq!(k.look(&dir), None);
+
+        // A refusal that lies in the files is not tried again: nothing new could come of it.
+        fx::put_list(&dir, fx::LIST_7, fx::LIST_7_SIG);
+        assert!(matches!(k.look(&dir), Some(Err(why)) if !passes(why)));
+        assert!(!k.again);
+        assert!(passes("the provider refused to check the list's signature"));
+        assert!(passes("the provider refused to digest the list"));
     }
 }
