@@ -329,12 +329,12 @@ pub fn needs(v: &Views, f: &Follow) -> Vec<Need> {
     for name in &o.enrolment.suspended {
         out.push(need(Look::Warn, true, format!("{name} is suspended on the bus.")));
     }
-    if let Some(when) = security_needs(v, o) {
+    if let Some(said) = security_needs(v, o) {
         out.push(need(
             Look::Bad,
             true,
             format!(
-                "{} on record, {when}. The refusals on this screen name them.",
+                "{} on record, {said}",
                 count(o.denials.security_events, "security event")
             ),
         ));
@@ -345,26 +345,40 @@ pub fn needs(v: &Views, f: &Follow) -> Vec<Need> {
 /// Whether the security events on record need the operator now, and what is known of when
 /// the latest was. They are counted apart from refusals, so "no action refused" says nothing
 /// about them. One needs the operator while it is fresh ([`SECURITY_FRESH`]), and also when
-/// this page cannot tell how old the latest is: the list was not read, or the reader left
-/// groups out of it.
+/// this page cannot tell how old the latest is: the list was not read, the reader left
+/// groups out of it, or a group in it has no time. The screen is said to name them only when
+/// its list is whole and shows one.
 fn security_needs(v: &Views, o: &Overview) -> Option<String> {
     if o.denials.security_events == 0 {
         return None;
     }
     let groups = v.security.ready().map(|s| &s.groups);
-    let latest = groups.and_then(|g| {
-        g.rows
-            .iter()
+    let security = || {
+        groups
+            .into_iter()
+            .flat_map(|g| g.rows.iter())
             .filter(|g| g.kind == "security")
-            .filter_map(|g| g.last)
-            .max()
-    });
+    };
     let all_sent = groups.is_some_and(|g| g.total <= g.rows.len() as u64);
-    match latest {
-        Some(t) if o.now - t <= SECURITY_FRESH => Some(format!("the latest {} ago", age(o.now - t))),
-        Some(_) if all_sent => None,
-        _ => Some("and when the latest was is not known here".to_string()),
-    }
+    // A group with no time may be the latest one: with one of those, the latest is not known.
+    let latest = if security().all(|g| g.last.is_some()) {
+        security().filter_map(|g| g.last).max()
+    } else {
+        None
+    };
+    let when = match latest {
+        Some(t) if o.now - t <= SECURITY_FRESH => format!("the latest {} ago", age(o.now - t)),
+        Some(_) if all_sent => return None,
+        _ => "and when the latest was is not known here".to_string(),
+    };
+    let named = if !all_sent {
+        "This screen may not name them: its list of refusals is not whole."
+    } else if security().next().is_none() {
+        "The refusals on this screen show none of them."
+    } else {
+        "The refusals on this screen name them."
+    };
+    Some(format!("{when}. {named}"))
 }
 
 fn ledger_entries(n: u64) -> String {
@@ -1073,15 +1087,33 @@ mod tests {
         let mut cut = groups(vec![security_group(3 * 24 * 3600)]);
         cut.groups.total = 12;
         v.security = Panel::Ready(cut);
+        let not_whole = "2 security events on record, and when the latest was is not known here. \
+                         This screen may not name them: its list of refusals is not whole.";
+        assert_eq!(needs(&v, &f)[0].text, not_whole);
+
+        // The list was not read at all: the same, and the screen does not claim to name them.
+        v.security = Panel::Waiting;
+        assert_eq!(needs(&v, &f).len(), 1);
+        assert_eq!(needs(&v, &f)[0].text, not_whole);
+
+        // A group with no time may be the latest one. With every group sent and the other
+        // one old, it is still under "Needs you".
+        let mut no_time = security_group(0);
+        no_time.last = None;
+        v.security = Panel::Ready(groups(vec![security_group(3 * 24 * 3600), no_time]));
         assert_eq!(
             needs(&v, &f)[0].text,
             "2 security events on record, and when the latest was is not known here. \
              The refusals on this screen name them."
         );
 
-        // The list was not read at all: the same.
-        v.security = Panel::Waiting;
-        assert_eq!(needs(&v, &f).len(), 1);
+        // A whole list with no security group in it names nothing.
+        v.security = Panel::Ready(groups(Vec::new()));
+        assert_eq!(
+            needs(&v, &f)[0].text,
+            "2 security events on record, and when the latest was is not known here. \
+             The refusals on this screen show none of them."
+        );
 
         // None on record: the sentence is as it was.
         assert_eq!(

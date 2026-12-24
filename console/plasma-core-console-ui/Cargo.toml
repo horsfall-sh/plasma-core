@@ -39,8 +39,9 @@ plasma-core-console-verify = { path = "../plasma-core-console-verify" }
 # the IANA database, so the EST/EDT switch is right without this crate knowing anything about it.
 #
 # No `clock` feature: the console never asks what time it is now, only what a recorded second
-# means. One exception, in src/first_view.rs: when a read of the reader fails, the first screen
-# says when, and only the device can know that (the JS Date object, read in one function).
+# means. Two exceptions, both in src/first_view.rs and both things only the device can know
+# (the JS Date object, read in one function): when a read of the reader failed, and how long
+# the live feed has said nothing.
 # Every age on the screen is counted on the reader's clock, never the device's.
 #
 # `filter-by-regex` compiles in only the zones matching CHRONO_TZ_TIMEZONE_FILTER, which is set

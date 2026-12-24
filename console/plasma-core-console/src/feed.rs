@@ -7,7 +7,8 @@
 //! open page is owed. It holds no socket and no clock: `http` owns the connections, and
 //! `index::Live` tells it what was folded.
 //!
-//! A page is sent three kinds of server-sent event.
+//! A page is sent three kinds of server-sent event by this module. (`http` adds a fourth on
+//! a stream with nothing else to say, `quiet`, which carries nothing: its sign of life.)
 //!
 //! - `entry`: one ledger entry's view. **Its event id is the entry's ledger index.** A page
 //!   keeps the last index it drew and names it when it connects again (`?after=`); it is then

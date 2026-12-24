@@ -5,11 +5,29 @@
 //! Every call here is a GET against the local proxy. There is no POST helper on purpose — no
 //! write op is reachable from this page, and the absence is easier to audit than a guard.
 use serde::de::DeserializeOwned;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response};
 
 use crate::types::ApiError;
+
+/// A read that has not answered after this long is given up, in milliseconds. It is longer
+/// than any wait of the reader or of the desk (15 seconds each), so that their own answer,
+/// which names the trouble, comes first when there is one.
+pub const READ_LIMIT_MS: i32 = 20_000;
+
+/// The browser's own time limit for one read (`AbortSignal.timeout`), where it has one: it
+/// ends the request and frees its connection. It is asked for by name, because it is one call
+/// and the typed binding would be two more features of `web-sys`. A browser without it gets
+/// no signal; the first screen's own limit (`first_view`) holds either way.
+fn time_limit() -> Option<JsValue> {
+    let class = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("AbortSignal")).ok()?;
+    let timeout: js_sys::Function = js_sys::Reflect::get(&class, &JsValue::from_str("timeout"))
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    timeout.call1(&class, &JsValue::from(READ_LIMIT_MS)).ok()
+}
 
 /// GET `url` and decode it as `T`.
 ///
@@ -18,6 +36,9 @@ use crate::types::ApiError;
 pub async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
     let opts = RequestInit::new();
     opts.set_method("GET");
+    if let Some(signal) = time_limit() {
+        let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("signal"), &signal);
+    }
     let req = Request::new_with_str_and_init(url, &opts).map_err(|_| "bad request url".to_string())?;
 
     let win = web_sys::window().ok_or("no window")?;

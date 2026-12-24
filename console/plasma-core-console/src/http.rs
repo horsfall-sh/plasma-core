@@ -329,8 +329,9 @@ pub struct Pace {
     pub within: Duration,
     /// How often the open streams are looked at when nothing else happens.
     pub every: Duration,
-    /// A stream that was sent nothing for this long is sent a comment, so that a connection
-    /// which has gone away is found out and nothing between closes a quiet one.
+    /// A stream that was sent nothing for this long is sent [`QUIET_EVENT`], so that the page
+    /// hears the feed is alive, a connection which has gone away is found out, and nothing
+    /// between closes a quiet one.
     pub quiet: Duration,
     /// A stream that is owed bytes and takes none for this long is closed.
     pub stall: Duration,
@@ -354,6 +355,13 @@ pub const MAX_STREAMS: usize = 16;
 /// How soon the streams are looked at again after a look in which one was opened, was sent
 /// something, or could not take all it was owed.
 const SOON: Duration = Duration::from_millis(20);
+
+/// What a stream with nothing else to say is sent: an event with a name and no id. A page
+/// cannot see a comment line, so a comment would hold the connection open and tell the page
+/// nothing. This one the page hears; a feed that says nothing for twice [`Pace::quiet`] it
+/// takes for lost, and it reads "live" from no other. With no id, the page's place in the
+/// feed is not moved.
+pub const QUIET_EVENT: &[u8] = b"event: quiet\ndata: {}\n\n";
 
 /// One open event stream.
 struct Open<P> {
@@ -407,7 +415,7 @@ fn look<P, H: Host<P>>(host: &mut H, o: &mut Open<P>, pace: &Pace, soon: &mut bo
         if !o.owed.is_empty() {
             *soon = true;
         } else if o.moved.elapsed() >= pace.quiet {
-            o.owed.extend_from_slice(b": quiet\n\n");
+            o.owed.extend_from_slice(QUIET_EVENT);
         }
     }
     while !o.owed.is_empty() {
@@ -855,15 +863,21 @@ mod tests {
         assert_eq!(next_ids(&mut again, 5), vec![4, 5, 6, 7, 8]);
     }
 
+    /// The sign of life is an event with a name, because a page cannot see a comment line.
+    /// It has no id: the page's place in the feed is not moved by it.
     #[test]
-    fn a_quiet_stream_is_sent_a_comment_so_a_dead_connection_is_found_out() {
+    fn a_quiet_stream_is_sent_an_event_the_page_can_hear_and_it_names_no_index() {
         let (addr, _count) = numbers(Pace {
             quiet: Duration::from_millis(50),
             ..quick()
         });
         let mut s = live(addr, "/live");
-        let got = read_until(&mut s, ": quiet\n\n");
-        assert!(!got.contains("id: "), "a comment is no event: {got:?}");
+        let got = read_until(&mut s, "event: quiet\ndata: {}\n\n");
+        assert!(!got.contains("id: "), "the quiet event names no index: {got:?}");
+        assert!(
+            !got.contains("\n: "),
+            "a comment line is not what the page hears: {got:?}"
+        );
     }
 
     #[test]

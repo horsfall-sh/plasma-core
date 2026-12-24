@@ -10,7 +10,7 @@
 //   /api/ledger                      has nothing to check and draws nothing as checked
 //   /api/expected, /desk/terminals   shots/answers: the roster the reader's tests use, and the
 //                                    desk's list of terminals
-//   /api/live                        an open stream with no entry
+//   /api/live                        an open stream with no entry, and the reader's quiet event
 //
 // The page does its own checking in the browser, so nothing here can make a mark green: an empty
 // ledger gives "no entry to check". The response headers are the reader's, and the content
@@ -103,6 +103,11 @@ export function start({ ui, answers, served, reader }) {
       asked.push(`200 GET ${where}`);
       res.writeHead(200, { ...head, "Content-Type": "text/event-stream" });
       res.write("retry: 1000\n\n");
+      // The reader's sign of life on a feed with nothing to say. Without it the page takes
+      // the feed for lost after 30 seconds and the picture would read "disconnected".
+      const quiet = setInterval(() => res.write("event: quiet\ndata: {}\n\n"), 15000);
+      quiet.unref();
+      res.on("close", () => clearInterval(quiet));
       return undefined;
     }
     if (page) {

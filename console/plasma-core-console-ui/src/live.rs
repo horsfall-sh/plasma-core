@@ -3,7 +3,7 @@
 //! Following `GET /api/live` (A-258 section 6, tests T10 and T13): what the page does with
 //! each event, as a state machine with no socket, no timer and no DOM in it.
 //!
-//! The reader sends three kinds of event (`plasma-core-console`'s `feed` module):
+//! The reader sends four kinds of event (`plasma-core-console`'s `feed` and `http` modules):
 //!
 //! - `entry`, whose id is the entry's ledger index. The page draws it when it is the next
 //!   one, drops it when it was drawn before, and treats anything else as a hole: it fetches
@@ -13,6 +13,10 @@
 //! - `doubt`: the ledger got shorter or was replaced. The page's index then means nothing.
 //!   It shows the doubt at once, adds nothing to what it has drawn, and fetches the views
 //!   whole. The doubt stays until the reader's `reload` says a new fold has taken over.
+//! - `quiet`: the reader had nothing else to send for 15 seconds. It carries nothing and
+//!   moves nothing; it is how the page hears that the feed is alive. A feed that says nothing
+//!   for [`SILENT_AFTER_S`] is taken for lost: closed, said, and opened again. So "live" is
+//!   never read from a line that only failed to say it broke.
 //!
 //! The page reconnects by itself, naming the last index it drew (`?after=`), so that the
 //! reader sends every entry after that one, once, in order.
@@ -33,6 +37,17 @@ pub const KEPT: usize = 200;
 /// The first wait before the page connects again, and the longest one, in milliseconds.
 pub const RETRY_FIRST_MS: u32 = 1_000;
 pub const RETRY_MAX_MS: u32 = 15_000;
+
+/// How long the feed may say nothing before the page takes it for lost, in seconds: twice
+/// the reader's quiet time, so that one late `quiet` event is not a lost feed.
+pub const SILENT_AFTER_S: i64 = 30;
+
+/// Whether the feed has said nothing for too long. `sign` is when it last gave a sign of life
+/// (it opened, or sent an event), or when the try to open it began; `now` is the same clock,
+/// the device's. A clock that was set back gives "not silent".
+pub fn silent(sign: i64, now: i64) -> bool {
+    now.saturating_sub(sign) > SILENT_AFTER_S
+}
 
 /// The words the page shows after it fetched the views whole.
 pub const RELOADED: &str = "reloaded the views";
@@ -167,9 +182,31 @@ impl Follow {
     /// count of failed tries stand until the first event that is read. If an open alone
     /// cleared them, an entry this page cannot read would be asked for again every second
     /// for ever, with its fault wiped from the screen each time. On a quiet bus the count
-    /// stays until the next event; the wait it gives has a limit.
+    /// stays until the reader's next `quiet` event; the wait it gives has a limit.
     pub fn on_open(&mut self) {
         self.link = Link::Open;
+    }
+
+    /// A `quiet` event: the feed is open and has nothing to send. It is an event this page
+    /// read, so the feed works.
+    pub fn on_quiet(&mut self) {
+        self.was_read();
+    }
+
+    /// Whether a `quiet` event has anything to clear. The page asks first, so that a quiet
+    /// feed does not draw the screen again every 15 seconds.
+    pub fn troubled(&self) -> bool {
+        self.tries > 0 || self.fault.is_some()
+    }
+
+    /// The feed said nothing for longer than the reader ever leaves it quiet ([`silent`]).
+    /// The page closes it and connects again, as after any loss ([`Follow::on_lost`] comes
+    /// next); this is the reason it shows. `since` is when the page last heard the feed, as
+    /// the device's clock had it.
+    pub fn on_silent(&mut self, since: &str) {
+        self.fault = Some(format!(
+            "the live feed has said nothing since {since}: the page closed it and connects again"
+        ));
     }
 
     /// An event of the feed was read: the feed works.
@@ -390,6 +427,40 @@ mod tests {
         assert_eq!(f.fault(), Some("a reload of the live feed could not be read"));
         assert_eq!(feed(&mut f, 1), Step::Drawn);
         assert_eq!(f.fault(), None);
+    }
+
+    /// Review finding 4: "live" needs a sign of life behind it. A feed that says nothing for
+    /// longer than the reader ever leaves it quiet is taken for lost, and the page says why.
+    /// The reader's `quiet` event is such a sign: it clears the reason and draws nothing.
+    #[test]
+    fn a_feed_that_says_nothing_is_lost_and_a_quiet_event_is_a_sign_of_life() {
+        assert!(!silent(1_000, 1_000));
+        assert!(!silent(1_000, 1_000 + SILENT_AFTER_S), "at the limit it is still heard");
+        assert!(silent(1_000, 1_001 + SILENT_AFTER_S));
+        assert!(!silent(1_000, 400), "a clock that was set back is not silence");
+
+        let mut f = Follow::default();
+        f.on_open();
+        assert_eq!(feed(&mut f, 0), Step::Drawn);
+        assert!(!f.troubled());
+        f.on_silent("14:03:22 EST");
+        assert_eq!(f.on_lost(), RETRY_FIRST_MS);
+        assert_eq!(f.link(), Link::Lost, "a silent feed is never left reading as open");
+        assert_eq!(
+            f.fault(),
+            Some("the live feed has said nothing since 14:03:22 EST: the page closed it and connects again")
+        );
+        assert_eq!(f.url(), "/api/live?after=0", "the page's place is kept");
+        // Open again is not yet a sign that the feed works. The reader's quiet event is.
+        f.on_open();
+        assert!(f.troubled());
+        assert!(f.fault().is_some());
+        f.on_quiet();
+        assert!(!f.troubled());
+        assert_eq!(f.fault(), None);
+        assert_eq!(drawn(&f), [0], "a quiet event draws nothing");
+        assert_eq!(f.url(), "/api/live?after=0", "and moves nothing");
+        assert_eq!(f.on_lost(), RETRY_FIRST_MS, "the wait starts again after a quiet event");
     }
 
     #[test]

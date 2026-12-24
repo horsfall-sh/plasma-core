@@ -11,6 +11,10 @@
 //! - **The stream is opened by this page, with the last index it drew.** The browser's own
 //!   retry is not used, because it cannot name that index in the address. A lost stream is
 //!   closed, shown as "disconnected", and opened again after a wait that grows to a limit.
+//!   A stream that says nothing for longer than the reader ever leaves one quiet is lost too:
+//!   "live" is read only from a feed that gave a sign of life (review finding 4).
+//! - **A read has a time limit.** One that does not answer puts "this panel could not be
+//!   drawn" in its place like any failed read, and the next read is not held up by it.
 //! - **No green.** `first::Look` has none, and this file names no style class of its own for
 //!   one: the test at the bottom reads this source and the first screen's styles to hold it
 //!   to that (finding 41, T15).
@@ -18,6 +22,7 @@
 //! Slice 0 is read only: there is no button here that sends anything.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -26,8 +31,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
 use crate::first::{self, Panel, Views};
-use crate::live::{Follow, Step};
-use crate::net::get_json;
+use crate::live::{self, Follow, Step};
+use crate::net::{READ_LIMIT_MS, get_json};
 use crate::timeline::et_time;
 use crate::types::{Expected, Overview, Security, Terminals};
 
@@ -63,13 +68,22 @@ thread_local! {
     /// A next try is already waiting. One lost stream is one next try, however many of its
     /// listeners say it is lost.
     static NEXT_TRY: Cell<bool> = const { Cell::new(false) };
+    /// When the feed last gave a sign of life (it opened, or sent an event), or when the try
+    /// to open it began: the device's clock, in seconds.
+    static SIGN: Cell<i64> = const { Cell::new(0) };
 }
 
-/// The device's clock, in seconds. Used for one thing only: to say when a read failed. The
-/// reader cannot stamp an answer it did not give. Every age on the screen is counted on the
-/// reader's clock.
+/// The device's clock, in seconds. Used for two things only the device can know: when a read
+/// failed (the reader cannot stamp an answer it did not give), and how long the live feed has
+/// said nothing. Every age on the screen is counted on the reader's clock.
 fn device_now() -> i64 {
     (js_sys::Date::now() / 1000.0) as i64
+}
+
+/// The feed gave a sign of life, or a try to open it begins: it has until the limit to say
+/// something again.
+fn sign() {
+    SIGN.set(device_now());
 }
 
 fn panel<T>(answer: Result<T, String>) -> Panel<T> {
@@ -82,13 +96,33 @@ fn panel<T>(answer: Result<T, String>) -> Panel<T> {
     }
 }
 
-/// Read one view and put it in its place, whatever the other reads do.
+/// End one read: put what came of it in its place. A read ends once, by its answer or by its
+/// time limit, whichever is first; the other one is dropped.
+fn end<T>(screen: Screen, ended: &Cell<bool>, put: fn(&mut Views, Panel<T>), answer: Result<T, String>) {
+    if ended.replace(true) {
+        return;
+    }
+    screen.views.update(|v| put(v, panel(answer)));
+    screen.pending.update(|n| *n = n.saturating_sub(1));
+}
+
+/// Read one view and put it in its place, whatever the other reads do. A read that has not
+/// answered within the limit is a failed read: its panel says so, and it holds up no later
+/// read. An answer that comes after that is dropped; the next read brings a newer one.
 fn read<T: DeserializeOwned + 'static>(screen: Screen, url: &'static str, put: fn(&mut Views, Panel<T>)) {
     screen.pending.update(|n| *n = n.saturating_add(1));
+    let ended = Rc::new(Cell::new(false));
+    let late = Rc::clone(&ended);
+    let give_up = Closure::once_into_js(move || {
+        let said = format!("{url}: no answer within {} seconds", READ_LIMIT_MS / 1000);
+        end(screen, &late, put, Err(said));
+    });
+    if let Some(w) = web_sys::window() {
+        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(give_up.unchecked_ref(), READ_LIMIT_MS);
+    }
     spawn_local(async move {
-        let answer = panel(get_json::<T>(url).await);
-        screen.views.update(|v| put(v, answer));
-        screen.pending.update(|n| *n = n.saturating_sub(1));
+        let answer = get_json::<T>(url).await;
+        end(screen, &ended, put, answer);
     });
 }
 
@@ -148,6 +182,8 @@ fn connect(screen: Screen) {
             old.source.close();
         }
     });
+    // This try has until the limit to open or to say something.
+    sign();
     let url = screen.follow.get_untracked().url();
     let Ok(source) = web_sys::EventSource::new(&url) else {
         lost(screen);
@@ -161,11 +197,25 @@ fn connect(screen: Screen) {
     };
     on(
         "open",
-        Box::new(move |_: web_sys::Event| screen.follow.update(|f| f.on_open())),
+        Box::new(move |_: web_sys::Event| {
+            sign();
+            screen.follow.update(|f| f.on_open());
+        }),
+    );
+    on(
+        "quiet",
+        Box::new(move |_: web_sys::Event| {
+            sign();
+            // Nothing is drawn again for a quiet event unless it clears something.
+            if screen.follow.with_untracked(Follow::troubled) {
+                screen.follow.update(Follow::on_quiet);
+            }
+        }),
     );
     on(
         "entry",
         Box::new(move |ev: web_sys::Event| {
+            sign();
             let Some((id, data)) = message(&ev) else {
                 return;
             };
@@ -177,6 +227,7 @@ fn connect(screen: Screen) {
     on(
         "reload",
         Box::new(move |ev: web_sys::Event| {
+            sign();
             let Some((_, data)) = message(&ev) else {
                 return;
             };
@@ -188,6 +239,7 @@ fn connect(screen: Screen) {
     on(
         "doubt",
         Box::new(move |ev: web_sys::Event| {
+            sign();
             // A doubt with a body this page cannot read is still a doubt.
             let data = message(&ev).map(|(_, data)| data).unwrap_or_default();
             let mut step = Step::Nothing;
@@ -220,6 +272,13 @@ pub fn start() -> Screen {
     let mut quiet = 0u32;
     let tick = Closure::wrap(Box::new(move || {
         quiet += 1;
+        // A feed that says nothing is not live: close it, say why, and connect again. Not
+        // while a next try is waiting; that wait is `live`'s to give.
+        let heard = SIGN.get();
+        if !NEXT_TRY.get() && live::silent(heard, device_now()) {
+            screen.follow.update(|f| f.on_silent(&et_time(heard)));
+            lost(screen);
+        }
         if screen.pending.get_untracked() > 0 {
             return;
         }

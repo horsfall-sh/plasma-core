@@ -21,7 +21,9 @@ new console page, and one fix to the client, which the sidecar carries.
 - Console, the first screen of the new page (read only). It draws from the reader's live feed
   (`GET /api/live`), each panel on its own, so one failed read leaves the others standing and
   says when it failed. A green mark is shown only where a check stands behind it: an entry the
-  page did not check says so.
+  page did not check says so. A calm line likewise: "live" is read only from a feed that gave a
+  sign of life in the last 30 seconds (the reader sends a `quiet` event on a feed with nothing
+  to say), and "Nothing needs you" only from an overview that was read.
 - Console, a sign-in desk (`plasma-core-desk`), the one part of the console with a route. It
   lets a device in on a passkey, and only a device that a signed device list names. It reads;
   it writes nothing to the bus. Its deploy files under `console/deploy/desk/` are a draft and
