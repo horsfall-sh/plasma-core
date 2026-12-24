@@ -132,16 +132,19 @@ Why each rule exists: `docs/design/console-audit-views.md`.
 - JSON on `/api/pins`, `/api/health`, `/api/expected`, `/api/overview`, `/api/security`, `/api/calls`, `/api/parallel-run`, `/api/factory`, `/api/ledger`,
   `/api/registry?subject=`, `/api/verify`; the UI's files on `/` and `/ui/`. Field names are
   part of this contract: renaming one breaks the UI.
-- Server-sent events on `/api/live` (`src/feed.rs`), three kinds. `entry`: one ledger entry
-  as the body-free view `/api/ledger` serves, **its event id the entry's ledger index**; a
-  page that connects again with `after=` is sent every entry after that index, in order, each
-  once. `reload` (`{next, why}`): the page's index is of no use (further behind than is kept,
-  ahead of the ledger, no index named, or the ledger was read again), so the page fetches the
-  views whole. `doubt` (`{text, ledger_changed}`): the ledger got shorter or was replaced; it
-  has no id, goes to every open page at once, and a `reload` follows when a fold of the ledger
-  as it is now has taken over. Nothing but a doubt is sent while the fold is behind. A comment
-  line every 15 seconds keeps a quiet stream open. Proof: the tests in `src/feed.rs`, the
-  `t10_` and `t13_` feed tests in `src/index.rs`, and the stream tests in `src/http.rs`.
+- Server-sent events on `/api/live` (`src/feed.rs`), three kinds, and a fourth from `src/http.rs`
+  on a stream with nothing to say. `entry`: one ledger entry as the body-free view `/api/ledger`
+  serves, **its event id the entry's ledger index**; a page that connects again with `after=` is
+  sent every entry after that index, in order, each once. `reload` (`{next, why}`): the page's
+  index is of no use (further behind than is kept, ahead of the ledger, no index named, or the
+  ledger was read again), so the page fetches the views whole. `doubt` (`{text, ledger_changed}`):
+  the ledger got shorter or was replaced; it has no id, goes to every open page at once, and a
+  `reload` follows when a fold of the ledger as it is now has taken over. While the fold is
+  behind, the only events sent are the doubt and `quiet`. `quiet` (`{}`): sent every 15 seconds to
+  a stream that was sent nothing else; it has no id and moves no page's place. It keeps a quiet
+  stream open and is the page's sign that the feed is alive: the page takes a feed that says
+  nothing for 30 seconds as lost. Proof: the tests in `src/feed.rs`, the `t10_` and `t13_` feed
+  tests in `src/index.rs`, and the stream tests in `src/http.rs`.
 - At most 16 event streams at once (`MAX_STREAMS`); one more closes the oldest. A page that
   takes no bytes for 30 seconds while it is owed some is closed.
 - Kept in memory only: the last 16384 entry views for the live feed (`KEPT_MAX`);
