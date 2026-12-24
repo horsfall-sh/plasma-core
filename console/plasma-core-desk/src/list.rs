@@ -339,6 +339,18 @@ impl Keeper {
         self.mark.as_ref().map(|m| m.number)
     }
 
+    /// The key a list must be signed with.
+    pub fn signer(&self) -> &Signer {
+        &self.signer
+    }
+
+    /// The number the first list may have, while this desk has never taken one. After that there
+    /// is no first list: a new one goes on from the list before it, or it would leave out the
+    /// devices that stand on that one.
+    pub fn first(&self) -> Option<u64> {
+        self.mark.is_none().then_some(self.floor)
+    }
+
     pub fn refusal(&self) -> Option<&'static str> {
         self.refusal
     }
@@ -430,6 +442,22 @@ mod tests {
 
     fn keeper(floor: u64, store: &Path) -> Keeper {
         Keeper::open(Signer::parse(fx::SIGNER_ED).unwrap(), floor, store).unwrap()
+    }
+
+    #[test]
+    fn a_first_number_is_given_only_while_no_list_was_ever_taken() {
+        let store = fx::folder("list-first");
+        let mut desk = keeper(6, &store);
+        assert_eq!(desk.first(), Some(6));
+        assert_eq!(desk.signer().text(), fx::SIGNER_ED.split(' ').nth(1).unwrap());
+        assert!(desk.offer(fx::LIST_7.as_bytes(), fx::LIST_6_SIG).is_err());
+        assert_eq!(desk.first(), Some(6), "a refused list is no list");
+        assert_eq!(desk.offer(fx::LIST_7.as_bytes(), fx::LIST_7_SIG), Ok(true));
+        assert_eq!(desk.first(), None);
+        // The next desk on the same store holds no list yet, and knows that there was one.
+        let next = keeper(6, &store);
+        assert!(next.list().is_none());
+        assert_eq!(next.first(), None);
     }
 
     #[test]

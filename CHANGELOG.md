@@ -10,6 +10,15 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+### Fixed
+
+- Console sign-in desk: a device name with a capital, a space or another character the device
+  list cannot hold was stopped by the browser with no word from the page. The page now turns it
+  into a name the list can hold and shows that name. Every enrolment that fails says why.
+- Console sign-in desk: the command for the operator's Mac had two places left to fill in and
+  left out the first list's number. The page now gives one line that runs as it is, with a
+  button to copy it.
+
 ## [1.4.1] - 2026-12-30
 
 The message-text repair, on top of 1.4.0. Wire version unchanged.

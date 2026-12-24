@@ -25,8 +25,10 @@
 #   --line     the device's line as the device shows it, when the desk cannot be asked. The
 #              code is computed from it and shown; compare it with the device's by eye.
 #   --devices  on how many devices this one key lives (a synced passkey). Default: 1.
-#   --first    with add, when the folder holds no list yet: the first list's number.
-#   --yes      do not ask before signing (for tests).
+#   --first    with add: the number of the first list, for a folder that holds none yet. A
+#              folder that holds one goes on from it, with a number that is not under this one.
+#   --yes      do not ask before signing, for a place with no terminal. With --code the script
+#              has compared the codes itself; with --line nobody has, so that is for tests.
 #
 # Works with the bash 3.2 and the tools a Mac has: ssh-keygen, shasum, curl, sed, date.
 
@@ -221,7 +223,10 @@ while [ $# -gt 0 ]; do
     *) die "$1: not a flag of this command" ;;
   esac
   case "$1" in
-    --key) KEY_FILE="$2" ;;
+    --key)
+      [ -n "$2" ] || die "--key is empty: no .pub file with the desk's key was found; write its path after --key"
+      KEY_FILE="$2"
+      ;;
     --desk) DESK="$2" ;;
     --code) CODE="$2" ;;
     --line) LINE="$2" ;;
@@ -279,11 +284,16 @@ case "$COMMAND" in
     NEW_COUNT="$COUNT"
     NEW_LINE="device $NAME es256 $ID $KEY read $NEW_COUNT"
     NEW_CODE="$(code_of "$ID" "$KEY")"
+    [[ "$FIRST" =~ ^([1-9][0-9]{0,17})?$ ]] || die "--first is a number, 1 or more"
 
     if [ -n "$NUMBER" ]; then
-      [ -z "$FIRST" ] || die "--first is for a folder with no list; this one holds number $NUMBER"
       require_signed "$DIR"
       NEXT=$((NUMBER + 1))
+      if [ -n "$FIRST" ]; then
+        [ "$NEXT" -ge "$FIRST" ] ||
+          die "this folder's next list is number $NEXT, and the desk takes none under number $FIRST"
+        printf 'the folder goes on from list number %s\n' "$NUMBER"
+      fi
       if [ -n "$DEVICES" ]; then
         while IFS= read -r line; do
           split_line "$line"
@@ -298,7 +308,7 @@ EOF
         ALL="$NEW_LINE"
       fi
     else
-      [[ "$FIRST" =~ ^[1-9][0-9]*$ ]] || die "$DIR holds no list: give the first list's number with --first"
+      [ -n "$FIRST" ] || die "$DIR holds no list: give the first list's number with --first"
       NEXT="$FIRST"
       ALL="$NEW_LINE"
     fi

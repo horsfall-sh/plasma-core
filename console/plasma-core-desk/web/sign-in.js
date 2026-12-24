@@ -9,6 +9,9 @@
 "use strict";
 
 const TIMEOUT_MS = 120000;
+// As long as the desk holds a waiting key.
+const WAIT_MS = 1800000;
+let waiting = 0;
 
 function el(id) {
   return document.getElementById(id);
@@ -46,7 +49,12 @@ async function ask(method, path, body) {
     init.headers = { "Content-Type": "application/json" };
     init.body = body === undefined ? "" : JSON.stringify(body);
   }
-  const res = await fetch(path, init);
+  let res;
+  try {
+    res = await fetch(path, init);
+  } catch (_) {
+    throw new Error("The desk does not answer. Is this device on the home network or the tailnet?");
+  }
   let said = null;
   try {
     said = await res.json();
@@ -54,7 +62,11 @@ async function ask(method, path, body) {
     said = null;
   }
   if (!res.ok) {
-    throw new Error(said && typeof said.detail === "string" ? said.detail : "the desk answered " + res.status);
+    throw new Error(said && typeof said.detail === "string" ? said.detail :
+      "The desk refused and gave no reason (" + res.status + ").");
+  }
+  if (said === null || typeof said !== "object") {
+    throw new Error("The desk's answer cannot be read. Try again.");
   }
   return said;
 }
@@ -71,7 +83,51 @@ function why(err) {
   if (err && err.name === "SecurityError") {
     return "The browser refused: the page is not open under the console's own name.";
   }
+  if (err && err.name && err.name !== "Error") {
+    return "The browser refused: " + (err.message || err.name);
+  }
   return err && err.message ? err.message : "It did not work.";
+}
+
+// The same for an enrolment, which has two prompts. `made`: the first one gave a passkey.
+function whyNotEnrolled(err, made) {
+  const name = err ? err.name : "";
+  if (name === "NotAllowedError" && made) {
+    return "The passkey was made, but the second prompt, which proves it, was closed or ran out of time. " +
+      "The desk holds nothing. Try again; the passkey of this try can be deleted.";
+  }
+  if (name === "NotAllowedError") {
+    return "The passkey prompt was closed or ran out of time. No passkey was made. Try again.";
+  }
+  if (name === "NotSupportedError") {
+    return "This device cannot make the kind of key the console takes (ES256).";
+  }
+  if (name === "ConstraintError") {
+    return "This device cannot guard a passkey with a fingerprint, a face or a PIN. Set a screen lock and try again.";
+  }
+  return why(err);
+}
+
+// What a person typed as the name the device list can hold: 1 to 32 of a-z, 0-9 and -, with no
+// - at its ends. Empty when nothing of it can stay. The desk checks the name again.
+function listName(typed) {
+  return typed
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f'\u2019]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-/, "")
+    .slice(0, 32)
+    .replace(/-$/, "");
+}
+
+// The line that signs this key onto the next list, with nothing left to fill in. The Mac's
+// folder is the one the desk's README names. The approval key's file is found by its public
+// half, so the page names no path of a key.
+function lineForTheMac(said) {
+  const first = said.first === null ? "" : " --first " + said.first;
+  return "bash ~/console-list/device-list.sh add ~/console-list" + first + " --yes --desk " + window.location.origin +
+    " --code " + said.code + ' --key "$(grep -lF ' + said.signer + ' ~/.ssh/*.pub | head -n 1)"';
 }
 
 function proofOf(credential) {
@@ -85,7 +141,7 @@ function proofOf(credential) {
 }
 
 async function answerTo(challenge, allow) {
-  return navigator.credentials.get({
+  const credential = await navigator.credentials.get({
     publicKey: {
       challenge: decode(challenge.challenge),
       rpId: challenge.rpId,
@@ -94,6 +150,10 @@ async function answerTo(challenge, allow) {
       timeout: TIMEOUT_MS,
     },
   });
+  if (!credential) {
+    throw new Error("The browser gave no answer of the passkey. Try again.");
+  }
+  return credential;
 }
 
 function showList(list, refusal) {
@@ -130,15 +190,23 @@ async function signIn() {
   }
 }
 
-async function enrol(name) {
-  el("make").disabled = true;
+async function enrol(typed) {
+  clearTimeout(waiting);
   el("enrolled").hidden = true;
-  say("enrol-said", "Making a passkey.", false);
+  const name = listName(typed);
+  if (!name) {
+    say("enrol-said", "Give this device a name with at least one letter from a to z or one digit.", true);
+    return;
+  }
+  el("name").value = name;
+  el("make").disabled = true;
+  say("enrol-said", "Making a passkey with the name " + name + ".", false);
+  let made = null;
   try {
     // The desk names the passkeys' site. This challenge is not used for more than that: what
     // the desk checks is the proof below, made with a challenge asked after the key exists.
     const first = await ask("POST", "/desk/challenge");
-    const made = await navigator.credentials.create({
+    made = await navigator.credentials.create({
       publicKey: {
         rp: { id: first.rpId, name: "Console" },
         user: { id: crypto.getRandomValues(new Uint8Array(16)), name: name, displayName: name },
@@ -149,6 +217,13 @@ async function enrol(name) {
         timeout: TIMEOUT_MS,
       },
     });
+    if (!made) {
+      throw new Error("The browser gave no passkey. Try again.");
+    }
+    if (typeof made.response.getPublicKey !== "function") {
+      throw new Error("This browser is too old: it does not give the page a new passkey's key. " +
+        "Update it or use another.");
+    }
     const key = made.response.getPublicKey();
     const alg = made.response.getPublicKeyAlgorithm();
     if (!key || alg !== -7) {
@@ -164,16 +239,32 @@ async function enrol(name) {
       proof: proofOf(proof),
     });
     el("code").textContent = said.code;
-    el("command").textContent = "console/plasma-core-desk/tools/device-list.sh add <list folder> --key <signing key> \\\n" +
-      "  --desk " + window.location.origin + " --code " + said.code;
+    el("command").textContent = lineForTheMac(said);
+    say("copy-said", "", false);
     el("line").textContent = said.line;
     el("synced").hidden = !said.synced;
     el("enrolled").hidden = false;
-    say("enrol-said", "The desk holds this key for half an hour. It opens nothing yet.", false);
+    say("enrol-said", "The desk holds the key of " + name + " for half an hour. It opens nothing yet.", false);
+    waiting = setTimeout(tooLate, WAIT_MS);
   } catch (err) {
-    say("enrol-said", why(err), true);
+    say("enrol-said", whyNotEnrolled(err, made !== null), true);
   } finally {
     el("make").disabled = false;
+  }
+}
+
+function tooLate() {
+  el("enrolled").hidden = true;
+  say("enrol-said", "Half an hour is over and the desk has let this key go. If the Mac has not signed it, " +
+    "make a passkey again.", true);
+}
+
+async function copyLine() {
+  try {
+    await navigator.clipboard.writeText(el("command").textContent);
+    say("copy-said", "Copied. Paste it on the Mac.", false);
+  } catch (_) {
+    say("copy-said", "The browser did not copy it. Select the line above and copy it from there.", true);
   }
 }
 
@@ -183,10 +274,15 @@ async function start() {
   });
   el("enrol-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    enrol(el("name").value.trim());
+    enrol(el("name").value);
+  });
+  el("copy").addEventListener("click", () => {
+    copyLine();
   });
   if (!window.PublicKeyCredential || !navigator.credentials) {
-    say("said", "This browser has no passkeys, or the page is not open over TLS.", true);
+    const none = "This browser has no passkeys, or the page is not open over TLS.";
+    say("said", none, true);
+    say("enrol-said", none, true);
     el("go").disabled = true;
     el("make").disabled = true;
   }
@@ -194,7 +290,7 @@ async function start() {
     const health = await ask("GET", "/desk/health");
     showList(health.list, health.refusal);
   } catch (err) {
-    say("list", "The desk does not answer: " + why(err), true);
+    say("list", why(err), true);
   }
 }
 

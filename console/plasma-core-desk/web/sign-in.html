@@ -13,6 +13,7 @@
   <h1>Console</h1>
   <p id="list" class="quiet">Asking the desk for its device list.</p>
   <p id="note" class="note" hidden></p>
+  <noscript><p class="note">This page needs JavaScript. Without it no button here does anything.</p></noscript>
 
   <section id="sign-in">
     <button id="go" type="button">Sign in with this device's passkey</button>
@@ -24,21 +25,29 @@
     <h2>A new device</h2>
     <p class="quiet">This makes a passkey on this device and shows a code. Nothing opens until the
       operator has compared the code on the Mac and signed a device list that names this key.</p>
-    <form id="enrol-form">
+    <form id="enrol-form" novalidate>
       <label for="name">A name for this device</label>
-      <input id="name" name="name" type="text" required maxlength="32" pattern="[a-z0-9][a-z0-9\-]{0,31}"
+      <input id="name" name="name" type="text"
              autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="phone">
-      <p class="quiet">1 to 32 of a-z, 0-9 and -.</p>
+      <p class="quiet">The list holds 1 to 32 of a-z, 0-9 and -. The page makes that of what you type:
+        "Pixel 10" becomes pixel-10.</p>
       <button id="make" type="submit">Make a passkey for this device</button>
     </form>
     <p id="enrol-said" class="said" role="status" aria-live="polite"></p>
     <div id="enrolled" hidden>
       <h3>The code of this device's key</h3>
       <p id="code" class="code"></p>
-      <p>On the Mac, within half an hour:</p>
+      <p>On the Mac, within half an hour, this one line:</p>
       <pre id="command"></pre>
-      <p>The command shows the code again, computed from the key it fetched. Sign the list only
-        when the two codes are the same.</p>
+      <button id="copy" type="button">Copy the line</button>
+      <p id="copy-said" class="said" role="status" aria-live="polite"></p>
+      <p>It asks nothing: it fetches the waiting key, computes the code from it, and signs the next
+        device list only when that is the code above. The cluster admin then gives the list to
+        the desk, and this device can sign in.</p>
+      <p class="quiet">The Mac needs two things, once: a folder console-list in the home folder with the
+        list tool device-list.sh in it, and the approval key's .pub file in ~/.ssh. The line
+        finds that file by the public key this desk goes by. When the file lies elsewhere, write
+        its path after --key.</p>
       <p id="synced" class="note" hidden>This passkey says it may be synced to the other devices of
         its account. The list will show it as one key on several devices: removing it removes
         all of them.</p>

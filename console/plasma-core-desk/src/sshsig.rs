@@ -72,6 +72,8 @@ enum Kind {
 pub struct Signer {
     /// The key as SSH writes it on the wire: what a signature file must carry.
     blob: Vec<u8>,
+    /// The same in base64, as the public key file holds it.
+    text: String,
     kind: Kind,
 }
 
@@ -110,7 +112,16 @@ impl Signer {
         if !w.done() {
             return Err("the signing key has bytes after its end");
         }
-        Ok(Signer { blob, kind })
+        Ok(Signer {
+            blob,
+            text: text.to_string(),
+            kind,
+        })
+    }
+
+    /// The key in base64: the second word of its line.
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     /// `ed25519` or `p256`, for the log line at start.

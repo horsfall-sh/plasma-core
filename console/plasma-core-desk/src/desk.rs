@@ -178,6 +178,19 @@ struct PendingView {
     asked: String,
 }
 
+/// The answer to an enrolment: the waiting key, and what the page needs to write the operator's
+/// command with nothing left to fill in.
+#[derive(Serialize)]
+struct EnrolView {
+    #[serde(flatten)]
+    pending: PendingView,
+    /// The public key a list must be signed with, in base64 as its `.pub` file holds it. The
+    /// command finds the file by it, so the page names no path of a key.
+    signer: String,
+    /// The first list's number, while this desk has never taken a list.
+    first: Option<u64>,
+}
+
 #[derive(Serialize)]
 struct DeviceView {
     name: String,
@@ -658,6 +671,11 @@ impl Desk {
                     view.code,
                     when::text(now)
                 ));
+                let view = EnrolView {
+                    pending: view,
+                    signer: state.keeper.signer().text().to_string(),
+                    first: state.keeper.first(),
+                };
                 Response::json(200, json(&view))
             }
             Err(why) => {

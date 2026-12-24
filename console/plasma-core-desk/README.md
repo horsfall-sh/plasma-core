@@ -62,18 +62,27 @@ Only the operator's Mac writes the list, with `tools/device-list.sh` (bash 3.2, 
 `shasum`, `curl`). Every change is a new list with the next number, signed now, ending 30 days
 from now. The list before it is kept under `history/`.
 
+Once, before the first device: on the Mac make the folder `~/console-list` and put a copy of
+`tools/device-list.sh` from the release that runs into it. The lists are kept there too. The
+public half of the signing key lies in `~/.ssh` as a `.pub` file.
+
 1. On the new device, open the desk's page, give the device a name and make a passkey. The
-   page shows a **code**: six groups of four, a digest of the whole key. The desk holds the key
-   for half an hour and does nothing else with it.
-2. On the Mac:
+   page writes the name the way the list can hold it ("Pixel 10" becomes `pixel-10`) and shows
+   a **code**: six groups of four, a digest of the whole key. The desk holds the key for half
+   an hour and does nothing else with it.
+2. On the Mac, the one line the page shows, with every part filled in:
 
    ```
-   console/plasma-core-desk/tools/device-list.sh add <list folder> --key <signing key> \
-     --desk https://<name> --code <code>
+   bash ~/console-list/device-list.sh add ~/console-list --first <n> --yes \
+     --desk https://<name> --code <code> --key "$(grep -lF <public key> ~/.ssh/*.pub | head -n 1)"
    ```
+
+   `--first` is there only until the desk has taken its first list. The key's file is found by
+   the public key the desk was installed with, so nobody has to say where it lies.
 
    The script fetches the waiting key by the code, computes the code again from the key that
-   came back, and signs only when the two are the same. With `--line '<device line>'` instead
+   came back, and signs only when the two are the same. With `--yes` it asks nothing more, so
+   the line also runs where there is no terminal. With `--line '<device line>'` instead
    of `--desk` and `--code` it takes the line as the device shows it and asks the operator to
    compare the code by eye.
 3. The cluster admin puts the two files where the desk reads them. The desk logs
