@@ -349,7 +349,8 @@ pub fn First(screen: Screen) -> impl IntoView {
         <section class="first">
             {move || {
                 let s = both(screen, first::sentence);
-                let class = counted_class(screen, "fs-sentence");
+                let base = if s.look == first::Look::Grey { "fs-sentence st-grey" } else { "fs-sentence" };
+                let class = counted_class(screen, base);
                 view! { <p class=class>{s.text}</p> }
             }}
             {move || screen.views.with(|v| v.overview.failure()).map(|why| view! { <p class="st-bad fs-failed">{why}</p> })}
@@ -380,6 +381,12 @@ pub fn First(screen: Screen) -> impl IntoView {
                         }
                             .into_any()
                     }
+                }}
+                {move || {
+                    (!both(screen, first::needs).is_empty())
+                        .then(|| screen.views.with(first::needs_more))
+                        .flatten()
+                        .map(|said| view! { <p class="st-grey">{said}</p> })
                 }}
                 <p class="st-grey">{first::QUESTIONS_LATER}</p>
             </div>
@@ -520,10 +527,10 @@ pub fn First(screen: Screen) -> impl IntoView {
                 }}
                 {move || {
                     let lines = both(screen, first::refusals);
-                    let read = screen.views.with(|v| v.security.ready().is_some());
-                    if lines.is_empty() && read {
-                        view! { <p class="st-plain">"Nothing refused on the bus, as far as the reader has read."</p> }
-                            .into_any()
+                    let nothing = screen.views.with(first::refusals_empty).filter(|_| lines.is_empty());
+                    if let Some((look, said)) = nothing {
+                        let class = look.class();
+                        view! { <p class=class>{said}</p> }.into_any()
                     } else {
                         view! {
                             <ul class="refusals">

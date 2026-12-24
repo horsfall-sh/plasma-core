@@ -177,6 +177,32 @@ fn no_entry_yet(ix: &IndexState, refresh_error: Option<&ApiError>) -> bool {
     refresh_error.is_none() && ix.next == 0 && ix.size == 0
 }
 
+/// Why this answer does not cover the whole ledger, or `None` when it does. The reader folds
+/// a long ledger over several answers, so its first ones after a restart leave entries out.
+/// While something is left out, what was found stands, and nothing may be said from what was
+/// not found: "nothing needs you", "none stuck", "never seen".
+fn not_whole(ix: &IndexState, refresh_error: Option<&ApiError>) -> Option<String> {
+    if no_entry_yet(ix, refresh_error) {
+        None
+    } else if refresh_error.is_some() {
+        Some("the reader cannot read the ledger".to_string())
+    } else if ix.behind > 0 {
+        let are = if ix.behind == 1 { "is" } else { "are" };
+        Some(format!("{} {are} not read", ledger_entries(ix.behind)))
+    } else if !ix.chain_ok {
+        Some("the reader found a broken link in the ledger".to_string())
+    } else if ix.refused > 0 {
+        Some(format!("{} did not verify", ledger_entries(ix.refused)))
+    } else {
+        None
+    }
+}
+
+/// [`not_whole`] for the overview, which the sentence, the pane and the cards are made from.
+fn overview_not_whole(o: &Overview) -> Option<String> {
+    not_whole(&o.index, o.refresh_error.as_ref())
+}
+
 /// The one fixed place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fixed {
@@ -222,11 +248,15 @@ pub fn fixed(v: &Views, f: &Follow) -> Fixed {
     if ix.behind > 0 {
         return Fixed::new(Look::Warn, format!("behind by {}", ix.behind));
     }
-    if f.link() == Link::Connecting {
+    // Open again is not yet live: until an event was read, the feed's fault still stands.
+    if f.link() == Link::Connecting || f.troubled() {
         return Fixed::new(Look::Grey, "connecting");
     }
     Fixed::new(Look::Plain, "live")
 }
+
+/// Put after a statement that an unread entry could change.
+const AS_FAR_AS_READ: &str = ", as far as the reader has read";
 
 /// One thing that needs the operator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,15 +272,26 @@ fn need(look: Look, counted: bool, text: String) -> Need {
 }
 
 /// What the "Needs you" pane says when [`needs`] is empty. "Nothing needs you" is a statement
-/// about the bus, so it is said only with an overview that was read. Before the reader has
-/// answered, and after an answer that did not come or could not be read, the page does not
-/// know, and says that in grey.
-pub fn needs_empty(v: &Views) -> (Look, &'static str) {
-    match &v.overview {
-        Panel::Ready(_) => (Look::Plain, "Nothing needs you"),
+/// about the bus, so it is said only with an overview that was read and that covers the whole
+/// ledger. Before the reader has answered, after an answer that did not come or could not be
+/// read, and while the reader has not read every entry, the page does not know, and says that
+/// in grey.
+pub fn needs_empty(v: &Views) -> (Look, String) {
+    let (look, said) = match &v.overview {
+        Panel::Ready(o) => match overview_not_whole(o) {
+            Some(why) => return (Look::Grey, format!("Not known yet: {why}")),
+            None => (Look::Plain, "Nothing needs you"),
+        },
         Panel::Waiting => (Look::Grey, "Not known yet: the reader has not answered"),
         Panel::Failed { .. } => (Look::Grey, "Not known: the reader's answer could not be read"),
-    }
+    };
+    (look, said.to_string())
+}
+
+/// The grey line under a list of [`needs`] that may not be all of it.
+pub fn needs_more(v: &Views) -> Option<String> {
+    let why = overview_not_whole(v.overview.ready()?)?;
+    Some(format!("More may need you: {why}."))
 }
 
 /// What needs the operator, from the ledger alone. Empty reads what [`needs_empty`] says.
@@ -307,11 +348,13 @@ pub fn needs(v: &Views, f: &Follow) -> Vec<Need> {
             ),
         ));
     }
+    // The enrolment may be in an entry that is not read.
+    let so_far = overview_not_whole(o).map_or("", |_| AS_FAR_AS_READ);
     for name in &o.enrolment.missing.rows {
         out.push(need(
             Look::Warn,
             true,
-            format!("{name} is expected and is not enrolled on the bus."),
+            format!("{name} is expected and is not enrolled on the bus{so_far}."),
         ));
     }
     let more = o
@@ -402,7 +445,7 @@ fn sentence_case(s: &str) -> String {
 pub struct Card {
     pub name: String,
     /// The state light's word: `stuck`, `mail waiting`, `active`, `quiet`, `never seen`,
-    /// `not sent`.
+    /// `not sent`, `not known`.
     pub light: &'static str,
     pub look: Look,
     /// The state in a sentence.
@@ -461,6 +504,8 @@ pub fn cards(v: &Views) -> Vec<Card> {
     // them. When the total is larger, a name with no time may be one of those left out.
     let sent = o.last_activity.rows.len() as u64;
     let cut = o.last_activity.total > sent;
+    let unread = overview_not_whole(o);
+    let so_far = unread.as_ref().map_or("", |_| AS_FAR_AS_READ);
     let terminals: BTreeMap<&str, &str> = v
         .terminals
         .ready()
@@ -478,8 +523,9 @@ pub fn cards(v: &Views) -> Vec<Card> {
             // when it was last on the bus. That is not "never".
             let not_sent = last.is_none() && cut;
             let seen = match last {
-                Some(l) => format!("last on the bus {} ago, {}", age(o.now - l), et_time(l)),
+                Some(l) => format!("last on the bus {} ago, {}{so_far}", age(o.now - l), et_time(l)),
                 None if not_sent => "last time on the bus not sent by the reader".to_string(),
+                None if unread.is_some() => "not found on the bus, as far as the reader has read".to_string(),
                 None => "never on the bus, as far as the reader has read".to_string(),
             };
             let (light, look, line) = if !stuck.is_empty() {
@@ -500,6 +546,10 @@ pub fn cards(v: &Views) -> Vec<Card> {
                 )
             } else if recent {
                 ("active", Look::Plain, "on the bus in the last 15 minutes".to_string())
+            } else if let Some(why) = &unread {
+                // Its newest entry may be among those not read, so it is neither quiet nor
+                // never seen.
+                ("not known", Look::Grey, format!("not known yet: {why}"))
             } else if last.is_some() {
                 (
                     "quiet",
@@ -554,6 +604,8 @@ pub struct Sentence {
     pub text: String,
     /// Counted before the ledger changed: drawn grey, with [`BEFORE_THE_CHANGE`] beside it.
     pub stale: bool,
+    /// Grey while the reader has not read the whole ledger.
+    pub look: Look,
 }
 
 /// The sentence, by fixed rules and never by a model.
@@ -565,12 +617,14 @@ pub fn sentence(v: &Views, f: &Follow) -> Sentence {
             return Sentence {
                 text: "Reading the bus.".to_string(),
                 stale,
+                look: Look::Plain,
             };
         }
         Panel::Failed { .. } => {
             return Sentence {
                 text: "The first screen could not be read.".to_string(),
                 stale,
+                look: Look::Plain,
             };
         }
     };
@@ -578,9 +632,17 @@ pub fn sentence(v: &Views, f: &Follow) -> Sentence {
         return Sentence {
             text: "The ledger has no entry yet.".to_string(),
             stale,
+            look: Look::Plain,
         };
     }
     let n = needs(v, f).len();
+    if let Some(why) = overview_not_whole(o) {
+        return Sentence {
+            text: sentence_so_far(n, o, &cards(v), &why),
+            stale,
+            look: Look::Grey,
+        };
+    }
     let needs = match n {
         0 => "Nothing needs you".to_string(),
         1 => "1 thing needs you".to_string(),
@@ -613,6 +675,34 @@ pub fn sentence(v: &Views, f: &Follow) -> Sentence {
     Sentence {
         text: format!("{needs}. {agents}, {stuck}. {refused}{security}."),
         stale,
+        look: Look::Plain,
+    }
+}
+
+/// The sentence while the reader has not read the whole ledger, and `why`. It names what was
+/// found and never a zero: a count of nothing is not known yet.
+fn sentence_so_far(needs: usize, o: &Overview, cards: &[Card], why: &str) -> String {
+    let needs = match needs {
+        0 => format!("Not known yet whether anything needs you: {why}."),
+        1 => format!("1 thing needs you, and more may: {why}."),
+        n => format!("{n} things need you, and more may: {why}."),
+    };
+    let active = cards.iter().filter(|c| c.active).count() as u64;
+    let stuck = cards.iter().filter(|c| c.light == "stuck").count() as u64;
+    let found: Vec<String> = [
+        (active, "agent", " active"),
+        (stuck, "agent", " stuck"),
+        (o.denials.last_day.count, "action", " refused in the last day"),
+        (o.denials.security_events, "security event", " on record"),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .map(|(n, what, state)| format!("{}{state}", count(n, what)))
+    .collect();
+    if found.is_empty() {
+        needs
+    } else {
+        format!("{needs} Found so far: {}.", found.join(", "))
     }
 }
 
@@ -671,6 +761,22 @@ fn group_line(g: &SecurityGroup) -> String {
     } else {
         format!("{who} was refused {}: {}{last}", times(g.total), reason(&g.reason))
     }
+}
+
+/// What the refusals lane says when [`refusals`] is empty: by the same rule as
+/// [`needs_empty`], on the answer the lane is made from. `None` before that answer was read.
+pub fn refusals_empty(v: &Views) -> Option<(Look, String)> {
+    let s = v.security.ready()?;
+    Some(match not_whole(&s.index, s.refresh_error.as_ref()) {
+        Some(why) => (
+            Look::Grey,
+            format!("Not known yet whether anything was refused: {why}."),
+        ),
+        None => (
+            Look::Plain,
+            "Nothing refused on the bus, as far as the reader has read.".to_string(),
+        ),
+    })
 }
 
 /// The refusals lane: the doubt first when there is one, then one line a group, repeats
@@ -1016,7 +1122,7 @@ mod tests {
         assert!(needs(&waiting, &f).is_empty());
         assert_eq!(
             needs_empty(&waiting),
-            (Look::Grey, "Not known yet: the reader has not answered")
+            (Look::Grey, "Not known yet: the reader has not answered".to_string())
         );
         let failed = Views {
             overview: Panel::Failed {
@@ -1028,9 +1134,155 @@ mod tests {
         assert!(needs(&failed, &f).is_empty());
         assert_eq!(
             needs_empty(&failed),
-            (Look::Grey, "Not known: the reader's answer could not be read")
+            (
+                Look::Grey,
+                "Not known: the reader's answer could not be read".to_string()
+            )
         );
-        assert_eq!(needs_empty(&views(overview())), (Look::Plain, "Nothing needs you"));
+        assert_eq!(
+            needs_empty(&views(overview())),
+            (Look::Plain, "Nothing needs you".to_string())
+        );
+    }
+
+    /// The reader folds a long ledger over several answers. While entries are not read, the
+    /// page makes no calm statement from what it did not find: not in the pane, not in the
+    /// sentence, not on a card, not in the refusals lane.
+    #[test]
+    fn nothing_calm_is_said_while_the_reader_has_not_read_the_whole_ledger() {
+        let f = open();
+        let mut o = overview();
+        o.index.behind = 12;
+        let mut v = views(o);
+        if let Panel::Ready(s) = &mut v.security {
+            s.index.behind = 12;
+        }
+        v.expected = Panel::Ready(Expected {
+            configured: true,
+            expected: vec![ExpectedName {
+                name: "scribe".to_string(),
+            }],
+        });
+        assert!(needs(&v, &f).is_empty());
+        assert_eq!(
+            needs_empty(&v),
+            (Look::Grey, "Not known yet: 12 ledger entries are not read".to_string())
+        );
+        let s = sentence(&v, &f);
+        assert_eq!(
+            s.text,
+            "Not known yet whether anything needs you: 12 ledger entries are not read. \
+             Found so far: 2 agents active."
+        );
+        assert_eq!(s.look, Look::Grey);
+        assert!(!s.stale);
+        assert_eq!(
+            refusals_empty(&v),
+            Some((
+                Look::Grey,
+                "Not known yet whether anything was refused: 12 ledger entries are not read.".to_string()
+            ))
+        );
+
+        // The roster agent with no time, and the one whose newest known time is 3 hours old.
+        let all = cards(&v);
+        let card = |name: &str| all.iter().find(|c| c.name == name).unwrap();
+        for name in ["scribe", "analyst"] {
+            assert_eq!(card(name).light, "not known");
+            assert_eq!(card(name).look, Look::Grey);
+            assert_eq!(card(name).line, "not known yet: 12 ledger entries are not read");
+        }
+        assert_eq!(
+            card("scribe").seen,
+            "not found on the bus, as far as the reader has read"
+        );
+        assert!(card("analyst").seen.starts_with("last on the bus 3 hours ago, "));
+        assert!(card("analyst").seen.ends_with(", as far as the reader has read"));
+        assert_eq!(card("builder").light, "active");
+
+        // The same words for the other three reasons an answer is not whole.
+        let empty_pane = |change: &dyn Fn(&mut Overview)| {
+            let mut o = overview();
+            change(&mut o);
+            let v = views(o);
+            assert_eq!(sentence(&v, &f).look, Look::Grey);
+            assert!(!sentence(&v, &f).text.contains("none stuck"));
+            assert!(!sentence(&v, &f).text.contains("No action refused"));
+            needs_empty(&v).1
+        };
+        assert_eq!(
+            empty_pane(&|o| o.index.behind = 1),
+            "Not known yet: 1 ledger entry is not read"
+        );
+        assert_eq!(
+            empty_pane(&|o| o.index.refused = 2),
+            "Not known yet: 2 ledger entries did not verify"
+        );
+        assert_eq!(
+            empty_pane(&|o| o.index.chain_ok = false),
+            "Not known yet: the reader found a broken link in the ledger"
+        );
+        assert_eq!(
+            empty_pane(&|o| {
+                o.refresh_error = Some(ApiError {
+                    code: "bus_unreachable".to_string(),
+                    detail: "connection refused".to_string(),
+                    retryable: true,
+                })
+            }),
+            "Not known yet: the reader cannot read the ledger"
+        );
+
+        // With every entry read, the lane says so, and in no colour.
+        assert_eq!(
+            refusals_empty(&views(overview())),
+            Some((
+                Look::Plain,
+                "Nothing refused on the bus, as far as the reader has read.".to_string()
+            ))
+        );
+        assert_eq!(refusals_empty(&Views::default()), None);
+        assert_eq!(needs_more(&views(overview())), None);
+    }
+
+    /// Trouble that was found is found, whatever is not read yet: it stays in the pane in its
+    /// own colour and in the sentence, and both say that there may be more.
+    #[test]
+    fn trouble_already_found_stays_shown_while_entries_are_not_read() {
+        let f = open();
+        let mut o = overview();
+        o.index.behind = 12;
+        o.stuck = ranked(vec![
+            stuck("builder", "dead", 1, 3 * 3600),
+            stuck("analyst", "not_collected", 2, 40 * 60),
+        ]);
+        o.denials.last_day.count = 1;
+        o.enrolment.missing = ranked(vec!["scribe".to_string()]);
+        let v = views(o);
+        let got = needs(&v, &f);
+        let texts: Vec<&str> = got.iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "1 message to builder ended undelivered, the oldest 3 hours ago.",
+                "scribe is expected and is not enrolled on the bus, as far as the reader has read.",
+            ]
+        );
+        assert_eq!(got[0].look, Look::Bad);
+        assert_eq!(
+            needs_more(&v).as_deref(),
+            Some("More may need you: 12 ledger entries are not read.")
+        );
+        assert_eq!(
+            sentence(&v, &f).text,
+            "2 things need you, and more may: 12 ledger entries are not read. \
+             Found so far: 1 agent active, 2 agents stuck, 1 action refused in the last day."
+        );
+        let all = cards(&v);
+        assert_eq!(
+            all.iter().filter(|c| c.light == "stuck" && c.look == Look::Bad).count(),
+            2
+        );
     }
 
     fn security_group(ago: i64) -> SecurityGroup {
@@ -1177,7 +1429,7 @@ mod tests {
                 "The reader found a broken link in the ledger.",
                 "2 ledger entries did not verify and are counted nowhere.",
                 "1 message to builder ended undelivered, the oldest 3 hours ago.",
-                "scribe is expected and is not enrolled on the bus.",
+                "scribe is expected and is not enrolled on the bus, as far as the reader has read.",
                 "2 more expected and not enrolled, not named here.",
                 "old-builder is suspended on the bus.",
             ]
@@ -1389,6 +1641,11 @@ mod tests {
         let mut lost = open();
         lost.on_lost();
         assert_eq!(fixed(&views(overview()), &lost), Fixed::new(Look::Warn, "disconnected"));
+        // Open again, and nothing was heard on it yet: not live until an event is read.
+        lost.on_open();
+        assert_eq!(fixed(&views(overview()), &lost), Fixed::new(Look::Grey, "connecting"));
+        lost.on_quiet();
+        assert_eq!(fixed(&views(overview()), &lost), Fixed::new(Look::Plain, "live"));
 
         let mut o = overview();
         o.index.behind = 12;

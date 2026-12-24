@@ -120,7 +120,18 @@ the desk has no route.
    AuthorizationPolicy named `plasma-core-console*` in `istio-system`, or a NetworkPolicy
    `plasma-core-console-from-ingressgateway`, they belong to the reader's old route
    (`manifests/35`, `40`, `45` and the first policy of `10`). With the desk in place they are
-   removed, after the reviewer has seen their names in this run's record:
+   removed, after the reviewer has seen their names in this run's record.
+
+   Before the removal, ask for the host name that VirtualService lists (it is in this run's
+   record), from a device on the home network:
+
+   ```
+   curl -sS -o /dev/null -w '%{http_code}\n' https://<the reader's old host>/
+   ```
+
+   Wanted: an answer from the reader, 200. It shows that the name is typed right and leads to
+   the gateway, so that the same command means something after the removal. Without it, stop
+   and correct the name first. Then remove them:
 
    ```
    kubectl -n istio-system delete virtualservices.networking.istio.io plasma-core-console
@@ -130,14 +141,9 @@ the desk has no route.
 
    If step 1 showed none of them, nothing is removed.
 
-   Then show that the reader's old way in is closed. From a device on the home network, ask
-   for the host name the removed VirtualService listed (it is in this run's record):
-
-   ```
-   curl -sS -o /dev/null -w '%{http_code}\n' https://<the reader's old host>/
-   ```
-
-   Wanted: 404 from the gateway, or no answer at all. A 200 means the reader is still open
+   Then show that the reader's old way in is closed: the same command, from the same device.
+   Wanted: 404 from the gateway, and only that. No answer at all proves nothing: a typing slip
+   or a name that no longer resolves looks the same. A 200 means the reader is still open
    beside the sign-in: stop there, and do not call the desk installed. Until this check has
    been run and read, the reader counts as reachable without a sign-in.
 

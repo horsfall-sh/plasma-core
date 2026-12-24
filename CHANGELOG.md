@@ -23,7 +23,9 @@ new console page, and one fix to the client, which the sidecar carries.
   says when it failed. A green mark is shown only where a check stands behind it: an entry the
   page did not check says so. A calm line likewise: "live" is read only from a feed that gave a
   sign of life in the last 30 seconds (the reader sends a `quiet` event on a feed with nothing
-  to say), and "Nothing needs you" only from an overview that was read.
+  to say), and "Nothing needs you" only from an overview that was read and covers the whole
+  ledger. While entries are not read, the page says how many, and makes no statement from what
+  it did not find.
 - Console, a sign-in desk (`plasma-core-desk`), the one part of the console with a route. It
   lets a device in on a passkey, and only a device that a signed device list names. It reads;
   it writes nothing to the bus. Its deploy files under `console/deploy/desk/` are a draft and
