@@ -130,6 +130,17 @@ the desk has no route.
 
    If step 1 showed none of them, nothing is removed.
 
+   Then show that the reader's old way in is closed. From a device on the home network, ask
+   for the host name the removed VirtualService listed (it is in this run's record):
+
+   ```
+   curl -sS -o /dev/null -w '%{http_code}\n' https://<the reader's old host>/
+   ```
+
+   Wanted: 404 from the gateway, or no answer at all. A 200 means the reader is still open
+   beside the sign-in: stop there, and do not call the desk installed. Until this check has
+   been run and read, the reader counts as reachable without a sign-in.
+
 ## The emergency step: a device is lost and the Mac cannot sign
 
 Who: the operator tells the lead by any way he has; the lead orders it; the cluster admin does

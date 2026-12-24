@@ -126,6 +126,10 @@ pub struct Window {
 pub struct Denials {
     pub total: u64,
     pub last_day: Window,
+    /// Security events, which the reader counts apart from refusals: a caller that failed a
+    /// check of who it is. Counted since the ledger began; there is no day's share of them.
+    #[serde(default)]
+    pub security_events: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

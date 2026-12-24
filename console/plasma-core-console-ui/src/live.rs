@@ -79,7 +79,7 @@ pub struct Follow {
     /// The last fault of the feed itself: an event this page could not read.
     fault: Option<String>,
     link: Link,
-    /// Failed tries in a row since the connection was last open.
+    /// Failed tries in a row since the feed last sent an event this page could read.
     tries: u32,
     /// The latest entries drawn, oldest first.
     kept: VecDeque<LiveEntry>,
@@ -109,6 +109,7 @@ impl Follow {
         if id.parse::<u64>().ok() != Some(entry.index) {
             return self.unreadable("an entry of the live feed carried two different numbers");
         }
+        self.was_read();
         if self.doubt.is_some() {
             // Nothing is added to a view of a ledger that is no longer the one served.
             return Step::Nothing;
@@ -137,6 +138,7 @@ impl Follow {
         let Ok(ev) = serde_json::from_str::<ReloadEvent>(data) else {
             return self.unreadable("a reload of the live feed could not be read");
         };
+        self.was_read();
         let news = self.placed || self.doubt.is_some();
         if self.doubt.take().is_some() {
             // The lines drawn so far are from the ledger before the change.
@@ -154,15 +156,24 @@ impl Follow {
         let text = serde_json::from_str::<DoubtEvent>(data)
             .map(|d| d.text)
             .unwrap_or_else(|_| "the ledger got shorter or was replaced".to_string());
+        self.was_read();
         self.doubt = Some(text);
         self.last = None;
         self.placed = true;
         Step::FetchWhole
     }
 
-    /// The connection opened.
+    /// The connection opened. That is not yet a feed this page can read, so the fault and the
+    /// count of failed tries stand until the first event that is read. If an open alone
+    /// cleared them, an entry this page cannot read would be asked for again every second
+    /// for ever, with its fault wiped from the screen each time. On a quiet bus the count
+    /// stays until the next event; the wait it gives has a limit.
     pub fn on_open(&mut self) {
         self.link = Link::Open;
+    }
+
+    /// An event of the feed was read: the feed works.
+    fn was_read(&mut self) {
         self.tries = 0;
         self.fault = None;
     }
@@ -373,16 +384,26 @@ mod tests {
         assert_eq!(f.on_reload("{}"), Step::Reconnect);
         assert_eq!(drawn(&f), [0]);
         assert_eq!(f.url(), "/api/live?after=0");
+        // An open connection alone does not clear the fault: the event that could not be
+        // read is the next one the reader sends. The first event that is read clears it.
         f.on_open();
+        assert_eq!(f.fault(), Some("a reload of the live feed could not be read"));
+        assert_eq!(feed(&mut f, 1), Step::Drawn);
         assert_eq!(f.fault(), None);
     }
 
     #[test]
-    fn the_wait_before_the_next_try_grows_to_a_limit_and_starts_again_after_an_open() {
+    fn the_wait_before_the_next_try_grows_to_a_limit_and_starts_again_after_an_event_is_read() {
         let mut f = Follow::default();
         let waits: Vec<u32> = (0..7).map(|_| f.on_lost()).collect();
         assert_eq!(waits, [1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]);
+        // An open alone does not start the wait again: a feed that opens and then sends an
+        // entry this page cannot read is not tried every second.
         f.on_open();
+        assert_eq!(f.on_entry("0", "not json"), Step::Reconnect);
+        assert_eq!(f.on_lost(), 15_000);
+        f.on_open();
+        assert_eq!(feed(&mut f, 0), Step::Drawn);
         assert_eq!(f.on_lost(), 1_000);
     }
 }

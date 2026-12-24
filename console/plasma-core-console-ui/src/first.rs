@@ -31,6 +31,9 @@ use crate::types::{ApiError, Expected, IndexState, LiveEntry, Overview, Security
 /// An agent seen on the bus within this many seconds is "active".
 pub const ACTIVE_WINDOW: i64 = 15 * 60;
 
+/// A security event needs the operator for this long after it happened: one day.
+pub const SECURITY_FRESH: i64 = 24 * 3600;
+
 /// How many tasks the feed panel shows, newest first.
 pub const FEED_TASKS: usize = 30;
 
@@ -326,7 +329,42 @@ pub fn needs(v: &Views, f: &Follow) -> Vec<Need> {
     for name in &o.enrolment.suspended {
         out.push(need(Look::Warn, true, format!("{name} is suspended on the bus.")));
     }
+    if let Some(when) = security_needs(v, o) {
+        out.push(need(
+            Look::Bad,
+            true,
+            format!(
+                "{} on record, {when}. The refusals on this screen name them.",
+                count(o.denials.security_events, "security event")
+            ),
+        ));
+    }
     out
+}
+
+/// Whether the security events on record need the operator now, and what is known of when
+/// the latest was. They are counted apart from refusals, so "no action refused" says nothing
+/// about them. One needs the operator while it is fresh ([`SECURITY_FRESH`]), and also when
+/// this page cannot tell how old the latest is: the list was not read, or the reader left
+/// groups out of it.
+fn security_needs(v: &Views, o: &Overview) -> Option<String> {
+    if o.denials.security_events == 0 {
+        return None;
+    }
+    let groups = v.security.ready().map(|s| &s.groups);
+    let latest = groups.and_then(|g| {
+        g.rows
+            .iter()
+            .filter(|g| g.kind == "security")
+            .filter_map(|g| g.last)
+            .max()
+    });
+    let all_sent = groups.is_some_and(|g| g.total <= g.rows.len() as u64);
+    match latest {
+        Some(t) if o.now - t <= SECURITY_FRESH => Some(format!("the latest {} ago", age(o.now - t))),
+        Some(_) if all_sent => None,
+        _ => Some("and when the latest was is not known here".to_string()),
+    }
 }
 
 fn ledger_entries(n: u64) -> String {
@@ -552,8 +590,14 @@ pub fn sentence(v: &Views, f: &Follow) -> Sentence {
         1 => "1 action refused in the last day".to_string(),
         n => format!("{n} actions refused in the last day"),
     };
+    // Security events are not refusals and are not in that count. With any on record the
+    // sentence names them, so that "no action refused" is never the whole of it.
+    let security = match o.denials.security_events {
+        0 => String::new(),
+        n => format!("; {} on record", count(n, "security event")),
+    };
     Sentence {
-        text: format!("{needs}. {agents}, {stuck}. {refused}."),
+        text: format!("{needs}. {agents}, {stuck}. {refused}{security}."),
         stale,
     }
 }
@@ -926,6 +970,7 @@ mod tests {
         o.denials = Denials {
             total: 9,
             last_day: Window { count: 1 },
+            ..Default::default()
         };
         o.enrolment.suspended = vec!["old-builder".to_string()];
         o.enrolment.missing = ranked(vec!["scribe".to_string()]);
@@ -972,6 +1017,77 @@ mod tests {
             (Look::Grey, "Not known: the reader's answer could not be read")
         );
         assert_eq!(needs_empty(&views(overview())), (Look::Plain, "Nothing needs you"));
+    }
+
+    fn security_group(ago: i64) -> SecurityGroup {
+        SecurityGroup {
+            kind: "security".to_string(),
+            actor: "unauthenticated".to_string(),
+            claimed: Some("builder".to_string()),
+            reason: "forged_sender".to_string(),
+            total: 2,
+            last: Some(NOW - ago),
+        }
+    }
+
+    /// Review finding 6: security events are counted apart from refusals. With one on record
+    /// the sentence names it, and while it is fresh, or its age is not known here, it is
+    /// under "Needs you". "No action refused" alone is said only with none on record.
+    #[test]
+    fn a_security_event_is_named_in_the_sentence_and_needs_you_while_fresh() {
+        let f = open();
+        let mut o = overview();
+        o.denials.security_events = 2;
+        let mut v = views(o);
+        let groups = |rows: Vec<SecurityGroup>| Security {
+            now: NOW,
+            groups: ranked(rows),
+            index: index(),
+            ..Default::default()
+        };
+
+        // Fresh: it needs the operator, and the sentence counts it and names it.
+        v.security = Panel::Ready(groups(vec![security_group(5 * 60)]));
+        let texts: Vec<String> = needs(&v, &f).into_iter().map(|n| n.text).collect();
+        assert_eq!(
+            texts,
+            ["2 security events on record, the latest 5 minutes ago. The refusals on this screen name them."]
+        );
+        assert_eq!(needs(&v, &f)[0].look, Look::Bad);
+        assert_eq!(
+            sentence(&v, &f).text,
+            "1 thing needs you. 2 agents active, none stuck. No action refused in the last day; \
+             2 security events on record."
+        );
+
+        // Older than a day, with every group sent: named in the sentence, not under "Needs you".
+        v.security = Panel::Ready(groups(vec![security_group(3 * 24 * 3600)]));
+        assert!(needs(&v, &f).is_empty());
+        assert_eq!(
+            sentence(&v, &f).text,
+            "Nothing needs you. 2 agents active, none stuck. No action refused in the last day; \
+             2 security events on record."
+        );
+
+        // The reader left groups out: a newer one may be among them, so it is not dropped.
+        let mut cut = groups(vec![security_group(3 * 24 * 3600)]);
+        cut.groups.total = 12;
+        v.security = Panel::Ready(cut);
+        assert_eq!(
+            needs(&v, &f)[0].text,
+            "2 security events on record, and when the latest was is not known here. \
+             The refusals on this screen name them."
+        );
+
+        // The list was not read at all: the same.
+        v.security = Panel::Waiting;
+        assert_eq!(needs(&v, &f).len(), 1);
+
+        // None on record: the sentence is as it was.
+        assert_eq!(
+            sentence(&views(overview()), &f).text,
+            "Nothing needs you. 2 agents active, none stuck. No action refused in the last day."
+        );
     }
 
     #[test]
