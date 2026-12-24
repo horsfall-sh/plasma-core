@@ -10,6 +10,13 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+### Fixed
+
+- The bus takes checkpoints of a ledger of any length. It read the whole ledger in one request to
+  store a checkpoint or give a proof, and the store server refuses an answer of more than 50,000
+  rows, so past that length every checkpoint would have been refused as `store_unavailable`. The
+  ledger is now read in pages.
+
 ## [1.4.0-rc.3] - 2026-12-23
 
 A release candidate for 1.4.0. Wire version unchanged: nothing here changes a frame, a ledger

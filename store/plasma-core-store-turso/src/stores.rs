@@ -1223,7 +1223,7 @@ impl LedgerStore for TursoLedger {
             None => Ok(None),
         }
     }
-    async fn range(&self, from: u64, to: u64) -> Result<Vec<(u64, Hash, Vec<u8>)>, StoreError> {
+    async fn range_page(&self, from: u64, to: u64) -> Result<Vec<(u64, Hash, Vec<u8>)>, StoreError> {
         rows(
             &self.0,
             "SELECT idx, hash, bytes FROM ledger WHERE idx >= ?1 AND idx < ?2 ORDER BY idx",

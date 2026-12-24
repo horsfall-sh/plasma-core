@@ -358,6 +358,12 @@ pub trait RegistryStore: KeyStore {
     async fn is_frozen(&self, identity: &str) -> Result<bool, StoreError>;
 }
 
+/// The most ledger entries one [`LedgerStore::range_page`] may ask for. A store answers a request
+/// with a bounded number of rows (the store server refuses past its `limits::MAX_ROWS`), and the
+/// ledger only grows, so a reader of the whole ledger must not ask for it in one go. The store
+/// server checks at compile time that this stays within its bound.
+pub const LEDGER_PAGE: u64 = 4096;
+
 /// The ledger: append-only, hash-linked (§10.1). `append` is a compare-and-set on the head.
 pub trait LedgerStore {
     async fn head(&self) -> Result<Option<(u64, Hash)>, StoreError>;
@@ -392,7 +398,27 @@ pub trait LedgerStore {
         epoch: u64,
     ) -> Result<u64, StoreError>;
     async fn get(&self, index: u64) -> Result<Option<(Hash, Vec<u8>)>, StoreError>;
-    async fn range(&self, from: u64, to: u64) -> Result<Vec<(u64, Hash, Vec<u8>)>, StoreError>;
+    /// Entries `[from, to)` in one request to the store: at most [`LEDGER_PAGE`] of them. This is
+    /// what a backend writes; a caller uses [`LedgerStore::range`], which has no such bound.
+    async fn range_page(&self, from: u64, to: u64) -> Result<Vec<(u64, Hash, Vec<u8>)>, StoreError>;
+    /// Entries `[from, to)` in index order, read a page at a time. Fewer come back only where the
+    /// ledger ends; a page that fails fails the whole read. An entry never changes once written,
+    /// so pages read one after another are the same entries one read would have given.
+    async fn range(&self, from: u64, to: u64) -> Result<Vec<(u64, Hash, Vec<u8>)>, StoreError> {
+        let mut out = Vec::new();
+        let mut at = from;
+        while at < to {
+            let end = at.saturating_add(LEDGER_PAGE).min(to);
+            let page = self.range_page(at, end).await?;
+            let short = (page.len() as u64) < end - at;
+            out.extend(page);
+            if short {
+                break;
+            }
+            at = end;
+        }
+        Ok(out)
+    }
     /// A-167: the store fence as (active slot, epoch); `None` when it was never armed. A store
     /// that cannot be asked is an error, never `None`.
     async fn active_fence(&self) -> Result<Option<(String, u64)>, StoreError>;

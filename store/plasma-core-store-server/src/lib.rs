@@ -58,8 +58,9 @@ pub mod limits {
     pub const MAX_BATCH_STEPS: usize = 32;
     /// Steps in one cursor batch. The client sends exactly one.
     pub const MAX_CURSOR_STEPS: usize = 1;
-    /// Rows in one answer.
+    /// Rows in one answer. The bus reads the ledger, which has no bound, in pages below this.
     pub const MAX_ROWS: usize = 50_000;
+    const _: () = assert!(plasma_core_store::LEDGER_PAGE <= MAX_ROWS as u64);
     /// How long a socket may be silent mid-request.
     pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
     /// How long an unused stream keeps its connection, and its transaction. The serving loop

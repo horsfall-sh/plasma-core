@@ -709,6 +709,8 @@ struct LedgerInner {
     passing: u32,
     /// Every `range` fails while set (see [`MemLedger::fail_range`]).
     fail_range: bool,
+    /// The most rows one answer may hold (see [`MemLedger::limit_rows`]).
+    max_rows: Option<u64>,
     /// The store fence as (active slot, epoch); `None` until armed.
     fence: Option<(String, u64)>,
     flipback_at: Option<i64>,
@@ -775,6 +777,11 @@ impl MemLedger {
     /// a path reads no range at all (A-148 F15).
     pub fn fail_range(&self, on: bool) {
         lock(&self.0).fail_range = on;
+    }
+    /// A fault for tests: an answer of more than `max` rows is refused as `Unavailable`, as the
+    /// store server refuses one past its row limit.
+    pub fn limit_rows(&self, max: u64) {
+        lock(&self.0).max_rows = Some(max);
     }
     /// Another handle on the same ledger, for a test that plays a second instance writing to
     /// it from inside another store's call.
@@ -845,21 +852,25 @@ impl LedgerStore for MemLedger {
     async fn get(&self, index: u64) -> Result<Option<(Hash, Vec<u8>)>, StoreError> {
         Ok(lock(&self.0).entries.get(index as usize).cloned())
     }
-    async fn range(&self, from: u64, to: u64) -> Result<Vec<(u64, Hash, Vec<u8>)>, StoreError> {
-        if lock(&self.0).fail_range {
+    async fn range_page(&self, from: u64, to: u64) -> Result<Vec<(u64, Hash, Vec<u8>)>, StoreError> {
+        let l = lock(&self.0);
+        if l.fail_range {
             return Err(StoreError::Unavailable("ledger: injected range failure".into()));
         }
-        Ok(self
-            .0
-            .lock()
-            .expect("mem ledger lock poisoned")
+        let rows: Vec<_> = l
             .entries
             .iter()
             .enumerate()
             .skip(from as usize)
             .take((to.saturating_sub(from)) as usize)
             .map(|(i, (h, b))| (i as u64, *h, b.clone()))
-            .collect())
+            .collect();
+        if l.max_rows.is_some_and(|max| rows.len() as u64 > max) {
+            return Err(StoreError::Unavailable(
+                "ledger: more rows than one answer holds".into(),
+            ));
+        }
+        Ok(rows)
     }
     async fn active_fence(&self) -> Result<Option<(String, u64)>, StoreError> {
         Ok(self.fence())
@@ -1227,7 +1238,45 @@ impl PayloadStore for MemPayload {
 #[cfg(test)]
 mod tests {
     use super::{LedgerAppend, LedgerStore, MemLedger, MemSpace};
-    use crate::{block_on, conformance};
+    use crate::{LEDGER_PAGE, block_on, conformance};
+
+    /// `range` never asks for more than a page, whatever the ledger's length, and what it gives
+    /// back is what one read would have given: every entry once, in order, across a page's edge.
+    #[test]
+    fn a_ledger_range_is_read_in_pages_and_loses_nothing_at_an_edge() {
+        block_on(async {
+            let mut l = MemLedger::default();
+            let n = 2 * LEDGER_PAGE + 1;
+            let mut head = None;
+            for i in 0..n {
+                let mut h = [0u8; 32];
+                h[..8].copy_from_slice(&i.to_be_bytes());
+                l.append(head, h, i.to_be_bytes().to_vec()).await.unwrap();
+                head = Some(h);
+            }
+            l.limit_rows(LEDGER_PAGE);
+            assert!(l.range_page(0, LEDGER_PAGE + 1).await.is_err(), "the limit is in force");
+            // [from, to), and past the end, where what there is comes back
+            for (from, to) in [
+                (0, n),
+                (0, LEDGER_PAGE),
+                (0, 2 * LEDGER_PAGE),
+                (LEDGER_PAGE - 1, LEDGER_PAGE + 1),
+                (3, LEDGER_PAGE + 4),
+                (n - 1, u64::MAX),
+                (n, n + 5),
+                (5, 5),
+                (6, 5),
+            ] {
+                let got: Vec<u64> = l.range(from, to).await.unwrap().iter().map(|r| r.0).collect();
+                let want: Vec<u64> = (from..to.min(n)).collect();
+                assert_eq!(got, want, "[{from}, {to})");
+            }
+            // a page that fails fails the read: a short answer would pass for a short ledger
+            l.fail_range(true);
+            assert!(l.range(0, n).await.is_err());
+        });
+    }
 
     #[test]
     fn the_mem_ledger_passes_the_ledger_harness_and_the_pair_fault_test() {
