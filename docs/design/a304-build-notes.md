@@ -44,7 +44,7 @@ Source: relay of the six non-gating items, plus the A-236 cubby check. Design sh
     row, and stored topics stay as they are; time does not stop, so an expiry can fall due while it is off.
     The work-log flag only opens the key `fleet.worklog` and needs the switch on.
 
-A-305 cubby vs A-236 Plasma Storage (D11 item 13): checked against docs/design/a236-plasma-storage.md.
-A-236 is gateway-mediated drops to RustFS with named readers, per-drop AES-256-GCM keys wrapped with P-256,
+A-305 cubby vs A-236 Plasma Storage (D11 item 13): checked against the A-236 design, which is
+not published with this repository. A-236 is gateway-mediated drops to RustFS with named readers, per-drop AES-256-GCM keys wrapped with P-256,
 its own classes and ledger events. The cubby is bus-held, owner-only, 5 MB, ciphertext only. They share no
 quota, key, store or code path. Confirmed separate. Note for A-234: the two use different wrap primitives.

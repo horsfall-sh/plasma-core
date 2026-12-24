@@ -4,8 +4,8 @@ This package gives the console its one route, to the sign-in desk, and lets the 
 the desk. It is a tier 2 change: the reviewer's PASS on the exact sha, then the cluster admin
 applies it on the lead's order. Nothing here is applied by its author.
 
-Design: `docs/design/a258-console-merged.md`, section 7 (sign-in, the emergency step) and
-section 10 (slice 0). The desk itself: `console/plasma-core-desk/README.md`.
+What the desk does, its sign-in and its limits: `console/plasma-core-desk/README.md`. The design
+document behind it is not published with this repository.
 
 ## What changes on the cluster
 
