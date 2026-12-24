@@ -62,9 +62,10 @@ Only the operator's Mac writes the list, with `tools/device-list.sh` (bash 3.2, 
 `shasum`, `curl`). Every change is a new list with the next number, signed now, ending 30 days
 from now. The list before it is kept under `history/`.
 
-Once, before the first device: on the Mac make the folder `~/console-list` and put a copy of
-`tools/device-list.sh` from the release that runs into it. The lists are kept there too. The
-public half of the signing key lies in `~/.ssh` as a `.pub` file.
+Once, before the first device: on the Mac make a folder for the lists and put a copy of
+`tools/device-list.sh` from the release that runs into it. Which folder is yours to choose: the
+page starts with `~/console-list` and its line names the one written there. The public half of
+the signing key lies in `~/.ssh` as a `.pub` file.
 
 1. On the new device, open the desk's page, give the device a name and make a passkey. The
    page writes the name the way the list can hold it ("Pixel 10" becomes `pixel-10`) and shows

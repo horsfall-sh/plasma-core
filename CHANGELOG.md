@@ -17,7 +17,8 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
   into a name the list can hold and shows that name. Every enrolment that fails says why.
 - Console sign-in desk: the command for the operator's Mac had two places left to fill in and
   left out the first list's number. The page now gives one line that runs as it is, with a
-  button to copy it.
+  button to copy it. The folder on the Mac is a field of the page, and the line follows it.
+- Console sign-in desk: the install steps name the namespace the desk runs in.
 
 ## [1.4.1] - 2026-12-30
 

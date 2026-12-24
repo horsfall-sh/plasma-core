@@ -12,6 +12,8 @@ const TIMEOUT_MS = 120000;
 // As long as the desk holds a waiting key.
 const WAIT_MS = 1800000;
 let waiting = 0;
+// What the desk said of the key that waits; null when none does.
+let held = null;
 
 function el(id) {
   return document.getElementById(id);
@@ -121,13 +123,30 @@ function listName(typed) {
     .replace(/-$/, "");
 }
 
-// The line that signs this key onto the next list, with nothing left to fill in. The Mac's
-// folder is the one the desk's README names. The approval key's file is found by its public
-// half, so the page names no path of a key.
-function lineForTheMac(said) {
+// The Mac's folder as the line can hold it: from the home folder or from the root, in
+// characters a shell leaves alone. Empty when what was typed is another thing.
+function macFolder(typed) {
+  const folder = typed.trim().replace(/\/+$/, "");
+  return /^~?(?:\/[A-Za-z0-9._-]+)+$/.test(folder) ? folder : "";
+}
+
+// The line that signs this key onto the next list, with nothing left to fill in. The approval
+// key's file is found by its public half, so the page names no path of a key.
+function lineForTheMac(said, folder) {
   const first = said.first === null ? "" : " --first " + said.first;
-  return "bash ~/console-list/device-list.sh add ~/console-list" + first + " --yes --desk " + window.location.origin +
+  return "bash " + folder + "/device-list.sh add " + folder + first + " --yes --desk " + window.location.origin +
     " --code " + said.code + ' --key "$(grep -lF ' + said.signer + ' ~/.ssh/*.pub | head -n 1)"';
+}
+
+function showLine() {
+  if (!held) {
+    return;
+  }
+  const folder = macFolder(el("folder").value);
+  el("command").textContent = folder ? lineForTheMac(held, folder) : "";
+  el("copy").disabled = !folder;
+  say("copy-said", folder ? "" : "No line for that folder. Write it as ~/name or /path/name, " +
+    "with letters, digits, dots, - and _ and no spaces.", !folder);
 }
 
 function proofOf(credential) {
@@ -192,6 +211,7 @@ async function signIn() {
 
 async function enrol(typed) {
   clearTimeout(waiting);
+  held = null;
   el("enrolled").hidden = true;
   const name = listName(typed);
   if (!name) {
@@ -239,8 +259,8 @@ async function enrol(typed) {
       proof: proofOf(proof),
     });
     el("code").textContent = said.code;
-    el("command").textContent = lineForTheMac(said);
-    say("copy-said", "", false);
+    held = said;
+    showLine();
     el("line").textContent = said.line;
     el("synced").hidden = !said.synced;
     el("enrolled").hidden = false;
@@ -254,6 +274,7 @@ async function enrol(typed) {
 }
 
 function tooLate() {
+  held = null;
   el("enrolled").hidden = true;
   say("enrol-said", "Half an hour is over and the desk has let this key go. If the Mac has not signed it, " +
     "make a passkey again.", true);
@@ -275,6 +296,9 @@ async function start() {
   el("enrol-form").addEventListener("submit", (event) => {
     event.preventDefault();
     enrol(el("name").value);
+  });
+  el("folder").addEventListener("input", () => {
+    showLine();
   });
   el("copy").addEventListener("click", () => {
     copyLine();

@@ -11,13 +11,13 @@ document behind it is not published with this repository.
 
 | object | namespace | new or changed | why |
 |---|---|---|---|
-| ConfigMap `plasma-core-desk-install` (immutable) | `plasma-core-dev` | new | the list signing key's public half, the list floor, the desk's name |
-| ConfigMap `plasma-core-desk-device-list` | `plasma-core-dev` | new, made in step 4 | the signed device list and its signature: the carrier of the list |
-| PersistentVolumeClaim `plasma-core-desk-store` (16Mi) | `plasma-core-dev` | new | the highest list number accepted; not a secret |
-| Service and Deployment `plasma-core-desk` | `plasma-core-dev` | new | the desk: no Secret, no bus identity, no service account token |
-| NetworkPolicy `plasma-core-desk-from-ingressgateway` | `plasma-core-dev` | new | the desk is reached from the ingress gateway only |
-| NetworkPolicy `plasma-core-desk-egress` | `plasma-core-dev` | new | the desk reaches the reader and DNS, nothing else |
-| NetworkPolicy `plasma-core-console-from-desk` | `plasma-core-dev` | new | **the reader's policy change:** the reader admits the desk |
+| ConfigMap `plasma-core-desk-install` (immutable) | `plasma-trial` | new | the list signing key's public half, the list floor, the desk's name |
+| ConfigMap `plasma-core-desk-device-list` | `plasma-trial` | new, made in step 4 | the signed device list and its signature: the carrier of the list |
+| PersistentVolumeClaim `plasma-core-desk-store` (16Mi) | `plasma-trial` | new | the highest list number accepted; not a secret |
+| Service and Deployment `plasma-core-desk` | `plasma-trial` | new | the desk: no Secret, no bus identity, no service account token |
+| NetworkPolicy `plasma-core-desk-from-ingressgateway` | `plasma-trial` | new | the desk is reached from the ingress gateway only |
+| NetworkPolicy `plasma-core-desk-egress` | `plasma-trial` | new | the desk reaches the reader and DNS, nothing else |
+| NetworkPolicy `plasma-core-console-from-desk` | `plasma-trial` | new | **the reader's policy change:** the reader admits the desk |
 | AuthorizationPolicy `plasma-core-desk-home-and-tailnet-only` | `istio-system` | new | DENY for the desk's host from outside the two networks |
 | VirtualService `plasma-core-desk` | `istio-system` | new | **the route** |
 
@@ -29,6 +29,11 @@ never be proxied by a CDN.
 New exposure, stated once: the desk's sign-in page, `/desk/health` and the enrolment route can
 be reached by anything on the home network or the tailnet. Everything else needs a sign-in on
 a device the signed list names.
+
+**The namespace.** The desk runs in `plasma-trial`, beside the reader `plasma-trial-console`, and
+the commands below say so. The manifest files in this folder and their `pin.sh` still carry the
+names they were written with, `plasma-core-dev` and `plasma-core-console`. Whoever fills them
+sets both in `out/`; before step 2, `grep -n plasma-core-dev out/*` must print nothing.
 
 ## Values this repository cannot supply
 
@@ -51,13 +56,13 @@ the desk has no route.
 1. **Read first, change nothing** (names only):
 
    ```
-   kubectl -n plasma-core-dev get deploy,svc,networkpolicy
+   kubectl -n plasma-trial get deploy,svc,networkpolicy
    kubectl -n istio-system get virtualservices.networking.istio.io,authorizationpolicies.security.istio.io
-   kubectl -n plasma-core-dev get networkpolicy -o name
+   kubectl -n plasma-trial get networkpolicy -o name
    ```
 
-   Wanted: a reader Deployment and Service named `plasma-core-console` with the label
-   `app.kubernetes.io/name: plasma-core-console`; no object named `plasma-core-desk*`. If the
+   Wanted: a reader Deployment and Service named `plasma-trial-console` with the label
+   `app.kubernetes.io/name: plasma-trial-console`; no object named `plasma-core-desk*`. If the
    reader's pods carry another label, stop: the two policies that name the reader would select
    nothing.
 
@@ -66,8 +71,8 @@ the desk has no route.
    ```
    kubectl apply -f out/20-networkpolicy.yaml
    kubectl apply -f out/10-desk.yaml
-   kubectl -n plasma-core-dev rollout status deploy/plasma-core-desk
-   kubectl -n plasma-core-dev logs deploy/plasma-core-desk
+   kubectl -n plasma-trial rollout status deploy/plasma-core-desk
+   kubectl -n plasma-trial logs deploy/plasma-core-desk
    ```
 
    Wanted in the log: `desk: started at=… list-floor=<LIST_FLOOR>` and
@@ -76,7 +81,7 @@ the desk has no route.
    `provider_dir` or `provider_install`), a flag, or the signer file.
 
 3. **The desk reaches the reader, and nothing else reaches the desk.** From a pod that is
-   neither the gateway nor the desk, `plasma-core-desk.plasma-core-dev.svc.cluster.local:8089`
+   neither the gateway nor the desk, `plasma-core-desk.plasma-trial.svc.cluster.local:8089`
    must not answer. The desk's own check of the reader comes with the first sign-in (step 5);
    a reader it cannot reach is a 502 with the code `reader`, and the desk goes on.
 
@@ -85,10 +90,10 @@ the desk has no route.
    them in place and reads the desk's log:
 
    ```
-   kubectl -n plasma-core-dev create configmap plasma-core-desk-device-list \
+   kubectl -n plasma-trial create configmap plasma-core-desk-device-list \
      --from-file=device-list --from-file=device-list.sig --dry-run=client -o yaml \
      | kubectl apply -f -
-   kubectl -n plasma-core-dev logs deploy/plasma-core-desk | grep 'device list'
+   kubectl -n plasma-trial logs deploy/plasma-core-desk | grep 'device list'
    ```
 
    Wanted, within about a minute and without a restart:
@@ -136,7 +141,7 @@ the desk has no route.
    ```
    kubectl -n istio-system delete virtualservices.networking.istio.io plasma-core-console
    kubectl -n istio-system delete authorizationpolicies.security.istio.io plasma-core-console-operator-only
-   kubectl -n plasma-core-dev delete networkpolicy plasma-core-console-from-ingressgateway
+   kubectl -n plasma-trial delete networkpolicy plasma-core-console-from-ingressgateway
    ```
 
    If step 1 showed none of them, nothing is removed.
@@ -155,8 +160,8 @@ does not wait for a review.
 
 ```
 kubectl -n istio-system delete virtualservices.networking.istio.io plasma-core-desk
-kubectl -n plasma-core-dev scale deploy/plasma-core-desk --replicas=0
-kubectl -n plasma-core-dev get pods -l app.kubernetes.io/name=plasma-core-desk
+kubectl -n plasma-trial scale deploy/plasma-core-desk --replicas=0
+kubectl -n plasma-trial get pods -l app.kubernetes.io/name=plasma-core-desk
 ```
 
 Both, in this order. The first takes the route down; open connections may outlive it. The
@@ -177,9 +182,9 @@ those, so the operator also removes the phone from the tailnet.
    step 4), then starts the desk **with the route still down**:
 
    ```
-   kubectl -n plasma-core-dev scale deploy/plasma-core-desk --replicas=1
-   kubectl -n plasma-core-dev rollout status deploy/plasma-core-desk
-   kubectl -n plasma-core-dev logs deploy/plasma-core-desk | grep 'device list'
+   kubectl -n plasma-trial scale deploy/plasma-core-desk --replicas=1
+   kubectl -n plasma-trial rollout status deploy/plasma-core-desk
+   kubectl -n plasma-trial logs deploy/plasma-core-desk | grep 'device list'
    ```
 
    Wanted: `in force number=<the new number>`. That line is what the admin reads before the
@@ -200,8 +205,8 @@ desk's log line with the new number in the undo; that the device removed by the 
 ```
 kubectl delete -f out/30-route.yaml
 kubectl delete -f out/20-networkpolicy.yaml
-kubectl -n plasma-core-dev delete deploy/plasma-core-desk svc/plasma-core-desk
-kubectl -n plasma-core-dev delete configmap plasma-core-desk-device-list plasma-core-desk-install
+kubectl -n plasma-trial delete deploy/plasma-core-desk svc/plasma-core-desk
+kubectl -n plasma-trial delete configmap plasma-core-desk-device-list plasma-core-desk-install
 ```
 
 The claim `plasma-core-desk-store` is left: it holds the list number, and deleting it would

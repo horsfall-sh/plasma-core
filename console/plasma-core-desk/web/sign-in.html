@@ -37,6 +37,10 @@
     <div id="enrolled" hidden>
       <h3>The code of this device's key</h3>
       <p id="code" class="code"></p>
+      <label for="folder">The folder on the Mac that keeps the device lists</label>
+      <input id="folder" name="folder" type="text" value="~/console-list"
+             autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+      <p class="quiet">Any folder will do. Write yours here and the line below names it.</p>
       <p>On the Mac, within half an hour, this one line:</p>
       <pre id="command"></pre>
       <button id="copy" type="button">Copy the line</button>
@@ -44,10 +48,9 @@
       <p>It asks nothing: it fetches the waiting key, computes the code from it, and signs the next
         device list only when that is the code above. The cluster admin then gives the list to
         the desk, and this device can sign in.</p>
-      <p class="quiet">The Mac needs two things, once: a folder console-list in the home folder with the
-        list tool device-list.sh in it, and the approval key's .pub file in ~/.ssh. The line
-        finds that file by the public key this desk goes by. When the file lies elsewhere, write
-        its path after --key.</p>
+      <p class="quiet">The Mac needs two things, once: the list tool device-list.sh in that folder, and
+        the approval key's .pub file in ~/.ssh. The line finds that file by the public key this
+        desk goes by. When the file lies elsewhere, write its path after --key.</p>
       <p id="synced" class="note" hidden>This passkey says it may be synced to the other devices of
         its account. The list will show it as one key on several devices: removing it removes
         all of them.</p>
