@@ -17,6 +17,7 @@ const DESK = new URL('../../plasma-core-desk/', import.meta.url);
 const HTML = readFileSync(new URL('web/sign-in.html', DESK), 'utf8');
 const JS = readFileSync(new URL('web/sign-in.js', DESK), 'utf8');
 const TOOL = fileURLToPath(new URL('tools/device-list.sh', DESK));
+const INSTALL = readFileSync(new URL('../deploy/desk/README.md', DESK), 'utf8');
 const ORIGIN = 'https://console.test:8443';
 const HALF_AN_HOUR = 30 * 60 * 1000;
 
@@ -31,7 +32,7 @@ function elements() {
     if (!attrs.id) continue;
     const classes = new Set((attrs.class ?? '').split(' ').filter(Boolean));
     found.set(attrs.id, {
-      tag, attrs, classes, listeners: {}, textContent: '', value: '',
+      tag, attrs, classes, listeners: {}, textContent: '', value: attrs.value ?? '',
       hidden: 'hidden' in attrs, disabled: 'disabled' in attrs,
       classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) },
       getAttribute: (name) => attrs[name] ?? null,
@@ -115,7 +116,14 @@ async function open(over = {}) {
     enrolled: () => sent.filter((s) => s.path === '/desk/enrol').map((s) => s.body),
     said: () => found.get('enrol-said').textContent,
     async click(id) {
+      if (found.get(id).disabled) return;
       for (const fn of found.get(id).listeners.click ?? []) fn({});
+      await settle();
+    },
+    // Write into a field of the page, as a person does.
+    async write(id, text) {
+      found.get(id).value = text;
+      for (const fn of found.get(id).listeners.input ?? []) fn({});
       await settle();
     },
     // Type a name and press the button, as a browser takes it: `maxlength` cuts what is typed,
@@ -253,11 +261,52 @@ const tests = {
     }
   },
 
+  async 'the folder on the Mac is the person\'s to choose, and the line follows it'() {
+    const page = await open();
+    const command = () => page.el('command').textContent;
+    await page.enrol('phone');
+    assert.equal(page.el('folder').value, '~/console-list', 'one is there to start with');
+    const parts = (folder) => `bash ${folder}/device-list.sh add ${folder} --first 1 `;
+    assert.ok(command().startsWith(parts('~/console-list')), command());
+    for (const [typed, folder] of [
+      ['~/.ai_console', '~/.ai_console'],
+      [' ~/lists/console/ ', '~/lists/console'],
+      ['/srv/console-list', '/srv/console-list'],
+    ]) {
+      await page.write('folder', typed);
+      assert.ok(command().startsWith(parts(folder)), command());
+      assert.equal(page.el('copy').disabled, false);
+      await page.click('copy');
+      assert.equal(page.copied.at(-1), command());
+    }
+    // What a shell would take apart, or not find from where the line is pasted, gives no line.
+    const before = page.copied.length;
+    const others = ['', 'lists', '~', '/', '~/my lists', '~/a;b', '~/$(id)', '~/a`b`', '~bob/x', '~/a"b', "~/a'b",
+      '~/a\nb', '$HOME/x'];
+    for (const typed of others) {
+      await page.write('folder', typed);
+      assert.equal(command(), '', typed);
+      assert.match(page.el('copy-said').textContent, /~\/name/, typed);
+      assert.ok(page.el('copy-said').classes.has('bad'), typed);
+      await page.click('copy');
+      assert.equal(page.copied.length, before, typed);
+    }
+    await page.write('folder', '~/again');
+    assert.ok(command().startsWith(parts('~/again')), command());
+    assert.equal(page.el('copy-said').textContent, '');
+  },
+
+  async 'the install steps name the namespace the desk runs in'() {
+    assert.doesNotMatch(INSTALL, /-n plasma-core-dev\b/);
+    assert.match(INSTALL, /-n plasma-trial create configmap plasma-core-desk-device-list/);
+  },
+
   async 'the line for the Mac has nothing left to fill in, and it runs'() {
     const shown = async (d, signer, first) => {
       const said = { name: d.name, code: d.code, line: line(d), synced: false, asked: 'x', signer, first };
       const page = await open({ desk: { '/desk/enrol': () => answer(200, said) } });
       await page.enrol(d.name);
+      await page.write('folder', '~/.ai_console');
       const command = page.el('command').textContent;
       assert.doesNotMatch(command, /[<>\n\\]|undefined|null/, command);
       assert.ok(command.includes(d.code) && command.includes(ORIGIN), command);
@@ -270,9 +319,9 @@ const tests = {
 
     const home = mkdtempSync(join(tmpdir(), 'desk-sign-in-'));
     try {
-      const folder = join(home, 'console-list');
+      const folder = join(home, '.ai_console');
       const bin = join(home, 'bin');
-      for (const dir of ['.ssh', 'console-list', 'bin']) mkdirSync(join(home, dir), { mode: 0o700 });
+      for (const dir of ['.ssh', '.ai_console', 'bin']) mkdirSync(join(home, dir), { mode: 0o700 });
       const newKey = (name) => spawnSync('ssh-keygen',
         ['-q', '-t', 'ed25519', '-N', '', '-C', 'a test key', '-f', join(home, '.ssh', name)], { stdio: 'ignore' });
       if (newKey('another').status !== 0 || newKey('the-one').status !== 0) {
