@@ -177,7 +177,9 @@ Read these before relying on it.
   trusted network; `off` is for trials.
 - **Manifests are a starting point, not a hardened deployment.** Redis and Ollama
   images are digest-pinned in `base/` (only `deploy/ollama-deployment.json`
-  uses `:latest`). Redis has resource limits and a real readiness probe;
+  uses `:latest`). Redis has no password: `base/61-netpol-redis-ingress.yaml`
+  is the only rule on who may call it, and it needs a network plugin that
+  enforces NetworkPolicy. Redis has resource limits and a real readiness probe;
   pod disruption budgets exist (`base/70-pdbs.yaml`), but replicas are single
   and volumes depend on node placement.
 - **Some docs under `deploy/` link to design documents that are not shipped

@@ -49,6 +49,32 @@ turn 6 >> "$M"; run "$M" 4096; c2=$(wc -l < "$T/calls")
 turn 7 >> "$M"; run "$M" 4096; c3=$(wc -l < "$T/calls")
 [ $((c3-c2)) -eq 1 ] && echo "PASS migrated file picks up a second turn" || { echo "FAIL second append sent $((c3-c2)), want 1"; fail=1; }
 [ -s "$ST/mig.jsonl_.off" ] && echo "PASS migration persisted the offset" || { echo "FAIL no offset after migration"; fail=1; }
+# 2c. the secrets filter. The made-up values all start with "zq": none may leave.
+# Prefixes are split so that no scanner reads this file as holding a key.
+R="$T/home/.claude/projects/p/redact.jsonl"
+python3 -I - "$R" <<'PY'
+import json, sys
+tok = "gh" + "p_" + "zqcut" + "x" * 36
+pem = "-----BEGIN " + "PRIVATE KEY-----\nzqpemzqpem\n"
+def user(t): return {"type": "user", "timestamp": "2026-12-14T00:00:00Z", "message": {"content": t}}
+def asst(t, cmd): return {"type": "assistant", "message": {"content": [
+    {"type": "text", "text": t}, {"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]}}
+turns = [
+    ('DB_PASSWORD=zqprefixed and password="zq quoted words" keep max_tokens=4096',
+     'conf {"client_secret": "zqjson"} and SECRET_KEY: zqsuffixed', "export API_KEY='zqsingle'"),
+    ("cut", "a" * 1185 + " " + tok, "x" * 85 + " " + tok),
+    ("open block", pem, 'curl -d "{\\"token\\": \\"zqescaped\\"}"'),
+    ("empty command", "done", ""),
+]
+with open(sys.argv[1], "w") as f:
+    for p, a, c in turns:
+        f.write(json.dumps(user(p)) + "\n" + json.dumps(asst(a, c)) + "\n")
+PY
+r0=$(wc -l < "$T/calls"); run "$R" 1048576; r1=$(wc -l < "$T/calls")
+[ $((r1-r0)) -eq 4 ] && echo "PASS filter case sent its 4 turns" || { echo "FAIL filter case sent $((r1-r0)), want 4"; fail=1; }
+tail -n $((r1-r0)) "$T/calls" > "$T/sent"
+if grep -q 'zq' "$T/sent"; then echo "FAIL secrets sent: $(grep -o 'zq[a-z]*' "$T/sent" | sort -u | tr '\n' ' ')"; fail=1; else echo "PASS no secret value sent"; fi
+grep -q 'max_tokens=4096' "$T/sent" && echo "PASS a plain setting is kept" || { echo "FAIL max_tokens=4096 was filtered"; fail=1; }
 # 3. big transcript: peak memory flat
 B="$T/home/.claude/projects/p/big.jsonl"
 turn 1 > "$T/unit"; per=$(wc -c < "$T/unit")
@@ -71,7 +97,7 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
 PY
 )
 # The runs must have done work: stub calls rose and the offset advanced.
-before=$c3; after=$(wc -l < "$T/calls"); off=$(cat "$T"/home/.claude/harvester-state/big.jsonl*.off 2>/dev/null | head -n1); off=${off:-0}
+before=$r1; after=$(wc -l < "$T/calls"); off=$(cat "$T"/home/.claude/harvester-state/big.jsonl*.off 2>/dev/null | head -n1); off=${off:-0}
 if [ "$after" -gt "$before" ] && [ "${off:-0}" -gt 0 ]; then echo "PASS big file processed: calls=$after offset=$off"; else echo "FAIL big file not processed: calls=$after offset=$off"; fail=1; fi
 echo "peak_rss_mb=$peak limit_mb=$LIMIT_MB transcript_mb=$MB"
 if [ "${peak:-99999}" -le "$LIMIT_MB" ]; then echo "PASS memory flat on ${MB} MiB transcript"; else echo "FAIL peak ${peak} MB over ${LIMIT_MB}"; fail=1; fi

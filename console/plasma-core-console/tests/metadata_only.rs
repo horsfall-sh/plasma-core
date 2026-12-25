@@ -466,6 +466,7 @@ fn the_index_views_have_exactly_the_fields_they_are_allowed() {
             "top_pairs",
             "waiting",
             "stuck",
+            "stuck_dead",
             "stuck_after",
             "last_activity",
             "denials",

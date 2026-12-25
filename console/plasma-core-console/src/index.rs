@@ -1503,6 +1503,9 @@ pub struct Overview {
     /// Every recipient whose mail is stuck, longest stuck first. Worked out over every
     /// recipient, not only the ones `waiting` has room to list.
     pub stuck: Ranked<Stuck>,
+    /// The rows of that whole list whose reason is `dead`: `stuck.rows` holds only the top
+    /// ones, and a reader of it must not take "no dead row sent" for "none".
+    pub stuck_dead: u64,
     pub stuck_after: StuckAfter,
     pub last_activity: Ranked<Seen>,
     pub denials: Denials,
@@ -1589,7 +1592,9 @@ impl Index {
             })
             .collect();
         // Longest stuck first; a row with no dated message goes last, as its age is not known.
-        let stuck = ranked(waiting.iter().flat_map(|w| stuck(w, now)).collect(), |a, b| {
+        let all_stuck: Vec<Stuck> = waiting.iter().flat_map(|w| stuck(w, now)).collect();
+        let stuck_dead = all_stuck.iter().filter(|s| s.reason == StuckReason::Dead).count() as u64;
+        let stuck = ranked(all_stuck, |a, b| {
             (a.oldest.is_none(), a.oldest)
                 .cmp(&(b.oldest.is_none(), b.oldest))
                 .then(a.name.cmp(&b.name))
@@ -1630,6 +1635,7 @@ impl Index {
             top_pairs,
             waiting,
             stuck,
+            stuck_dead,
             stuck_after: StuckAfter {
                 not_collected: STUCK_NOT_COLLECTED,
                 not_acked: STUCK_NOT_ACKED,
@@ -2937,6 +2943,21 @@ mod tests {
             ],
             "longest stuck first"
         );
+    }
+
+    /// Ten older recipients fill the rows sent; the dead letter below them is counted.
+    #[test]
+    fn a_dead_letter_below_the_rows_sent_is_still_counted() {
+        let mut entries: Vec<EntryView> = (0..OVERVIEW_TOP)
+            .map(|i| send(i as u64, "sara", &format!("agent-{i:02}"), &format!("m{i}"), 1_000))
+            .collect();
+        let n = OVERVIEW_TOP as u64;
+        entries.push(send(n, "sara", "zed", "late", 5_000));
+        entries.push(lifecycle(n + 1, "deliver", "zed", "late", 5_010));
+        entries.push(lifecycle(n + 2, "dead", "zed", "late", 5_020));
+        let o = folded(&entries).overview(1_000 + STUCK_NOT_COLLECTED * 4, None, true);
+        assert!(o.stuck.rows.iter().all(|s| s.reason != StuckReason::Dead));
+        assert_eq!(o.stuck_dead, 1);
     }
 
     #[test]

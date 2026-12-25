@@ -10,6 +10,23 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+### Fixed
+
+- Memory service: a deleted record's text no longer comes back from a recall with
+  `include_history`, `as_of` or `include_episodes`.
+- Memory harvester: the filter for secrets now covers a key with a prefix or a suffix
+  (`DB_PASSWORD=`, `SECRET_KEY=`) and a quoted value, and it runs before a long text is
+  cut, not after.
+- Console, the new page: it no longer says "Nothing needs you" when the ledger holds an
+  entry of a kind the reader does not know, and it says so when undelivered mail lies
+  below the ten rows of stuck mail it is sent. `GET /api/overview` has a new field,
+  `stuck_dead`; the reader and the page must be of the same version.
+
+### Added
+
+- `memory/deploy/base/61-netpol-redis-ingress.yaml`: Redis has no password, and the
+  example manifests now limit who may reach it.
+
 ## [1.4.0-rc.3] - 2026-12-23
 
 A release candidate for 1.4.0. Wire version unchanged: nothing here changes a frame, a ledger

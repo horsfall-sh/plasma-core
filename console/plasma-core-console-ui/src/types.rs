@@ -71,6 +71,8 @@ pub struct IndexState {
     pub next: u64,
     pub size: u64,
     pub refused: u64,
+    /// Entries of a kind the reader does not know: in the chain, and in no count.
+    pub unknown: u64,
     pub chain_ok: bool,
     pub behind: u64,
     /// Set when the ledger got shorter or was replaced behind the fold.
@@ -148,6 +150,8 @@ pub struct Overview {
     pub now: i64,
     pub waiting: Ranked<Waiting>,
     pub stuck: Ranked<Stuck>,
+    /// Stuck rows that ended undelivered, in the whole list and not only in `stuck.rows`.
+    pub stuck_dead: u64,
     pub last_activity: Ranked<Seen>,
     pub denials: Denials,
     pub enrolment: Enrolment,

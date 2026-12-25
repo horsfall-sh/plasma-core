@@ -1,0 +1,31 @@
+# Example manifest.
+#
+# Redis here has NO password: whoever can open port 6379 can read, change and
+# delete every memory. This policy is the only rule on who may call it, and it
+# holds only where the cluster's network plugin enforces NetworkPolicy.
+#
+# Let in: the claude-memory app and, if you add it, the mcp-proxy of
+# `../metrics`. The metrics exporter of `../metrics` runs on a host, not in a
+# pod: add an `ipBlock` for that host's address if you use it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-ingress
+  namespace: claude-memory
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          core.spinkube.dev/app-name: claude-memory
+    - podSelector:
+        matchLabels:
+          app: mcp-proxy
+    ports:
+    - port: 6379
+      protocol: TCP

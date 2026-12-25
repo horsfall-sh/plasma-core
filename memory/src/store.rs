@@ -754,6 +754,10 @@ pub struct Record {
     pub superseded_by: String,
     /// QW2 confidence (missing ⇒ 1.0). Used by ranking when confidence_weight > 0.
     pub confidence: f32,
+    /// A tombstone (`deleted_at` set). Its text is served by no read, in any
+    /// mode: `include_history`, `as_of` and `include_episodes` drop the
+    /// `active` filter, so those reads test this field.
+    pub deleted: bool,
 }
 
 /// Vector-KNN lane: scope-scoped ANN, NOCONTENT → keys ranked by similarity.
@@ -830,10 +834,11 @@ pub async fn brief_keys(conn: &Connection, scope: &str, entity_type: &str, cap: 
 
 /// The fields `fetch_record` reads, in HMGET order. `record_from_fields` indexes this reply
 /// by position, so the two stay in step through this one list (W-10 H1).
-const RECORD_FIELDS: [&str; 10] = [
+const RECORD_FIELDS: [&str; 11] = [
     "text", "entity_type", "created_at", "decay_exempt",
     // CU2 additive reads.
     "subject", "relation", "active", "valid_to", "superseded_by", "confidence",
+    "deleted_at",
 ];
 
 /// A record from an HMGET reply laid out as `RECORD_FIELDS`.
@@ -856,6 +861,7 @@ fn record_from_fields(key: &str, f: &[RedisResult]) -> Record {
         valid_to: at("valid_to").parse().unwrap_or(0),
         superseded_by: at("superseded_by"),
         confidence: at("confidence").parse().unwrap_or(1.0),
+        deleted: is_deleted(&at("deleted_at")),
     }
 }
 
@@ -2078,7 +2084,7 @@ mod tests {
         let b = |s: &str| RedisResult::Binary(s.as_bytes().to_vec());
         let reply = vec![
             b("body"), b("host"), b("123"), b("1"), b("subj"), b("rel"),
-            b("0"), b("77"), b("key:next"), b("0.5"),
+            b("0"), b("77"), b("key:next"), b("0.5"), b("0"),
         ];
         let r = record_from_fields("k", &reply);
         assert_eq!(
@@ -2090,6 +2096,7 @@ mod tests {
         assert_eq!(r.valid_to, 77);
         assert_eq!(r.superseded_by, "key:next");
         assert!((r.confidence - 0.5).abs() < 1e-9);
+        assert!(!r.deleted, "deleted_at=0 is not a tombstone");
         assert_eq!(RECORD_FIELDS[6], "active");
         assert_eq!(RECORD_FIELDS.len(), reply.len());
     }

@@ -54,20 +54,27 @@ def redact:
   | gsub("(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,}"; "Bearer [REDACTED]")
   | gsub("\\b(sk-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,})"; "[REDACTED]")
   | gsub("\\bAKIA[0-9A-Z]{16}\\b"; "[REDACTED]")
-  | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"; "[REDACTED PRIVATE KEY]")
-  | gsub("(?i)\\b(?<k>password|passwd|secret|token|api[_-]?key)(?<sep>\\s*[=:]\\s*)[^\\s\"',;]+"; "\(.k)\(.sep)[REDACTED]");
+  # An unclosed PEM block is cut to the end of the text.
+  | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"; "[REDACTED PRIVATE KEY]")
+  # key=value secrets. The key may carry a prefix or a suffix (DB_PASSWORD,
+  # SECRET_KEY) and be quoted (JSON); the value may be quoted, with escaped
+  # quotes, spaces or no closing quote.
+  | gsub("(?i)(?<k>(password|passwd|secret|token|api[_-]?key)(?:[_-][A-Za-z0-9_-]*)?(?:\\\\*[\"'])?)(?<sep>\\s*[=:]\\s*)(?:\\\\+\"[^\"\\n]*\"?|\\\\+'[^'\\n]*'?|\"(?:\\\\.|[^\"\\\\\\n])*\"?|'[^'\\n]*'?|[^\\s\"',;]+)"; "\(.k)\(.sep)[REDACTED]");
+# Redact, THEN cut to $n: a cut first can leave part of a secret that no
+# pattern knows. The first cut only bounds the work of the patterns.
+def clean($n): (.[0:20000] | redact)[0:$n];
 def txt($c): $c | if type=="string" then . else ([.[]?|select(.type=="text")|.text]|join("\n")) end;
 [ reduce .[] as $e ([];
-   if ($e|is_prompt) then . + [{ts:($e.timestamp//""), prompt:((txt($e.message.content))[0:600]), cmds:[], out:""}]
+   if ($e|is_prompt) then . + [{ts:($e.timestamp//""), prompt:((txt($e.message.content))[0:20000]), cmds:[], out:""}]
    elif (length>0 and ($e.type=="assistant")) then
      (.[-1].cmds += [ $e.message.content[]? | select(.type=="tool_use")
-        | (if .name=="Bash" then ((.input.command//"")|split("\n")[0][0:100])
+        | (if .name=="Bash" then ((.input.command//"")|split("\n")[0]|(.//"")[0:20000])
            elif (.name=="Edit" or .name=="Write") then (.name+" "+(.input.file_path//""))
            else .name end) ])
      | (txt($e.message.content)) as $t
      | (if ($t|length) > 0 then .[-1].out = $t else . end)
    else . end)
-| .[] | {ts, prompt:(.prompt|redact), out:((.out[0:1200])|redact), cmds:((.cmds[0:8])|map(redact))} ]
+| .[] | {ts, prompt:(.prompt|clean(600)), out:(.out|clean(1200)), cmds:((.cmds[0:8])|map(clean(100)))} ]
 JQ
 JQ_PROG="$PDEF"$'\n'"$JQ_PROG"
 

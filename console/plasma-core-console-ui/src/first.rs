@@ -193,6 +193,12 @@ fn not_whole(ix: &IndexState, refresh_error: Option<&ApiError>) -> Option<String
         Some("the reader found a broken link in the ledger".to_string())
     } else if ix.refused > 0 {
         Some(format!("{} did not verify", ledger_entries(ix.refused)))
+    } else if ix.unknown > 0 {
+        let are = if ix.unknown == 1 { "is" } else { "are" };
+        Some(format!(
+            "{} {are} of a kind the reader does not know",
+            ledger_entries(ix.unknown)
+        ))
     } else {
         None
     }
@@ -345,6 +351,20 @@ pub fn needs(v: &Views, f: &Follow) -> Vec<Need> {
                 since(o.now, s.oldest)
                     .map(|a| format!(", the oldest {a} ago"))
                     .unwrap_or_default()
+            ),
+        ));
+    }
+    // The reader sends its top rows only. An agent whose mail ended undelivered may be
+    // below them, so the reader counts those rows over its whole list.
+    let named = o.stuck.rows.iter().filter(|s| s.reason == "dead").count() as u64;
+    let more = o.stuck_dead.saturating_sub(named);
+    if more > 0 {
+        out.push(need(
+            Look::Bad,
+            true,
+            format!(
+                "Mail to {} ended undelivered and is not named here.",
+                count(more, if named > 0 { "more agent" } else { "agent" })
             ),
         ));
     }
@@ -1142,6 +1162,38 @@ mod tests {
         assert_eq!(
             needs_empty(&views(overview())),
             (Look::Plain, "Nothing needs you".to_string())
+        );
+    }
+
+    /// An entry of a kind the reader does not know is in no count, so what was not found
+    /// may be in it.
+    #[test]
+    fn an_entry_of_an_unknown_kind_takes_the_calm_line_away() {
+        let mut o = overview();
+        o.index.unknown = 1;
+        let v = views(o);
+        let said = "1 ledger entry is of a kind the reader does not know";
+        assert_eq!(needs_empty(&v), (Look::Grey, format!("Not known yet: {said}")));
+        assert_eq!(needs_more(&v), Some(format!("More may need you: {said}.")));
+    }
+
+    /// The reader sends ten stuck rows. Undelivered mail below them still needs the
+    /// operator.
+    #[test]
+    fn undelivered_mail_below_the_rows_sent_still_needs_you() {
+        let mut o = overview();
+        o.stuck = ranked(vec![stuck("analyst", "not_collected", 2, 40 * 60)]);
+        o.stuck.total = 12;
+        o.stuck_dead = 1;
+        let got = needs(&views(o.clone()), &open());
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].text, "Mail to 1 agent ended undelivered and is not named here.");
+        o.stuck.rows = vec![stuck("builder", "dead", 1, 60)];
+        o.stuck_dead = 3;
+        let got = needs(&views(o), &open());
+        assert!(
+            got.iter().any(|n| n.text.starts_with("Mail to 2 more agents ")),
+            "{got:?}"
         );
     }
 

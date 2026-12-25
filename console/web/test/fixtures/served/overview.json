@@ -392,6 +392,7 @@
     ],
     "total": 8
   },
+  "stuck_dead": 1,
   "stuck_after": {
     "not_collected": 1800,
     "not_acked": 21600

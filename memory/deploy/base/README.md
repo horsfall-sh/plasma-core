@@ -20,5 +20,7 @@ a content change; a second apply is a true no-op.
 
 **These manifests are a starting point, not a hardened deployment.** Redis
 and Ollama are digest-pinned, Redis has limits and a readiness probe, and
-`70-pdbs.yaml` adds disruption budgets. Still open: single replicas, no
+`70-pdbs.yaml` adds disruption budgets. Still open: Redis has no password
+(`61-netpol-redis-ingress.yaml` is the only rule on who may call it, and it
+needs a network plugin that enforces NetworkPolicy), single replicas, no
 limits on some pods, and volumes that depend on node placement.

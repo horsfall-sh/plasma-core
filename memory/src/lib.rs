@@ -2004,7 +2004,7 @@ fn rrf_weighted(lanes: &[(Vec<String>, f64)], k: f64) -> Vec<(String, f64)> {
 // --- CU2 deterministic live-version election (ADR 0017) ---
 
 /// How the fuse-stage election resolves each ledger-key group.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Election {
     /// Default recall: keep only the elected live version per key.
     Live,
@@ -2080,13 +2080,16 @@ fn elect_index(items: &[(f64, store::Record)], idxs: &[usize], mode: Election) -
 /// (`elect_index`). Un-keyed hits (no subject/relation) pass through untouched.
 /// Returns `(base_score, record, superseded_note)` preserving first-appearance
 /// order; `note` is `Some(<superseder key>)` only for a non-elected member
-/// surfaced under `History`. Pure — no I/O, no embedding (CU2 §Purity).
+/// surfaced under `History`. A tombstone is dropped first, in every mode: the
+/// `History` and `AsOf` searches and `include_episodes` do not filter on
+/// `active`. Pure — no I/O, no embedding (CU2 §Purity).
 fn elect(
     scope: &str,
-    items: Vec<(f64, store::Record)>,
+    mut items: Vec<(f64, store::Record)>,
     mode: Election,
 ) -> Vec<(f64, store::Record, Option<String>)> {
     use std::collections::HashMap;
+    items.retain(|(_, rec)| !rec.deleted);
     // Group keyed items; remember each item's group (None ⇒ un-keyed pass-through).
     let mut group_of: Vec<Option<String>> = Vec::with_capacity(items.len());
     let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
@@ -2197,6 +2200,7 @@ async fn brief_fetch(
     for k in keys {
         recs.push(fail_closed(store::fetch_record(conn, &k).await, &format!("brief fetch {k}"))?);
     }
+    recs.retain(|r| !r.deleted);
     Ok(recs)
 }
 
@@ -3209,7 +3213,26 @@ mod tests {
             valid_to,
             superseded_by: superseded_by.to_string(),
             confidence: 1.0,
+            deleted: false,
         }
+    }
+
+    /// The searches of `include_history`, `as_of` and `include_episodes` still
+    /// return a deleted record's key; its text must not leave with it.
+    #[test]
+    fn a_tombstone_is_served_in_no_mode() {
+        let old = krec("old", 100, "s", "r", false, 200, "gone");
+        let mut gone = krec("gone", 200, "s", "r", false, 300, "");
+        gone.deleted = true;
+        let mut episode = rec("ep", "episode", "a deleted episode");
+        episode.deleted = true;
+        let items = || vec![(3.0, gone.clone()), (2.0, old.clone()), (1.0, episode.clone())];
+        for mode in [Election::Live, Election::History, Election::AsOf(150), Election::AsOf(250)] {
+            let keys: Vec<String> = elect("site", items(), mode).into_iter().map(|(_, r, _)| r.key).collect();
+            assert!(!keys.iter().any(|k| k == "gone" || k == "ep"), "{mode:?} served {keys:?}");
+        }
+        // The older version was not deleted: history still shows it.
+        assert_eq!(elect("site", items(), Election::History).len(), 1);
     }
 
     #[test]
