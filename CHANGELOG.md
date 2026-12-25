@@ -78,10 +78,11 @@ new console page, and one fix to the client, which the sidecar carries.
   to say), and "Nothing needs you" only from an overview that was read and covers the whole
   ledger. While entries are not read, the page says how many, and makes no statement from what
   it did not find.
-- Console, a sign-in desk (`plasma-core-desk`), the one part of the console with a route. It
-  lets a device in on a passkey, and only a device that a signed device list names. It reads;
-  it writes nothing to the bus. Its deploy files under `console/deploy/desk/` are a draft and
-  are applied by nobody yet.
+- Console, a sign-in desk (`plasma-core-desk`), meant to be the one part of the console with a
+  route (`console/deploy/manifests/` still holds the older route files). It lets a device in on
+  a passkey, and only a device that a signed device list names. It reads; it writes nothing to
+  the bus. Its deploy files under `console/deploy/desk/` are a draft and are applied by nobody
+  yet.
 - `crypto/plasma-core-ossl-fips`, the one crate that calls OpenSSL. The desk checks passkey and
   device-list signatures through it: it uses the FIPS 140-3 validated OpenSSL FIPS Provider
   3.5.9 (CMVP #5586), operated outside its tested environment unless the OS and CPU match a
@@ -93,8 +94,9 @@ new console page, and one fix to the client, which the sidecar carries.
 
 - A send that a reachable bus did not take (`state: queued` because its store was busy, a rate
   limit was reached or its answer was lost) now goes out by itself, usually within 15 seconds. It
-  stayed in the outbox until `bus_flush`, a restart or the end of the next outage. The same signed
-  bytes are resent, so there is no second delivery.
+  stayed in the outbox until `bus_flush`, a restart or the end of the next outage. For 60 seconds
+  the same signed bytes are resent; after that the send is signed again under a new message id.
+  Either way it is delivered once.
 
 ### Known
 
