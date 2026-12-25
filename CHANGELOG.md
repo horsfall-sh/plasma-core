@@ -44,6 +44,24 @@ as a project of its own, Plasma Memory.
 - `memory/deploy/base/61-netpol-redis-ingress.yaml`: Redis has no password, and the
   example manifests now limit who may reach it.
 
+### Known limits
+
+- The console image built by `console/deploy/Dockerfile` does not hold the new page: `/ui/`
+  answers 404 there, and `/ui/` is the first screen the desk opens. Build the page with
+  `console/build-ui.sh` and give its folder to the reader with `--web-ui`.
+- `console/deploy/manifests/` still holds the older route files (`35-gateway-example.yaml` and
+  `40-virtualservice.yaml`), which lead to the console without the desk. Leave them out, or take
+  them down, before you count on the desk as the only way in.
+- Building and testing the workspace needs the OpenSSL FIPS Provider 3.5.9 on the build machine,
+  because the desk links it (`ci.sh` names what is missing before any gate runs).
+- When the bus refuses a queued send for good while the sidecar resends it, the send is marked
+  failed and the sender is not told; `queued_out` then reads 0. `bus_sent_status` for that peer
+  shows what the bus has received.
+- A released send left unanswered while its sender is suspended, and then flushed after a sidecar
+  restart during the same suspension, is marked failed and no note says it was held. Send it again.
+- Topics and the cubby are off by default, and no client in this repository uses them yet.
+- The code has not been independently audited.
+
 ## [1.4.0-rc.3] - 2026-12-23
 
 A release candidate for 1.4.0. Wire version unchanged: nothing here changes a frame, a ledger
