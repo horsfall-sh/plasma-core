@@ -8068,8 +8068,12 @@ mod tests {
             }
             self.inner.get(index).await
         }
-        async fn range(&self, from: u64, to: u64) -> Result<Vec<(u64, plasma_core_store::Hash, Vec<u8>)>, StoreError> {
-            self.inner.range(from, to).await
+        async fn range_page(
+            &self,
+            from: u64,
+            to: u64,
+        ) -> Result<Vec<(u64, plasma_core_store::Hash, Vec<u8>)>, StoreError> {
+            self.inner.range_page(from, to).await
         }
         async fn checkpoint(&self) -> Result<Option<Vec<u8>>, StoreError> {
             self.inner.checkpoint().await
@@ -8566,6 +8570,82 @@ mod tests {
                 "{s}: the case a parse gate would miss"
             );
         }
+    }
+
+    /// The store answers a request with a bounded number of rows, and the ledger only grows. A
+    /// checkpoint over a ledger one entry past that bound is still recomputed and stored, and a
+    /// proof is still answered from it: neither may ask the store for the whole ledger at once.
+    #[test]
+    fn a_ledger_longer_than_one_store_answer_still_takes_checkpoints_and_gives_proofs() {
+        block_on(async {
+            let a = ident("alice", 1);
+            let b = ident("bob", 2);
+            let auditor = ident("auditor", 7);
+            let mut bus = bus(&[&a, &b, &auditor]).await;
+            let ck = SigningKey::from_bytes(&[0xc1; 32]);
+            let wk = SigningKey::from_bytes(&[0xc2; 32]);
+            bus.cfg.auditors = vec!["auditor".into()];
+            bus.cfg.checkpoint_key = Some(Known {
+                name: "ck".into(),
+                pubkey: ck.verifying_key().to_bytes(),
+                sig_type: checkpoint::SIG_TYPE_ED25519,
+            });
+            bus.cfg.witness_keys = vec![Known {
+                name: "w1".into(),
+                pubkey: wk.verifying_key().to_bytes(),
+                sig_type: checkpoint::SIG_TYPE_COSIGNATURE_V1,
+            }];
+            // filler up to the bound: the tree hashes an entry's bytes and does not read them
+            let max = plasma_core_store::LEDGER_PAGE;
+            let mut head = None;
+            for i in 0..max {
+                let mut h = [0x5a; 32];
+                h[..8].copy_from_slice(&i.to_be_bytes());
+                bus.ledger.append(head, h, i.to_be_bytes().to_vec()).await.unwrap();
+                head = Some(h);
+            }
+            // the entry past the bound is a real one: alice's send to bob
+            let m = ctl(&a, "bob", [9u8; 16], 1, 1, None, b"hello bob", 2, T0);
+            let r = bus
+                .handle("send", &request(&a, Args::Send { message: m }, 3, T0), T0, "t")
+                .await;
+            assert!(r.ok, "{r:?}");
+            let leaves = entries_bytes(&bus).await;
+            assert_eq!(leaves.len() as u64, max + 1);
+            bus.ledger.limit_rows(max);
+            assert!(
+                bus.ledger.range_page(0, max + 1).await.is_err(),
+                "the limit is not in force, so this test shows nothing"
+            );
+            let refs: Vec<&[u8]> = leaves.iter().map(|l| l.as_slice()).collect();
+            let cp = Checkpoint {
+                origin: Checkpoint::origin_for(BUS),
+                size: max + 1,
+                root: plasma_core_crypto::hash::merkle_root(&refs),
+                extensions: vec![],
+            };
+            let note = checkpoint::sign(&cp.text(), "ck", &ck).unwrap();
+            let note = checkpoint::cosign(&note, "w1", &wk, T0 as u64).unwrap();
+            let r = bus
+                .handle(
+                    "checkpoint_put",
+                    &request(&auditor, Args::CheckpointPut { note: note.clone() }, 4, T0),
+                    T0,
+                    "t",
+                )
+                .await;
+            assert!(r.ok, "the checkpoint was refused: {r:?}");
+            assert_eq!(bus.ledger.checkpoint().await.unwrap(), Some(note.into_bytes()));
+            // bob's pickup reads every leaf of the witnessed tree for the proof it carries
+            let r = bus.handle("pickup", &pickup_req(&b, 4, 5, T0), T0, "t").await;
+            assert!(r.ok, "{r:?}");
+            let Value::Map(f) = &r.body else { panic!("{r:?}") };
+            let Value::Array(items) = &f[0].1 else { panic!("{r:?}") };
+            assert_eq!(items.len(), 1);
+            let Value::Map(item) = &items[0] else { panic!() };
+            let proof = item.iter().find(|(k, _)| *k == int(6)).map(|(_, v)| v);
+            assert!(matches!(proof, Some(Value::Map(_))), "no proof: {item:?}");
+        });
     }
 
     /// §10.3: auditors only; the note must be the pinned key's; the bus recomputes the root;
@@ -11616,8 +11696,12 @@ mod tests {
         async fn get(&self, index: u64) -> Result<Option<(plasma_core_store::Hash, Vec<u8>)>, StoreError> {
             self.inner.get(index).await
         }
-        async fn range(&self, from: u64, to: u64) -> Result<Vec<(u64, plasma_core_store::Hash, Vec<u8>)>, StoreError> {
-            self.inner.range(from, to).await
+        async fn range_page(
+            &self,
+            from: u64,
+            to: u64,
+        ) -> Result<Vec<(u64, plasma_core_store::Hash, Vec<u8>)>, StoreError> {
+            self.inner.range_page(from, to).await
         }
         async fn checkpoint(&self) -> Result<Option<Vec<u8>>, StoreError> {
             self.inner.checkpoint().await

@@ -1319,7 +1319,7 @@ mod tests {
         ref:
         fn head() -> Option<(u64, Hash)>;
         fn get(index: u64) -> Option<(Hash, Vec<u8>)>;
-        fn range(from: u64, to: u64) -> Vec<(u64, Hash, Vec<u8>)>;
+        fn range_page(from: u64, to: u64) -> Vec<(u64, Hash, Vec<u8>)>;
         fn checkpoint() -> Option<Vec<u8>>;
         fn active_fence() -> Option<(String, u64)>;
         fn fence_flipback_at() -> Option<i64>;

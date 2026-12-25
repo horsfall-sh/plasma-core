@@ -12,6 +12,10 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ### Fixed
 
+- The bus takes checkpoints of a ledger of any length. It read the whole ledger in one request to
+  store a checkpoint or give a proof, and the store server refuses an answer of more than 50,000
+  rows, so past that length every checkpoint would have been refused as `store_unavailable`. The
+  ledger is now read in pages.
 - Memory service: a deleted record's text no longer comes back from a recall with
   `include_history`, `as_of` or `include_episodes`.
 - Memory harvester: the filter for secrets now covers a key with a prefix or a suffix

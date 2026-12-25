@@ -2,8 +2,9 @@
 
 The desk is the one part of the console that has a route. A browser reaches the desk and
 nothing else; the desk reaches the reader (`plasma-core-console`) inside the cluster. Slice 0
-is read only: sign-in, and a pass-through of read calls. The design is
-`docs/design/a258-console-merged.md` (section 7 for sign-in, T12 to T15 for the tests).
+is read only: sign-in, and a pass-through of read calls. The design document is not published
+with this repository; "T12" here and in the code is the number of a test in it, and the comment
+beside the test says what it checks.
 
 The desk holds no bus identity and no bus key, and it has nothing to send. It writes one small
 file: the highest device list number it has accepted.
