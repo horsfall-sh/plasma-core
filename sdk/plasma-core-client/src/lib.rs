@@ -587,7 +587,7 @@ fn erased(c: char) -> bool {
         0x0D                // CR
         | 0x00AD            // SOFT HYPHEN
         | 0x061C            // ARABIC LETTER MARK
-        | 0x180E            // MONGOLIAN VOWEL SEPARATOR
+        | 0x180B..=0x180F   // MONGOLIAN variation selectors and vowel separator
         | 0x034F            // COMBINING GRAPHEME JOINER
         | 0x115F | 0x1160   // HANGUL fillers
         | 0x3164 | 0xFFA0   // HANGUL FILLER, and its halfwidth form
@@ -1056,6 +1056,9 @@ mod tests {
             '\u{1160}',
             '\u{3164}',
             '\u{ffa0}',
+            '\u{180b}',
+            '\u{180d}',
+            '\u{180f}',
             '\u{fe00}',
             '\u{fe0f}',
             '\u{e0100}',
