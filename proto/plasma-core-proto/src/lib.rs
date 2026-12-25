@@ -61,46 +61,6 @@ pub fn hex32(raw: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-#[cfg(test)]
-mod hex32_tests {
-    use super::hex32;
-
-    #[test]
-    fn the_forms_a_key_arrives_in_are_all_accepted() {
-        let hex = "ab".repeat(32);
-        let expect = [0xabu8; 32];
-        assert_eq!(hex32(&hex), Some(expect));
-        assert_eq!(
-            hex32(&format!("{hex}\n")),
-            Some(expect),
-            "a file that ends with a newline"
-        );
-        assert_eq!(
-            hex32(&format!("{hex}\r\n")),
-            Some(expect),
-            "a file written on another system"
-        );
-        assert_eq!(hex32(&format!("  {hex}  ")), Some(expect), "a paste");
-        assert_eq!(hex32(&format!("\n{hex}\n\n")), Some(expect));
-    }
-
-    #[test]
-    fn anything_that_is_not_thirty_two_bytes_of_hex_is_refused() {
-        let hex = "ab".repeat(32);
-        assert_eq!(hex32(""), None);
-        assert_eq!(hex32("   "), None);
-        assert_eq!(hex32(&hex[..63]), None, "63 characters");
-        assert_eq!(hex32(&format!("{hex}a")), None, "65 characters");
-        assert_eq!(hex32(&"z".repeat(64)), None, "not hex");
-        assert_eq!(
-            hex32(&format!("{} {}", &hex[..32], &hex[32..])),
-            None,
-            "whitespace inside"
-        );
-        assert_eq!(hex32(&hex.to_uppercase()), Some([0xabu8; 32]), "upper case hex is hex");
-    }
-}
-
 /// A protocol rejection. `code()` is the §15 error code; the payload names the field or reason
 /// (never a value: error details must not leak content, threat-model I5).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -166,5 +126,45 @@ impl From<plasma_core_crypto::Error> for Error {
             C::BadKey => Error::BadSignature,
             other => Error::Internal(other.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod hex32_tests {
+    use super::hex32;
+
+    #[test]
+    fn the_forms_a_key_arrives_in_are_all_accepted() {
+        let hex = "ab".repeat(32);
+        let expect = [0xabu8; 32];
+        assert_eq!(hex32(&hex), Some(expect));
+        assert_eq!(
+            hex32(&format!("{hex}\n")),
+            Some(expect),
+            "a file that ends with a newline"
+        );
+        assert_eq!(
+            hex32(&format!("{hex}\r\n")),
+            Some(expect),
+            "a file written on another system"
+        );
+        assert_eq!(hex32(&format!("  {hex}  ")), Some(expect), "a paste");
+        assert_eq!(hex32(&format!("\n{hex}\n\n")), Some(expect));
+    }
+
+    #[test]
+    fn anything_that_is_not_thirty_two_bytes_of_hex_is_refused() {
+        let hex = "ab".repeat(32);
+        assert_eq!(hex32(""), None);
+        assert_eq!(hex32("   "), None);
+        assert_eq!(hex32(&hex[..63]), None, "63 characters");
+        assert_eq!(hex32(&format!("{hex}a")), None, "65 characters");
+        assert_eq!(hex32(&"z".repeat(64)), None, "not hex");
+        assert_eq!(
+            hex32(&format!("{} {}", &hex[..32], &hex[32..])),
+            None,
+            "whitespace inside"
+        );
+        assert_eq!(hex32(&hex.to_uppercase()), Some([0xabu8; 32]), "upper case hex is hex");
     }
 }
