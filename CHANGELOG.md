@@ -10,6 +10,19 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
+The 1.4 release: everything in the three release candidates below, and what follows here. Wire
+version unchanged: additive since 1.3.0, topics off by default, no signature change against the
+public 1.3.0. The 1.4 releases are the last that hold the memory server in `memory/`; it goes on
+as a project of its own, Plasma Memory.
+
+### Changed
+
+- Dependencies, in every lock file that holds them: `serde` 1.0.230 and `pin-project-lite` 0.2.19
+  (the versions before were withdrawn by their authors), `serde_json` 1.0.157 and
+  `curve25519-dalek` 5.1.0 (advisories).
+
 ### Fixed
 
 - The bus takes checkpoints of a ledger of any length. It read the whole ledger in one request to
