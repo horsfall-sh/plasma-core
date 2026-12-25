@@ -253,14 +253,14 @@ impl Drift {
         let m3 = Self::count(&self.sup, now - DAY, now) as f64;
         let o = Self::count(&self.ord, now - DAY, now);
         let r = Self::count(&self.rep, now - DAY, now);
-        (m3, (r > 0).then(|| o as f64 / r as f64))
+        (m3, (r > 0).then_some(o as f64 / r as f64))
     }
 
     fn drift_of(&self, now: i64) -> (Option<bool>, Option<bool>) {
         let today = now.div_euclid(DAY);
         let (m3, m5) = self.rates(now);
         let b3 = baseline(&self.series(today, |d| Some(d.superseded as f64)));
-        let b5 = baseline(&self.series(today, |d| (d.replies > 0).then(|| d.orders as f64 / d.replies as f64)));
+        let b5 = baseline(&self.series(today, |d| (d.replies > 0).then_some(d.orders as f64 / d.replies as f64)));
         (
             b3.map(|(m, s)| m3 > m + 2.0 * s),
             b5.and_then(|(m, s)| m5.map(|v| v > m + 2.0 * s)),
@@ -478,7 +478,7 @@ impl Drift {
         let (m3, m5) = self.rates(now);
         let (d3, d5) = self.drift_of(now);
         let b3 = baseline(&self.series(today, |d| Some(d.superseded as f64)));
-        let b5 = baseline(&self.series(today, |d| (d.replies > 0).then(|| d.orders as f64 / d.replies as f64)));
+        let b5 = baseline(&self.series(today, |d| (d.replies > 0).then_some(d.orders as f64 / d.replies as f64)));
         let b1 = baseline(&self.series(today, |d| Some(d.m1 as f64)));
         let b2 = baseline(&self.series(today, |d| Some(d.m2 as f64)));
         let b7 = baseline(&self.series(today, |d| Some(d.m7 as f64)));

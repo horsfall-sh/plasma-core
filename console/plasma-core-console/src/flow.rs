@@ -628,7 +628,7 @@ fn ask_row(ask: &str, f: &AskFlow, now: i64) -> AskRow {
         span_s: span,
         working_s: working,
         waiting_s: waiting,
-        waiting_share: (span > 0).then(|| waiting as f64 / span as f64),
+        waiting_share: (span > 0).then_some(waiting as f64 / span as f64),
         intervals_over: f.intervals_over,
     }
 }
