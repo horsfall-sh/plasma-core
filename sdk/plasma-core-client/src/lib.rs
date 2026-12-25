@@ -592,16 +592,19 @@ fn erased(c: char) -> bool {
         | 0x115F | 0x1160   // HANGUL fillers
         | 0x3164 | 0xFFA0   // HANGUL FILLER, and its halfwidth form
         | 0xFE00..=0xFE0F   // variation selectors (without FE0F some emoji look different)
-        | 0xE0100..=0xE01EF // variation selectors supplement
+        | 0x17B4 | 0x17B5   // KHMER inherent vowels, invisible
         | 0x200B..=0x200F   // ZWSP, ZWNJ, ZWJ, LRM, RLM
         | 0x2028            // LINE SEPARATOR
         | 0x2029            // PARAGRAPH SEPARATOR
         | 0x202A..=0x202E   // bidi embeddings and overrides
-        | 0x2060..=0x2064   // word joiner, invisible operators
-        | 0x2066..=0x206F   // bidi isolates, deprecated format characters
+        | 0x2060..=0x206F   // word joiner, invisible operators, bidi isolates, deprecated formats
         | 0xFEFF            // ZWNBSP / BOM
-        | 0xFFF9..=0xFFFB   // interlinear annotation
-        | 0xE0000..=0xE007F // tag characters (invisible text smuggling)
+        | 0xFFF0..=0xFFFB   // default-ignorable reserved, interlinear annotation
+        | 0x1BCA0..=0x1BCA3 // shorthand format controls
+        | 0x1D173..=0x1D17A // musical format controls
+        // tag characters (invisible text smuggling), the variation selectors supplement and
+        // the rest of the default-ignorable block
+        | 0xE0000..=0xE0FFF
     )
 }
 
@@ -1063,6 +1066,19 @@ mod tests {
             '\u{fe0f}',
             '\u{e0100}',
             '\u{e01ef}',
+            '\u{17b4}',
+            '\u{17b5}',
+            '\u{2065}',
+            '\u{fff0}',
+            '\u{fff8}',
+            '\u{1bca0}',
+            '\u{1bca3}',
+            '\u{1d173}',
+            '\u{1d17a}',
+            '\u{e0080}',
+            '\u{e00ff}',
+            '\u{e01f0}',
+            '\u{e0fff}',
         ] {
             let f = fence(&item("ivan", "text/plain", format!("a{c}b").as_bytes()));
             assert!(!f.contains(c), "{c:?} survived defang");

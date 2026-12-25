@@ -44,10 +44,11 @@ fn unprintable(c: char) -> bool {
         || (c.is_whitespace() && c != ' ')
         || matches!(c,
             '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206f}' | '\u{e000}'..='\u{f8ff}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+            | '\u{e000}'..='\u{f8ff}' | '\u{feff}' | '\u{fff0}'..='\u{fffb}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
             | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}'
-            | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}' | '\u{f0000}'..='\u{10ffff}')
+            | '\u{e0000}'..='\u{e0fff}' | '\u{f0000}'..='\u{10ffff}')
 }
 
 pub fn check(s: &str) -> Result<(), Refused> {
@@ -261,6 +262,13 @@ mod tests {
             "a\u{ffa0}b",
             "a\u{fe0f}b",
             "a\u{e0100}b",
+            "a\u{17b4}b",
+            "a\u{2065}b",
+            "a\u{fff0}b",
+            "a\u{1bca0}b",
+            "a\u{1d173}b",
+            "a\u{e0080}b",
+            "a\u{e0fff}b",
         ] {
             assert_eq!(check(s), Err(Refused::NotPrintable), "{s:?}");
         }
