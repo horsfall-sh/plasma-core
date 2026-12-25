@@ -588,6 +588,11 @@ fn erased(c: char) -> bool {
         | 0x00AD            // SOFT HYPHEN
         | 0x061C            // ARABIC LETTER MARK
         | 0x180E            // MONGOLIAN VOWEL SEPARATOR
+        | 0x034F            // COMBINING GRAPHEME JOINER
+        | 0x115F | 0x1160   // HANGUL fillers
+        | 0x3164 | 0xFFA0   // HANGUL FILLER, and its halfwidth form
+        | 0xFE00..=0xFE0F   // variation selectors (without FE0F some emoji look different)
+        | 0xE0100..=0xE01EF // variation selectors supplement
         | 0x200B..=0x200F   // ZWSP, ZWNJ, ZWJ, LRM, RLM
         | 0x2028            // LINE SEPARATOR
         | 0x2029            // PARAGRAPH SEPARATOR
@@ -1039,6 +1044,26 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn fence_erases_variation_selectors_and_fillers() {
+        // A-318 finding 29: each of these can carry text a person reading the body cannot see.
+        for c in [
+            '\u{034f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{e0100}',
+            '\u{e01ef}',
+        ] {
+            let f = fence(&item("ivan", "text/plain", format!("a{c}b").as_bytes()));
+            assert!(!f.contains(c), "{c:?} survived defang");
+            assert!(f.contains("ab"), "{c:?}: erasure must not cost the readable text: {f}");
         }
     }
 

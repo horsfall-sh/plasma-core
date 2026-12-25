@@ -36,7 +36,9 @@ pub fn check_pair(k: &str, v: &str) -> Result<(), Refused> {
 }
 
 /// Not printable, in the sense of Python's `str.isprintable`: control, format (zero-width,
-/// bidi, soft hyphen, BOM, tags), private-use and any whitespace other than the plain space.
+/// bidi, soft hyphen, BOM, tags), private-use and any whitespace other than the plain space;
+/// and, beyond Python's rule, the variation selectors and the other marks that show nothing
+/// (A-318 finding 29).
 fn unprintable(c: char) -> bool {
     c.is_control()
         || (c.is_whitespace() && c != ' ')
@@ -44,7 +46,8 @@ fn unprintable(c: char) -> bool {
             '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{180e}'
             | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{206f}' | '\u{e000}'..='\u{f8ff}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}' | '\u{f0000}'..='\u{10ffff}')
+            | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}' | '\u{f0000}'..='\u{10ffff}')
 }
 
 pub fn check(s: &str) -> Result<(), Refused> {
@@ -251,6 +254,13 @@ mod tests {
             "a\u{a0}b",
             "a\u{ad}b",
             "a\u{e0041}b",
+            "a\u{34f}b",
+            "a\u{115f}b",
+            "a\u{1160}b",
+            "a\u{3164}b",
+            "a\u{ffa0}b",
+            "a\u{fe0f}b",
+            "a\u{e0100}b",
         ] {
             assert_eq!(check(s), Err(Refused::NotPrintable), "{s:?}");
         }
