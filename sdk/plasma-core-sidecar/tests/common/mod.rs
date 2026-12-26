@@ -70,6 +70,12 @@ fn one_call(c: &mut TcpStream, bus: &Mutex<TestBus>, ops: &Ops) -> std::io::Resu
 /// A bus with alice and bob enrolled, served on a fresh port: its base URL, its bootstrap hash
 /// and the log of what it was asked.
 pub fn serve() -> (String, String, Ops) {
+    let (base, boot, ops, _bus) = serve_shared();
+    (base, boot, ops)
+}
+
+/// [`serve`], with the bus itself, for a test that reads what it stored.
+pub fn serve_shared() -> (String, String, Ops, Arc<Mutex<TestBus>>) {
     let now = system_clock();
     let adm = testkit::admins(BUS_ID, now - 86_400);
     let (alice, bob) = (testkit::ident("alice", 1), testkit::ident("bob", BOB));
@@ -79,6 +85,7 @@ pub fn serve() -> (String, String, Ops) {
     let l = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", l.local_addr().unwrap());
     let log = ops.clone();
+    let shared = bus.clone();
     std::thread::spawn(move || {
         for conn in l.incoming() {
             let Ok(mut c) = conn else { continue };
@@ -88,7 +95,7 @@ pub fn serve() -> (String, String, Ops) {
             });
         }
     });
-    (base, hex::encode(registry::entry_hash(&adm.bootstrap)), ops)
+    (base, hex::encode(registry::entry_hash(&adm.bootstrap)), ops, shared)
 }
 
 /// Write `seed` as bob's keys, the way `init` would find a provisioned home's.
@@ -109,6 +116,11 @@ pub fn provision(dir: &Path, seed: u8) {
 /// process.
 pub fn enrolled_home(tag: &str) -> PathBuf {
     let (base, boot, _ops) = serve();
+    init_home(tag, &base, &boot)
+}
+
+/// bob's enrolled home under `$TMPDIR`, on the bus at `base`.
+pub fn init_home(tag: &str, base: &str, boot: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("hermetic-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -116,7 +128,7 @@ pub fn enrolled_home(tag: &str) -> PathBuf {
     let o = Command::new(env!("CARGO_BIN_EXE_plasma-core-sidecar"))
         .args(["init", "--home"])
         .arg(&dir)
-        .args(["--id", "bob", "--bus", &base, "--bus-id", BUS_ID, "--bootstrap", &boot])
+        .args(["--id", "bob", "--bus", base, "--bus-id", BUS_ID, "--bootstrap", boot])
         .output()
         .unwrap();
     assert!(o.status.success(), "init: {}", String::from_utf8_lossy(&o.stderr));
