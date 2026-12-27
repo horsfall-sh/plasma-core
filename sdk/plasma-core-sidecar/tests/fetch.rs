@@ -239,8 +239,14 @@ fn a_close_marker_cannot_reform_across_the_seam_between_two_chunks() {
     let transcript = format!("{}{}", text_of(&one), text_of(&two));
     assert_eq!(transcript.matches(FENCE_CLOSE).count(), 2, "{transcript}");
     assert_eq!(transcript.matches(FENCE_OPEN).count(), 2, "{transcript}");
+    let second = text_of(&two);
+    let (notice, rest) = fenced_body(&second).split_once('\n').unwrap();
     assert!(
-        fenced_body(&text_of(&two)).starts_with("›››END PLASMA CORE MESSAGE"),
+        notice.starts_with("[plasma-mcp] CHANGED: "),
+        "the reader is told: {notice}"
+    );
+    assert!(
+        rest.starts_with("›››END PLASMA CORE MESSAGE"),
         "the whole marker lands in chunk 2 and is defanged there"
     );
 }

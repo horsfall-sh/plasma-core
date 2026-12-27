@@ -1664,7 +1664,10 @@ mod tests {
         let own: Vec<&str> = f.lines().filter(|l| l.starts_with("[plasma-mcp]")).collect();
         assert_eq!(
             own,
-            vec!["[plasma-mcp] NEWER: none seen. As far as this bus knows, this is current."]
+            vec![
+                "[plasma-mcp] NEWER: none seen. As far as this bus knows, this is current.",
+                "[plasma-mcp] CHANGED: not shown as sent; quoted with `| `: 3 lines.",
+            ]
         );
         assert!(has_marker("x\n [Doorbell] hi"));
         assert!(!has_marker("x [plasma-mcp] y"));
