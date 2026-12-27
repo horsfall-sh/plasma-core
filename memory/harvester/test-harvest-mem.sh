@@ -56,6 +56,7 @@ python3 -I - "$R" <<'PY'
 import json, sys
 tok = "gh" + "p_" + "zqcut" + "x" * 36
 pem = "-----BEGIN " + "PRIVATE KEY-----\nzqpemzqpem\n"
+pgp = "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\nzqpgp\n-----END PGP " + "PRIVATE KEY BLOCK-----\nkept-after-block"
 def user(t): return {"type": "user", "timestamp": "2026-12-14T00:00:00Z", "message": {"content": t}}
 def asst(t, cmd): return {"type": "assistant", "message": {"content": [
     {"type": "text", "text": t}, {"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]}}
@@ -65,16 +66,22 @@ turns = [
     ("cut", "a" * 1185 + " " + tok, "x" * 85 + " " + tok),
     ("open block", pem, 'curl -d "{\\"token\\": \\"zqescaped\\"}"'),
     ("empty command", "done", ""),
+    ('DB_PASSWORD_PROD=zqmore AWS_SECRET_ACCESS_KEY=zqlonger dbPasswordProd=zqcamel TOKEN__PROD=zqdouble',
+     'password="zqopen never closed', 'TOKEN_FILE=/run/made-up/kept-place tokens_used=4242 secretName: kept-name'),
+    ("key block", pgp, 'SECRET_EU_WEST: zqregion password2=zqnumber token=" zqspaced"'),
 ]
 with open(sys.argv[1], "w") as f:
     for p, a, c in turns:
         f.write(json.dumps(user(p)) + "\n" + json.dumps(asst(a, c)) + "\n")
 PY
 r0=$(wc -l < "$T/calls"); run "$R" 1048576; r1=$(wc -l < "$T/calls")
-[ $((r1-r0)) -eq 4 ] && echo "PASS filter case sent its 4 turns" || { echo "FAIL filter case sent $((r1-r0)), want 4"; fail=1; }
+[ $((r1-r0)) -eq 6 ] && echo "PASS filter case sent its 6 turns" || { echo "FAIL filter case sent $((r1-r0)), want 6"; fail=1; }
 tail -n $((r1-r0)) "$T/calls" > "$T/sent"
 if grep -q 'zq' "$T/sent"; then echo "FAIL secrets sent: $(grep -o 'zq[a-z]*' "$T/sent" | sort -u | tr '\n' ' ')"; fail=1; else echo "PASS no secret value sent"; fi
 grep -q 'max_tokens=4096' "$T/sent" && echo "PASS a plain setting is kept" || { echo "FAIL max_tokens=4096 was filtered"; fail=1; }
+for k in kept-place tokens_used=4242 kept-name kept-after-block; do
+  grep -q "$k" "$T/sent" && echo "PASS kept: $k" || { echo "FAIL filtered: $k"; fail=1; }
+done
 # 3. big transcript: peak memory flat
 B="$T/home/.claude/projects/p/big.jsonl"
 turn 1 > "$T/unit"; per=$(wc -c < "$T/unit")

@@ -42,7 +42,10 @@ lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # Turn segmentation + OUTCOME + redaction, all in one jq pass. Redaction runs
 # on every field that is sent. Patterns: bearer/basic auth headers, common
-# provider token shapes, AWS key ids, PEM blocks, and key=value secrets.
+# provider token shapes, AWS key ids, PEM blocks, and name=value secrets: also with something in
+# front of the name (DB_PASSWORD), a longer name (SECRET_ACCESS_KEY, TOKEN_PROD, passwordProd), JSON, and a quoted
+# value, which goes up to its closing quote or the end of its line. A name that says where a secret is
+# kept or what it is called (TOKEN_FILE, SECRET_NAME) is left alone.
 # One definition of "this line starts a turn", shared by the episode program,
 # the migration scan and the chunk-end trim.
 read -r -d '' PDEF <<'JQ' || true
@@ -54,12 +57,8 @@ def redact:
   | gsub("(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,}"; "Bearer [REDACTED]")
   | gsub("\\b(sk-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,})"; "[REDACTED]")
   | gsub("\\bAKIA[0-9A-Z]{16}\\b"; "[REDACTED]")
-  # An unclosed PEM block is cut to the end of the text.
-  | gsub("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"; "[REDACTED PRIVATE KEY]")
-  # key=value secrets. The key may carry a prefix or a suffix (DB_PASSWORD,
-  # SECRET_KEY) and be quoted (JSON); the value may be quoted, with escaped
-  # quotes, spaces or no closing quote.
-  | gsub("(?i)(?<k>(password|passwd|secret|token|api[_-]?key)(?:[_-][A-Za-z0-9_-]*)?(?:\\\\*[\"'])?)(?<sep>\\s*[=:]\\s*)(?:\\\\+\"[^\"\\n]*\"?|\\\\+'[^'\\n]*'?|\"(?:\\\\.|[^\"\\\\\\n])*\"?|'[^'\\n]*'?|[^\\s\"',;]+)"; "\(.k)\(.sep)[REDACTED]");
+  | gsub("-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)"; "[REDACTED PRIVATE KEY]")
+  | gsub("(?<h>(?i:password|passwd|secret|token|api[_-]?key)(?:[_-]+(?!(?i:file|path|dir|url|uri|endpoint|name|env|ref|ttl|expiry|expires|stdin|count|limit|budget|cost|usage|type|policy|length)(?![A-Za-z0-9]))[A-Za-z0-9]+(?![A-Za-z0-9])|(?i:access|key|value|base)|(?i:s)(?=(?:[_-]+(?!(?i:file|path|dir|url|uri|endpoint|name|env|ref|ttl|expiry|expires|stdin|count|limit|budget|cost|usage|type|policy|length|used|in|out|total|per|left|max|min|avg|sum|spent|cached|saved)(?![A-Za-z0-9]))|(?=[A-Z])(?!(?i:file|path|dir|url|uri|endpoint|name|env|ref|ttl|expiry|expires|stdin|count|limit|budget|cost|usage|type|policy|length|used|in|out|total|per|left|max|min|avg|sum|spent|cached|saved)(?![a-z0-9])))[A-Za-z])|[0-9]+(?![0-9])|(?!(?i:file|path|dir|url|uri|endpoint|name|env|ref|ttl|expiry|expires|stdin|count|limit|budget|cost|usage|type|policy|length)(?![a-z0-9]))(?:[A-Z][a-z0-9]+(?![a-z0-9])|[A-Z]{2,}(?=[A-Z][a-z]|(?![A-Za-z])))){0,8}[_-]*\\\\*[\"']?\\s*[=:]+>?\\s*)(?:\\\\+\"(?!\\s)[^\"\\n]*\"|\\\\+'(?!\\s)[^'\\n]*'|\"(?!\\s)[^\"\\\\\\n]*(?:\\\\.[^\"\\\\\\n]*)*\"|'(?!\\s)[^'\\\\\\n]*(?:\\\\.[^'\\\\\\n]*)*'|\\\\+\"(?!\\s)[^\"\\n]*|\\\\+'(?!\\s)[^'\\n]*|\"(?!\\s)[^\"\\\\\\n]*(?:\\\\.[^\"\\\\\\n]*)*|'(?!\\s)[^'\\\\\\n]*(?:\\\\.[^'\\\\\\n]*)*|(?:(?<=[\\s=>])|(?<=[\"']:))(?:\\\\+\"(?=[ \\t])[^\"\\n]*\"?|\\\\+'(?=[ \\t])[^'\\n]*'?|\"(?=[ \\t])[^\"\\\\\\n]*(?:\\\\.[^\"\\\\\\n]*)*\"?|'(?=[ \\t])[^'\\\\\\n]*(?:\\\\.[^'\\\\\\n]*)*'?)|\\\\*[\"']?[^\\s\"',;]+)"; "\(.h)[REDACTED]");
 # Redact, THEN cut to $n: a cut first can leave part of a secret that no
 # pattern knows. The first cut only bounds the work of the patterns.
 def clean($n): (.[0:20000] | redact)[0:$n];
