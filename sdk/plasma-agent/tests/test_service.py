@@ -20,7 +20,7 @@ NOW = dt.datetime(2026, 11, 24, 1, 0, tzinfo=dt.timezone.utc)
 
 def item(mid, body, sender="orchestrator", kind="request", passed=None):
     return {"msg_id": mid, "from": sender, "kind": kind, "deadline_passed_s": passed, "delivery": 1,
-            "fenced": f"<<<HEADER\n[bus] NEWER: none seen\n{body}\n>>>END"}
+            "fenced": f"<<<HEADER\n[plasma-mcp] NEWER: none seen\n{body}\n>>>END"}
 
 
 class FakeBus:
@@ -101,6 +101,8 @@ class ServiceTest(unittest.TestCase):
 
     def test_inner_body_and_directives(self):
         self.assertEqual(inner_body(item("a", "hi")["fenced"]), "hi")
+        kept = "  [ci] failed\n[x] done\n"
+        self.assertEqual(inner_body(item("a", kept)["fenced"]), kept)
         self.assertEqual(directives("TIMEOUT 90\nDEADLINE 2026-11-24T01:01:00Z\ndo x", NOW), (60.0, None))
         self.assertEqual(directives("do x\nTIMEOUT 5", NOW), (None, None))
         self.assertIn("passed", directives("DEADLINE 2026-11-24T00:00:00Z", NOW)[1])

@@ -39,16 +39,21 @@ CONTROL = re.compile(r"^(STATUS|CANCEL|FETCH)\b(.*)$", re.I)    # a one-line bod
 CANCEL_ARGS = re.compile(r"^\s*([0-9a-f]{6,64})\s*$", re.I)
 PATCH_MARK = "----- patch (git format-patch mbox) -----"
 FETCH_ARGS = re.compile(r"^\s*([0-9a-f]{6,64})\s+(\d+)\s*$", re.I)
-NOTE = re.compile(r"^\[[a-z][a-z0-9-]*\] ")   # a note line the bus helper adds inside the fence
+NOTE = "[plasma-mcp] "   # how a line the sidecar adds inside the fence starts
 FAILED = object()   # what _safe returns when the bus call raised
 DIRECTIVE = re.compile(r"^(TIMEOUT|DEADLINE)\s+(\S+)\s*$", re.I)
 
 
 def inner_body(fenced):
-    """The sender's text inside the bus fence (the header line, the helper's [tag] note lines and the end marker dropped)."""
-    lines = (fenced or "").split("\n")
-    body = [ln for ln in lines[1:] if not NOTE.match(ln) and not ln.startswith(">>>END")]
-    return "\n".join(body).strip()
+    """The sender's text inside the bus fence: after the header line and the sidecar's own lines,
+    before the end marker. Nothing else is dropped or trimmed. The sidecar quotes a body line that
+    starts like one of its own, so the sender's "[ci] failed" or "[plasma-mcp] ..." stays text."""
+    lines = (fenced or "").split("\n")[1:]
+    while lines and lines[0].startswith(NOTE):
+        lines.pop(0)
+    if lines and lines[-1].startswith(">>>END"):
+        lines.pop()
+    return "\n".join(lines)
 
 
 def directives(body, now=None):
