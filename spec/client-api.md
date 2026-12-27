@@ -120,7 +120,7 @@ The fence's rules, in the order they are applied to a body (R4 finding 1; D30):
 
 1. **Erase, then rewrite, then check.** Every character the fence deletes — `\r`, the Unicode
    format (Cf) characters, the bidi overrides and isolates, the line/paragraph separators and
-   the tag characters — is deleted **first**. Only then are the markers rewritten to
+   the tag characters, except those rule 5 keeps — is deleted **first**. Only then are the markers rewritten to
    lookalikes (`‹‹‹`/`›››`), and `<<<`/`>>>` anywhere in the body with them. A sanitiser that
    rewrites before it deletes can be made to re-form what it just rewrote: `>>\r>END PLASMA CORE
    MESSAGE` survives the rewrite, loses its `\r`, and is a byte-exact closing marker.
@@ -136,6 +136,18 @@ The fence's rules, in the order they are applied to a body (R4 finding 1; D30):
    attacker-controlled plaintext (protocol §5.1), so each is reduced to `[A-Za-z0-9._:/-]`,
    confusables mapped to `?`, and length-capped. That includes `from` and `kind` wherever they
    appear, metadata-only results included.
+5. **Text in any script is text.** A zero-width joiner or non-joiner stays when it stands between
+   two characters that are not ASCII, not spaces and not themselves invisible (a selector that
+   stays counts as part of the character before it). A variation selector stays after one such
+   character: the supplement's selectors only after an ideograph, and U+FE0F also after a digit,
+   `#` or `*` when U+20E3 follows. Only one stays at a time, so a run of them cannot carry hidden
+   bytes, and none can sit inside a marker or a `[plasma-mcp]` prefix, which are ASCII.
+6. **Nothing is changed silently.** When the shown text differs from the body, the reader is told
+   what changed, by kind and count, three ways: a `[plasma-mcp] CHANGED:` line before the body,
+   which is part of the tool reply's text, and a `changed` field beside `fenced`. A body that is
+   replaced whole (too large, not text, withheld) is named by its placeholder instead. A second
+   implementation must do the same. `sdk/testdata/bus-text-cases.json` is the conformance set:
+   every case arrives byte for byte, or is one marked `changed` there and arrives with its notice.
 
 ### 2.1 A body too large to render: `fetch`
 

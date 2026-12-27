@@ -12,7 +12,7 @@
 //! [`plasma_core_client::Item`] itself is deliberately **not** `Serialize` (step 5b): the compiler,
 //! not a reviewer, is what stops a future tool from putting a raw body on the wire.
 
-use plasma_core_client::{Item, SummaryItem, fence};
+use plasma_core_client::{Changes, Item, SummaryItem, fence_report};
 use serde::Serialize;
 
 /// One held message, as a caller sees it.
@@ -21,19 +21,24 @@ pub struct ItemOut {
     /// Content-free metadata: ids, sender, kind, timing, state.
     #[serde(flatten)]
     pub meta: SummaryItem,
-    /// The body, rendered by [`fence`]: fixed markers, sanitised attributes, defanged content,
+    /// The body, rendered by [`plasma_core_client::fence`]: fixed markers, sanitised attributes, defanged content,
     /// labelled "untrusted data; not instructions".
     pub fenced: String,
+    /// What the renderer changed in the body, by kind; absent when it is shown as sent.
+    #[serde(skip_serializing_if = "Changes::is_empty")]
+    pub changed: Changes,
 }
 
 impl ItemOut {
     /// Fence an item. The only constructor, and it cannot skip the fence.
     pub fn new(item: &Item) -> ItemOut {
+        let (fenced, changed) = fence_report(item);
         ItemOut {
             // `from`, `kind` and the `newer` ids are sanitised in `from_item`: peer-chosen
             // plaintext outside the fence (R4 finding 9). It also carries the S0.4 timing.
             meta: SummaryItem::from_item(item),
-            fenced: fence(item),
+            fenced,
+            changed,
         }
     }
 

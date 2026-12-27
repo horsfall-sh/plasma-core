@@ -5,8 +5,9 @@
 //! Every case goes through every sender of the client library and the sidecar's MCP tools (there
 //! is no CLI send), over an HTTP test bus, and is read back through every reader: `bus_pickup`,
 //! `bus_inbox`, `bus_fetch`, the library's `inbox` and `plasma-core-sidecar decode --body`. What a
-//! reader shows equals what was sent, or the reader names the loss. All failures are collected and
-//! reported once.
+//! reader shows equals what was sent, or it is a case the fence may change and the reader says so
+//! (the `CHANGED` line and the `changed` field), or a placeholder names the loss. All failures are
+//! collected and reported once.
 
 mod common;
 
@@ -16,7 +17,7 @@ use plasma_core_client::keys::Keys;
 use plasma_core_client::registry_view::Pins;
 use plasma_core_client::signer::{Error, SendOpts, SendReceipt, Signer, system_clock};
 use plasma_core_client::summary::InboxFilter;
-use plasma_core_client::{FENCE_CLOSE, FENCE_OPEN};
+use plasma_core_client::{CHANGED, FENCE_CLOSE, FENCE_OPEN};
 use plasma_core_core::testkit::TestBus;
 use plasma_core_proto::Kind;
 use plasma_core_proto::message::{Message, parse_envelope};
@@ -31,14 +32,17 @@ use std::sync::{Arc, Mutex};
 type Sidecar = Service<HttpLink>;
 /// A message id.
 type Id = [u8; 48];
-/// What a reader showed: the body, `None` when it named the loss, or why it showed nothing.
-type Shown = Result<Option<Vec<u8>>, String>;
+/// What a reader showed: the body and whether it said the body was changed, `None` when a
+/// placeholder named the loss, or why it showed nothing.
+type Shown = Result<Option<(Vec<u8>, bool)>, String>;
 
 struct Case {
     name: String,
     body: Vec<u8>,
     /// The sender must refuse it.
     refused: bool,
+    /// A fence may show it changed, if it says so.
+    changed: bool,
 }
 
 fn cases() -> Vec<Case> {
@@ -66,6 +70,7 @@ fn cases() -> Vec<Case> {
             name: c["name"].as_str().unwrap().to_string(),
             body,
             refused: c["expect"] == "refused",
+            changed: c["expect"] == "changed",
         }
     };
     file["cases"].as_array().unwrap().iter().map(case).collect()
@@ -237,22 +242,38 @@ fn shown(fenced: &str, len: usize) -> Shown {
     let named = body.ends_with('>')
         && (body.starts_with(&format!("<{len} bytes"))
             || (body.starts_with('<') && body.contains(" bytes withheld: ")));
-    Ok((!named).then(|| body.as_bytes().to_vec()))
+    let said = fenced
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with("[plasma-mcp] "))
+        .any(|l| l.starts_with(CHANGED));
+    Ok((!named).then(|| (body.as_bytes().to_vec(), said)))
 }
 
-/// The fence of message `id` in a `bus_inbox` or `bus_pickup` answer.
-fn listed<'a>(answer: &'a Value, id: &str) -> Option<&'a str> {
+/// The item of message `id` in a `bus_inbox` or `bus_pickup` answer.
+fn listed<'a>(answer: &'a Value, id: &str) -> Option<&'a Value> {
     let items = answer["structuredContent"]["items"].as_array()?;
-    items.iter().find(|i| i["msg_id"] == id)?["fenced"].as_str()
+    items.iter().find(|i| i["msg_id"] == id)
+}
+
+/// The `changed` field is there exactly when the fence says so.
+fn agreed(seen: Shown, structured: &Value) -> Shown {
+    match &seen {
+        Ok(Some((_, said))) if *said != structured["changed"].is_object() => {
+            Err("the CHANGED line and the changed field disagree".into())
+        }
+        _ => seen,
+    }
 }
 
 fn in_listing(answer: &Value, id: &str, len: usize) -> Shown {
-    let fenced = listed(answer, id).ok_or("the message is not listed")?;
+    let item = listed(answer, id).ok_or("the message is not listed")?;
+    let fenced = item["fenced"].as_str().ok_or("an item with no fence")?;
     let mut texts = answer["content"].as_array().into_iter().flatten();
     if !texts.any(|c| c["text"] == fenced) {
         return Err("the content[] text differs from structuredContent".into());
     }
-    shown(fenced, len)
+    agreed(shown(fenced, len), item)
 }
 
 fn pickup(bob: &mut Sidecar, id: &str, len: usize) -> Shown {
@@ -267,23 +288,27 @@ fn pickup(bob: &mut Sidecar, id: &str, len: usize) -> Shown {
 
 /// Every window of `bus_fetch`, joined.
 fn fetch(bob: &mut Sidecar, id: &str, len: usize) -> Shown {
-    let (mut offset, mut all) = (0, Vec::new());
+    let (mut offset, mut all, mut said) = (0, Vec::new(), false);
     loop {
         let result = match tool(bob, "bus_fetch", json!({"msg_id": id, "offset": offset})) {
             // an empty body has no window, and the refusal says so
-            Err(e) if len == 0 && e.contains("offset_past_end") => return Ok(Some(all)),
+            Err(e) if len == 0 && e.contains("offset_past_end") => return Ok(Some((all, said))),
             other => other?,
         };
         let chunk = &result["structuredContent"];
         if chunk["total"] != len {
             return Err(format!("total {} for a body of {len} bytes", chunk["total"]));
         }
-        match shown(chunk["fenced"].as_str().ok_or("no fenced chunk")?, len)? {
-            Some(part) => all.extend(part),
+        let seen = shown(chunk["fenced"].as_str().ok_or("no fenced chunk")?, len);
+        match agreed(seen, chunk)? {
+            Some((part, window_said)) => {
+                all.extend(part);
+                said |= window_said;
+            }
             None => return Ok(None),
         }
         match chunk["next_offset"].as_u64() {
-            None => return Ok(Some(all)),
+            None => return Ok(Some((all, said))),
             Some(next) if next > offset => offset = next,
             Some(next) => return Err(format!("next_offset {next} does not advance")),
         }
@@ -294,7 +319,7 @@ fn lib_inbox(bob: &mut Sidecar, id: &Id) -> Shown {
     let items = bob.signer.inbox(InboxFilter::unbounded()).map_err(|e| e.to_string())?;
     let item = items.iter().find(|i| i.msg_id[..] == id[..]);
     let item = item.ok_or("the message is not listed")?;
-    Ok(Some(item.body.as_data().bytes.clone()))
+    Ok(Some((item.body.as_data().bytes.clone(), false)))
 }
 
 /// `decode --body` on the message as delivered: bob's journalled envelope and the bus's payload.
@@ -404,8 +429,13 @@ fn every_case_arrives_whole_or_the_loss_is_named() {
             for (reader, got) in READERS.iter().zip(got) {
                 let what = match got {
                     Ok(None) => continue,
-                    Ok(Some(body)) if body == case.body => continue,
-                    Ok(Some(body)) => change(&case.body, &body),
+                    Ok(Some((body, false))) if body == case.body => continue,
+                    Ok(Some((body, true))) if case.changed && body != case.body => continue,
+                    Ok(Some((body, true))) if body == case.body => "says CHANGED for a body shown as sent".into(),
+                    Ok(Some((body, said))) => {
+                        let told = if said { "said" } else { "not said" };
+                        format!("{} ({told})", change(&case.body, &body))
+                    }
                     Err(e) => e,
                 };
                 fail(what, format!("{sender}>{reader}"));

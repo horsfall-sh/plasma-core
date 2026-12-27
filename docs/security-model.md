@@ -296,8 +296,9 @@ fence:
 >>>END PLASMA CORE MESSAGE
 ```
 
-Before a body is fenced, control and invisible format characters are removed and any marker
-look-alikes are rewritten; if the result could still contain a marker, the body is withheld.
+Before a body is fenced, control and invisible format characters are removed (joiners and
+variation selectors inside a word or an emoji stay) and any marker look-alikes are rewritten; if
+the result could still contain a marker, the body is withheld. The fence says what was changed.
 Bodies over 16 KiB, and bodies that are not text, are replaced by their size. The summary tool
 never shows bodies. The fence makes the origin of every byte clear to the model; it cannot make
 the model obey it, so the agent's own prompt discipline still matters.

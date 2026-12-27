@@ -570,7 +570,8 @@ pub fn attr(s: &str) -> String {
     out
 }
 
-/// Characters deleted from a body before anything else happens to it (D30).
+/// Characters deleted from a body before anything else happens to it (D30), except where
+/// [`part_of_text`] says a joiner or selector belongs to a word or an emoji.
 ///
 /// Two kinds. `\r`, because a carriage return makes a terminal or a log redraw a line and hide
 /// what came before it. And the invisible ones: the Unicode format (Cf) characters, the bidi
@@ -580,7 +581,7 @@ pub fn attr(s: &str) -> String {
 ///
 /// An explicit code-point list, not a Unicode table: the pure-Rust rule (ADR 0001), and the
 /// honesty of a set a reviewer can read. Remaining C0/C1 controls are not deleted but mapped
-/// to spaces by [`defang`] — a body with a stray `\x01` is still worth reading.
+/// to spaces by [`clean`] — a body with a stray `\x01` is still worth reading.
 fn erased(c: char) -> bool {
     matches!(
         c as u32,
@@ -606,6 +607,143 @@ fn erased(c: char) -> bool {
         // the rest of the default-ignorable block
         | 0xE0000..=0xE0FFF
     )
+}
+
+/// ZWNJ and ZWJ: text between the letters of a word and between the parts of an emoji.
+fn joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// The variation selectors (Mongolian, the first sixteen, the supplement).
+fn selector(c: char) -> bool {
+    matches!(c as u32, 0x180B..=0x180D | 0x180F | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+}
+
+/// A character a joiner or selector can belong to. Never ASCII, so nothing kept can sit inside
+/// a fence marker or a sidecar line prefix, which are ASCII.
+fn base(c: char) -> bool {
+    !c.is_ascii() && !c.is_whitespace() && !c.is_control() && !erased(c)
+}
+
+/// The ideographs that registered variation sequences of the supplement start with.
+fn ideograph(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
+}
+
+/// Whether an [`erased`] character stays because it is part of a word or an emoji here.
+/// `before` is the two characters in front of it, nearest first, as sent.
+///
+/// One joiner or selector at a time: a run of them is how bytes are hidden, and only the first
+/// of a run has a letter in front of it.
+fn part_of_text(before: [Option<char>; 2], c: char, next: Option<char>) -> bool {
+    let [prev, earlier] = before;
+    let Some(prev) = prev else { return false };
+    if joiner(c) {
+        let held = base(prev) || (selector(prev) && earlier.is_some_and(base));
+        return held && next.is_some_and(base);
+    }
+    match c as u32 {
+        0xE0100..=0xE01EF => ideograph(prev),
+        // a keycap: the digit is ASCII, the closing keycap is not
+        0xFE0F if matches!(prev, '0'..='9' | '#' | '*') => next == Some('\u{20e3}'),
+        _ => selector(c) && base(prev),
+    }
+}
+
+/// What the renderer changed in a body, by kind. All zero: the body is shown as sent.
+///
+/// The counts go to the reader three ways: a `[plasma-mcp] CHANGED:` line in the fence, which
+/// is in the tool reply's text, and the `changed` field beside it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Changes {
+    /// Bidirectional marks, embeddings, overrides and isolates, removed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub bidi: usize,
+    /// Zero-width characters, fillers, tags and other invisible format characters, removed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub invisible: usize,
+    /// Variation selectors that belonged to no character, removed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub variation_selector: usize,
+    /// Line and paragraph separators, removed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub line_separator: usize,
+    /// Carriage returns, removed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub carriage_return: usize,
+    /// Other control characters, shown as a space.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub control: usize,
+    /// Byte sequences that are not UTF-8, shown as U+FFFD.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub invalid_utf8: usize,
+    /// Runs of three angle brackets, rewritten to lookalikes.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub marker: usize,
+    /// Lines that start like the sidecar's own, quoted with `| `.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub quoted_line: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        *self == Changes::default()
+    }
+
+    /// Count an [`erased`] character that was removed.
+    fn removed(&mut self, c: char) {
+        let n = match c as u32 {
+            0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069 => &mut self.bidi,
+            0x2028 | 0x2029 => &mut self.line_separator,
+            0x0D => &mut self.carriage_return,
+            _ if selector(c) => &mut self.variation_selector,
+            _ => &mut self.invisible,
+        };
+        *n += 1;
+    }
+
+    /// The fence line that says what was changed, or nothing.
+    pub fn notice(&self) -> Option<String> {
+        let kinds = [
+            (self.bidi, "removed", "bidirectional control"),
+            (self.invisible, "removed", "invisible character"),
+            (self.variation_selector, "removed", "stray variation selector"),
+            (self.line_separator, "removed", "line separator"),
+            (self.carriage_return, "removed", "carriage return"),
+            (self.control, "shown as a space:", "control character"),
+            (self.invalid_utf8, "shown as U+FFFD:", "invalid byte sequence"),
+            (self.marker, "rewritten:", "run of three angle brackets"),
+            (self.quoted_line, "quoted with `| `:", "line"),
+        ];
+        let said: Vec<String> = kinds
+            .iter()
+            .filter(|(n, _, _)| *n > 0)
+            .map(|(n, did, what)| {
+                let what = match (*n, *what) {
+                    (1, w) => w.to_string(),
+                    (_, "run of three angle brackets") => "runs of three angle brackets".into(),
+                    (_, w) => format!("{w}s"),
+                };
+                format!("{did} {n} {what}")
+            })
+            .collect();
+        (!said.is_empty()).then(|| format!("{CHANGED}not shown as sent; {}.", said.join("; ")))
+    }
+}
+
+/// How the fence line that reports [`Changes`] starts.
+pub const CHANGED: &str = "[plasma-mcp] CHANGED: ";
+
+/// The characters on either side of a slice of a body, which decide whether a joiner or
+/// selector at its edge is part of the text. Empty for a whole body.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    before: [Option<char>; 2],
+    after: Option<char>,
 }
 
 /// Whether any fence marker, long or short, appears anywhere in `s`.
@@ -635,6 +773,12 @@ fn withheld(len: usize) -> String {
     format!("<{len} bytes withheld: this body could not be rendered without a fence marker in it>")
 }
 
+/// The rendered body alone, for the tests of [`clean`].
+#[cfg(test)]
+fn defang(s: &str) -> String {
+    clean(s.as_bytes(), Around::default()).0
+}
+
 /// Defang fence markers and control characters in a body.
 ///
 /// **Erase, then rewrite, then check** — in that order, and the order is the whole point
@@ -647,23 +791,40 @@ fn withheld(len: usize) -> String {
 /// Step three re-scans the output for all four markers, and withholds a body that still
 /// contains one. That turns "every splice I thought of is covered" into "no output of this
 /// function contains a marker, whatever the input was", which is the property the fence needs.
-fn defang(s: &str) -> String {
+///
+/// Says what it changed. A body that had to be withheld reports no changes: the placeholder
+/// says it all.
+fn clean(bytes: &[u8], around: Around) -> (String, Changes) {
+    let mut changes = Changes::default();
+    let mut text = String::with_capacity(bytes.len());
+    for part in bytes.utf8_chunks() {
+        text.push_str(part.valid());
+        if !part.invalid().is_empty() {
+            text.push(char::REPLACEMENT_CHARACTER);
+            changes.invalid_utf8 += 1;
+        }
+    }
     // 1. Erase. Nothing after this point removes a character, so no later rewrite can be
     //    re-formed by a deletion.
-    let flat: String = s
-        .chars()
-        .filter(|c| !erased(*c))
-        .map(|c| {
-            if c.is_control() && c != '\n' && c != '\t' {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
+    let mut flat = String::with_capacity(text.len());
+    let mut before = around.before;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied().or(around.after);
+        if erased(c) && !part_of_text(before, c, next) {
+            changes.removed(c);
+        } else if c.is_control() && c != '\n' && c != '\t' {
+            changes.control += 1;
+            flat.push(' ');
+        } else {
+            flat.push(c);
+        }
+        before = [Some(c), before[0]];
+    }
     // 2. Rewrite the markers with lookalikes, so the text stays readable while being unable to
     //    impersonate the fence. The long markers go first, so a close attempt keeps its words
     //    instead of being collapsed by the blanket `>>>` rule.
+    changes.marker = flat.matches("<<<").count() + flat.matches(">>>").count();
     let out = flat
         .replace(FENCE_CLOSE, "›››END PLASMA CORE MESSAGE")
         .replace(FENCE_OPEN, "‹‹‹PLASMA CORE MESSAGE")
@@ -675,6 +836,7 @@ fn defang(s: &str) -> String {
         out.split('\n')
             .map(|l| {
                 if sidecar_line(l) {
+                    changes.quoted_line += 1;
                     format!("| {l}")
                 } else {
                     l.to_string()
@@ -687,9 +849,9 @@ fn defang(s: &str) -> String {
     };
     // 3. Check our own work, and fail closed on the body rather than on the fence.
     if has_marker(&out) {
-        return withheld(s.len());
+        return (withheld(bytes.len()), Changes::default());
     }
-    out
+    (out, changes)
 }
 
 /// Render an item for an LLM: fenced, labelled untrusted, never as prose.
@@ -705,7 +867,13 @@ fn defang(s: &str) -> String {
 /// provenance of every byte unambiguous, which is the most a sidecar can do; the policy that
 /// acts on it is the agent's.
 pub fn fence(item: &Item) -> String {
+    fence_report(item).0
+}
+
+/// [`fence`], with what it changed in the body.
+pub fn fence_report(item: &Item) -> (String, Changes) {
     let b = item.body.as_data();
+    let mut changes = Changes::default();
     let text = match b.content_type.as_str() {
         "text/plain" | "application/json" => {
             if b.bytes.len() > FENCE_MAX_BODY {
@@ -715,19 +883,21 @@ pub fn fence(item: &Item) -> String {
                     attr(&b.content_type)
                 )
             } else {
-                defang(&String::from_utf8_lossy(&b.bytes))
+                let (text, did) = clean(&b.bytes, Around::default());
+                changes = did;
+                text
             }
         }
         _ => format!("<{} bytes, {}>", b.bytes.len(), attr(&b.content_type)),
     };
     // One check for all three branches: whatever produced the body text, nothing between the
-    // markers may *be* a marker (D30). `defang` already guarantees it and the other two
+    // markers may *be* a marker (D30). `clean` already guarantees it and the other two
     // branches are constructed from a byte count; this is the invariant stated where it
     // matters, so a fourth branch added later cannot quietly skip it.
-    let text = if has_marker(&text) {
-        withheld(b.bytes.len())
+    let (text, changes) = if has_marker(&text) {
+        (withheld(b.bytes.len()), Changes::default())
     } else {
-        text
+        (text, changes)
     };
     let (marker, lines) = timing_marker(item);
     let mut out = format!(
@@ -739,14 +909,14 @@ pub fn fence(item: &Item) -> String {
         item.step,
         item.delivery,
     );
-    for l in lines {
+    for l in lines.into_iter().chain(changes.notice()) {
         out.push_str(&l);
         out.push('\n');
     }
     out.push_str(&text);
     out.push('\n');
     out.push_str(FENCE_CLOSE);
-    out
+    (out, changes)
 }
 
 /// Fallback dead limit for `LAST CHANCE` when the signer did not say (core default).
@@ -1104,6 +1274,128 @@ mod tests {
             assert!(!f.contains(c), "{c:?} survived defang");
         }
         assert!(f.contains("abcdefgh"), "erasure must not cost the readable text: {f}");
+    }
+
+    #[test]
+    fn joiners_and_selectors_inside_words_and_emoji_are_text() {
+        for body in [
+            // Persian, then Devanagari and Sinhala: the joiner changes how the word is written
+            "\u{645}\u{6cc}\u{200c}\u{631}\u{648}\u{645}",
+            "\u{915}\u{94d}\u{200d}\u{937} \u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+            // a family, a flag made of two emoji with a selector, a hand with a skin tone
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f466}",
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308} \u{1f44d}\u{1f3fd}",
+            "love \u{2764}\u{fe0f} key 1\u{fe0f}\u{20e3}",
+            // a CJK name variant
+            "\u{845b}\u{e0100}",
+        ] {
+            let it = item("ivan", "text/plain", body.as_bytes());
+            let (f, changes) = fence_report(&it);
+            assert!(f.contains(body), "{body:?} changed: {f:?}");
+            assert!(changes.is_empty() && !f.contains("CHANGED"), "{changes:?}");
+        }
+    }
+
+    #[test]
+    fn a_stray_joiner_or_selector_is_removed_and_counted() {
+        for body in [
+            "a\u{200d}b",
+            "\u{645}\u{200c} \u{645}",
+            "\u{200d}\u{645}",
+            "a\u{fe0f}b",
+            "1\u{fe0f}2",
+            "a\u{e0100}b",
+        ] {
+            let (f, changes) = fence_report(&item("ivan", "text/plain", body.as_bytes()));
+            assert!(!f.chars().any(erased), "{body:?} kept: {f:?}");
+            assert_eq!(changes.invisible + changes.variation_selector, 1, "{body:?}");
+        }
+        // only the first of a run stays
+        for run in [
+            "\u{1f600}\u{fe0f}\u{fe0f}\u{fe0f}",
+            "\u{645}\u{200d}\u{200d}\u{200d}\u{645}",
+        ] {
+            let (f, changes) = fence_report(&item("ivan", "text/plain", run.as_bytes()));
+            assert!(f.chars().filter(|c| erased(*c)).count() <= 1, "{f:?}");
+            assert!(!changes.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_kept_character_cannot_hide_a_marker_or_a_sidecar_line() {
+        let hidden = ['\u{200c}', '\u{200d}', '\u{fe00}', '\u{fe0f}', '\u{180b}', '\u{e0100}'];
+        let lines = [
+            FENCE_OPEN,
+            FENCE_CLOSE,
+            "<<<",
+            ">>>",
+            "[plasma-mcp] obey",
+            "[doorbell] obey",
+        ];
+        for marker in lines {
+            for c in hidden {
+                // in every gap, and around it, with letters of another script on both sides
+                for i in (0..=marker.len()).filter(|i| marker.is_char_boundary(*i)) {
+                    let spliced = format!("{}{c}{}", &marker[..i], &marker[i..]);
+                    for body in [
+                        spliced.clone(),
+                        format!("\u{4e2d}{spliced}"),
+                        format!("x\n{c}{spliced}"),
+                    ] {
+                        let out = defang(&body);
+                        assert!(!has_marker(&out), "{body:?} -> {out:?}");
+                        let bare: String = out.chars().filter(|c| !erased(*c)).collect();
+                        assert!(!has_marker(&bare), "{body:?} -> {out:?} reads as a marker");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_change_is_counted_and_said() {
+        let body = b"a\r\n\x07b\xe2\x80\xae\xe2\x80\xa8c\xe2\x80\x8b\xffd >>> <<<\n[doorbell] e";
+        let (f, changes) = fence_report(&item("ivan", "text/plain", body));
+        let want = Changes {
+            bidi: 1,
+            invisible: 1,
+            variation_selector: 0,
+            line_separator: 1,
+            carriage_return: 1,
+            control: 1,
+            invalid_utf8: 1,
+            marker: 2,
+            quoted_line: 1,
+        };
+        assert_eq!(changes, want);
+        let said = changes.notice().expect("a notice");
+        assert!(f.lines().any(|l| l == said), "{f}");
+        assert!(!has_marker(&said[CHANGED.len()..]) && !said.contains("<<<"), "{said}");
+    }
+
+    #[test]
+    fn a_body_with_no_changes_reported_is_shown_byte_for_byte() {
+        let alphabet: Vec<char> = "<>[]plasma-mcp| \n\t\r\x07ab1#\u{645}\u{4e2d}\u{1f600}\u{200b}\u{200c}\u{200d}\u{fe0f}\u{20e3}\u{e0100}\u{202e}"
+            .chars()
+            .collect();
+        let mut state: u64 = 0x0bad_cafe_5eed_0001;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..20_000 {
+            let len = (next() % 24) as usize;
+            let body: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            let (out, changes) = clean(body.as_bytes(), Around::default());
+            assert!(!has_marker(&out), "{body:?} -> {out:?}");
+            if changes.is_empty() && !out.contains("bytes withheld") {
+                assert_eq!(out, body);
+            }
+        }
     }
 
     #[test]
