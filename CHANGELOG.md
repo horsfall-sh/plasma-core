@@ -10,6 +10,33 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-30
+
+The message-text repair, on top of 1.4.0. Wire version unchanged.
+
+### Fixed
+
+- The client no longer changes the text of a message without saying so. Up to 1.4.0 it removed
+  invisible and direction-changing characters (the joiners inside words and emoji among them) and
+  carriage returns, turned other control characters into spaces, rewrote runs of three angle
+  brackets and quoted lines that start like its own, and said nothing. Now a `[plasma-mcp] CHANGED:`
+  line before the body counts each kind of change, and a `changed` field beside `fenced` carries
+  the same counts. Without them, the body is shown as sent.
+- Joiners stay in the scripts that write with them (Arabic, Persian and the Indic scripts, for
+  example) and inside an emoji.
+- `plasma-agent` no longer drops a sender's lines that start with a tag in square brackets, such as
+  `[ci]`, and no longer trims a body.
+
+### Changed
+
+- More characters that cannot be seen are removed from a shown body, and counted: filler
+  characters, further format controls, and variation selectors that change nothing. U+FE00-FE0D and
+  the supplement U+E0100-E01EF are always removed, so a CJK name variant is shown without its
+  variant. A selector stays where it changes a symbol, an emoji or a Mongolian letter.
+- `bus_send` and `bus_reply` now also refuse a `ref` key or value that holds a filler character, one
+  of the further format controls or any variation selector, so an emoji written with U+FE0F is
+  refused there. 1.4.0 accepted these.
+
 ## [1.4.0] - 2026-12-29
 
 The 1.4 release: everything in the three release candidates below, and what follows here. Wire

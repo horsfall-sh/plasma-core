@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-console-verify"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-crypto"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "ciborium",
  "curve25519-dalek",
@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "plasma-core-proto"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "ciborium",
  "ed25519-dalek",
