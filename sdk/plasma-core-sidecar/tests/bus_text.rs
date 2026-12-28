@@ -5,9 +5,10 @@
 //! Every case goes through every sender of the client library and the sidecar's MCP tools (there
 //! is no CLI send), over an HTTP test bus, and is read back through every reader: `bus_pickup`,
 //! `bus_inbox`, `bus_fetch`, the library's `inbox` and `plasma-core-sidecar decode --body`. What a
-//! reader shows equals what was sent, or it is a case the fence may change and the reader says so
-//! (the `CHANGED` line and the `changed` field), or a placeholder names the loss. All failures are
-//! collected and reported once.
+//! reader shows equals what was sent. For a case marked `changed`, every fence shows exactly the
+//! case's `shown` text and says so (the `CHANGED` line and the `changed` field), and the library's
+//! `inbox`, which has no fence, gives the body as sent. A placeholder may stand only for a body
+//! over the render cap. All failures are collected and reported once.
 
 mod common;
 
@@ -17,7 +18,7 @@ use plasma_core_client::keys::Keys;
 use plasma_core_client::registry_view::Pins;
 use plasma_core_client::signer::{Error, SendOpts, SendReceipt, Signer, system_clock};
 use plasma_core_client::summary::InboxFilter;
-use plasma_core_client::{CHANGED, FENCE_CLOSE, FENCE_OPEN};
+use plasma_core_client::{CHANGED, FENCE_CLOSE, FENCE_MAX_BODY, FENCE_OPEN};
 use plasma_core_core::testkit::TestBus;
 use plasma_core_proto::Kind;
 use plasma_core_proto::message::{Message, parse_envelope};
@@ -41,8 +42,8 @@ struct Case {
     body: Vec<u8>,
     /// The sender must refuse it.
     refused: bool,
-    /// A fence may show it changed, if it says so.
-    changed: bool,
+    /// What every fence must show instead of the body, saying that it changed it.
+    changed: Option<Vec<u8>>,
 }
 
 fn cases() -> Vec<Case> {
@@ -57,20 +58,26 @@ fn cases() -> Vec<Case> {
             unit.repeat(bytes / unit.len())
         }
     };
+    let joined = |p: &Value| {
+        let parts = p.as_array().unwrap();
+        parts.iter().map(part).collect::<String>().into_bytes()
+    };
     let case = |c: &Value| {
         let body = if let Some(text) = c["content"].as_str() {
             text.as_bytes().to_vec()
         } else if let Some(raw) = c["hex"].as_str() {
             hex::decode(raw).unwrap()
         } else {
-            let parts = c["gen"].as_array().unwrap();
-            parts.iter().map(part).collect::<String>().into_bytes()
+            joined(&c["gen"])
         };
+        let shown = c["shown"].as_str().map(|text| text.as_bytes().to_vec());
+        let shown = shown.or_else(|| c["shown"].is_array().then(|| joined(&c["shown"])));
+        assert_eq!(shown.is_some(), c["expect"] == "changed", "{}: shown", c["name"]);
         Case {
             name: c["name"].as_str().unwrap().to_string(),
             body,
             refused: c["expect"] == "refused",
-            changed: c["expect"] == "changed",
+            changed: shown,
         }
     };
     file["cases"].as_array().unwrap().iter().map(case).collect()
@@ -427,14 +434,23 @@ fn every_case_arrives_whole_or_the_loss_is_named() {
                 cli_decode(&w, &id, len),
             ];
             for (reader, got) in READERS.iter().zip(got) {
+                // the library's inbox has no fence: it changes nothing and says nothing
+                let fenced = case.changed.as_ref().filter(|_| *reader != "lib-inbox");
+                let (want, told) = match fenced {
+                    Some(text) => (text, true),
+                    None => (&case.body, false),
+                };
                 let what = match got {
-                    Ok(None) => continue,
-                    Ok(Some((body, false))) if body == case.body => continue,
-                    Ok(Some((body, true))) if case.changed && body != case.body => continue,
-                    Ok(Some((body, true))) if body == case.body => "says CHANGED for a body shown as sent".into(),
+                    Ok(None) if len > FENCE_MAX_BODY => continue,
+                    Ok(None) => "a placeholder for a body under the render cap".into(),
+                    Ok(Some((body, said))) if body == *want && said == told => continue,
                     Ok(Some((body, said))) => {
-                        let told = if said { "said" } else { "not said" };
-                        format!("{} ({told})", change(&case.body, &body))
+                        let said = if said { "said" } else { "not said" };
+                        if body == *want {
+                            format!("the right text, CHANGED wrongly {said}")
+                        } else {
+                            format!("{} from the expected text ({said})", change(want, &body))
+                        }
                     }
                     Err(e) => e,
                 };
