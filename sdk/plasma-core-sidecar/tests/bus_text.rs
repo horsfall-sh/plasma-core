@@ -6,7 +6,8 @@
 //! is no CLI send), over an HTTP test bus, and is read back through every reader: `bus_pickup`,
 //! `bus_inbox`, `bus_fetch`, the library's `inbox` and `plasma-core-sidecar decode --body`. What a
 //! reader shows equals what was sent. For a case marked `changed`, every fence shows exactly the
-//! case's `shown` text and says so (the `CHANGED` line and the `changed` field), and the library's
+//! case's `shown` text and says so (the `CHANGED` line, and the `changed` field with the case's
+//! `report` counts), and the library's
 //! `inbox`, which has no fence, gives the body as sent. A placeholder may stand only for a body
 //! over the render cap. All failures are collected and reported once.
 
@@ -33,9 +34,12 @@ use std::sync::{Arc, Mutex};
 type Sidecar = Service<HttpLink>;
 /// A message id.
 type Id = [u8; 48];
-/// What a reader showed: the body and whether it said the body was changed, `None` when a
-/// placeholder named the loss, or why it showed nothing.
-type Shown = Result<Option<(Vec<u8>, bool)>, String>;
+/// What a `changed` field counts, by kind.
+type Report = BTreeMap<String, u64>;
+/// What a reader showed: the body, whether it said the body was changed and, where it has a
+/// `changed` field, what that counts. `None` when a placeholder named the loss, an error when it
+/// showed nothing.
+type Shown = Result<Option<(Vec<u8>, bool, Option<Report>)>, String>;
 
 struct Case {
     name: String,
@@ -44,6 +48,8 @@ struct Case {
     refused: bool,
     /// What every fence must show instead of the body, saying that it changed it.
     changed: Option<Vec<u8>>,
+    /// What the `changed` field must count; empty for a body shown as sent.
+    report: Report,
 }
 
 fn cases() -> Vec<Case> {
@@ -73,7 +79,11 @@ fn cases() -> Vec<Case> {
         let shown = c["shown"].as_str().map(|text| text.as_bytes().to_vec());
         let shown = shown.or_else(|| c["shown"].is_array().then(|| joined(&c["shown"])));
         assert_eq!(shown.is_some(), c["expect"] == "changed", "{}: shown", c["name"]);
+        let counts = c["report"].as_object().into_iter().flatten();
+        let report: Report = counts.map(|(kind, n)| (kind.clone(), n.as_u64().unwrap())).collect();
+        assert_eq!(!report.is_empty(), c["expect"] == "changed", "{}: report", c["name"]);
         Case {
+            report,
             name: c["name"].as_str().unwrap().to_string(),
             body,
             refused: c["expect"] == "refused",
@@ -224,7 +234,8 @@ fn splice_refused(svc: &mut Sidecar, name: &str, raw: &[u8]) -> bool {
     .into_bytes();
     line.extend_from_slice(raw);
     line.extend_from_slice(br#""}}}"#);
-    rpc(svc, line).get("error").is_some()
+    // a parse error, and no other refusal
+    rpc(svc, line)["error"]["code"] == -32700
 }
 
 // ---- readers -------------------------------------------------------------------------------
@@ -254,7 +265,7 @@ fn shown(fenced: &str, len: usize) -> Shown {
         .skip(1)
         .take_while(|l| l.starts_with("[plasma-mcp] "))
         .any(|l| l.starts_with(CHANGED));
-    Ok((!named).then(|| (body.as_bytes().to_vec(), said)))
+    Ok((!named).then(|| (body.as_bytes().to_vec(), said, None)))
 }
 
 /// The item of message `id` in a `bus_inbox` or `bus_pickup` answer.
@@ -263,14 +274,19 @@ fn listed<'a>(answer: &'a Value, id: &str) -> Option<&'a Value> {
     items.iter().find(|i| i["msg_id"] == id)
 }
 
-/// The `changed` field is there exactly when the fence says so.
+/// The `changed` field is there exactly when the fence says so; its counts go along.
 fn agreed(seen: Shown, structured: &Value) -> Shown {
-    match &seen {
-        Ok(Some((_, said))) if *said != structured["changed"].is_object() => {
-            Err("the CHANGED line and the changed field disagree".into())
-        }
-        _ => seen,
+    let Some((body, said, _)) = seen? else {
+        return Ok(None);
+    };
+    if said != structured["changed"].is_object() {
+        return Err("the CHANGED line and the changed field disagree".into());
     }
+    let mut report = Report::new();
+    for (kind, n) in structured["changed"].as_object().into_iter().flatten() {
+        report.insert(kind.clone(), n.as_u64().ok_or("a count that is no number")?);
+    }
+    Ok(Some((body, said, Some(report))))
 }
 
 fn in_listing(answer: &Value, id: &str, len: usize) -> Shown {
@@ -295,11 +311,11 @@ fn pickup(bob: &mut Sidecar, id: &str, len: usize) -> Shown {
 
 /// Every window of `bus_fetch`, joined.
 fn fetch(bob: &mut Sidecar, id: &str, len: usize) -> Shown {
-    let (mut offset, mut all, mut said) = (0, Vec::new(), false);
+    let (mut offset, mut all, mut said, mut report) = (0, Vec::new(), false, Report::new());
     loop {
         let result = match tool(bob, "bus_fetch", json!({"msg_id": id, "offset": offset})) {
             // an empty body has no window, and the refusal says so
-            Err(e) if len == 0 && e.contains("offset_past_end") => return Ok(Some((all, said))),
+            Err(e) if len == 0 && e.contains("offset_past_end") => return Ok(Some((all, said, Some(report)))),
             other => other?,
         };
         let chunk = &result["structuredContent"];
@@ -308,14 +324,17 @@ fn fetch(bob: &mut Sidecar, id: &str, len: usize) -> Shown {
         }
         let seen = shown(chunk["fenced"].as_str().ok_or("no fenced chunk")?, len);
         match agreed(seen, chunk)? {
-            Some((part, window_said)) => {
+            Some((part, window_said, window)) => {
                 all.extend(part);
                 said |= window_said;
+                for (kind, n) in window.into_iter().flatten() {
+                    *report.entry(kind).or_default() += n;
+                }
             }
             None => return Ok(None),
         }
         match chunk["next_offset"].as_u64() {
-            None => return Ok(Some((all, said))),
+            None => return Ok(Some((all, said, Some(report)))),
             Some(next) if next > offset => offset = next,
             Some(next) => return Err(format!("next_offset {next} does not advance")),
         }
@@ -326,7 +345,7 @@ fn lib_inbox(bob: &mut Sidecar, id: &Id) -> Shown {
     let items = bob.signer.inbox(InboxFilter::unbounded()).map_err(|e| e.to_string())?;
     let item = items.iter().find(|i| i.msg_id[..] == id[..]);
     let item = item.ok_or("the message is not listed")?;
-    Ok(Some((item.body.as_data().bytes.clone(), false)))
+    Ok(Some((item.body.as_data().bytes.clone(), false, None)))
 }
 
 /// `decode --body` on the message as delivered: bob's journalled envelope and the bus's payload.
@@ -413,7 +432,11 @@ fn every_case_arrives_whole_or_the_loss_is_named() {
         }
         for (how, sender) in SENDERS {
             let id = match (send(how, &mut w, &case.body), case.refused) {
-                (Err(_), true) => continue,
+                (Err(e), true) if e.contains("body_too_large") => continue,
+                (Err(e), true) => {
+                    fail(format!("refused, but not for its size: {e}"), sender.into());
+                    continue;
+                }
                 (Ok(_), true) => {
                     fail("accepted a body over the cap".into(), sender.into());
                     continue;
@@ -443,13 +466,19 @@ fn every_case_arrives_whole_or_the_loss_is_named() {
                 let what = match got {
                     Ok(None) if len > FENCE_MAX_BODY => continue,
                     Ok(None) => "a placeholder for a body under the render cap".into(),
-                    Ok(Some((body, said))) if body == *want && said == told => continue,
-                    Ok(Some((body, said))) => {
-                        let said = if said { "said" } else { "not said" };
-                        if body == *want {
-                            format!("the right text, CHANGED wrongly {said}")
+                    Ok(Some((body, said, report)))
+                        if body == *want && said == told && report.as_ref().is_none_or(|r| *r == case.report) =>
+                    {
+                        continue;
+                    }
+                    Ok(Some((body, said, report))) => {
+                        let told_so = if said { "said" } else { "not said" };
+                        if body != *want {
+                            format!("{} from the expected text ({told_so})", change(want, &body))
+                        } else if said != told {
+                            format!("the right text, CHANGED wrongly {told_so}")
                         } else {
-                            format!("{} from the expected text ({said})", change(want, &body))
+                            format!("the right text, counted {report:?}, not {:?}", case.report)
                         }
                     }
                     Err(e) => e,
