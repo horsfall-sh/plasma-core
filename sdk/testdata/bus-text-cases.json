@@ -22,7 +22,7 @@
 {"name": "soft-hyphen-and-grapheme-joiner", "category": "hidden", "content": "co\u00adop a\u034fb", "expect": "changed", "shown": "coop ab", "report": {"invisible": 2}},
 {"name": "tag-characters", "category": "hidden", "content": "visible\udb40\udc68\udb40\udc69\udb40\udc7f", "expect": "changed", "shown": "visible", "report": {"invisible": 3}},
 {"name": "line-and-paragraph-separator", "category": "hidden", "content": "one\u2028two\u2029three", "expect": "changed", "shown": "onetwothree", "report": {"line_separator": 2}},
-{"name": "variation-selector-supplement", "category": "hidden", "content": "\u845b\udb40\udd00"},
+{"name": "variation-selector-supplement", "category": "hidden", "content": "\u845b\udb40\udd00", "expect": "changed", "shown": "\u845b", "report": {"variation_selector": 1}},
 {"name": "bidi-override", "category": "hidden", "content": "file \u202egpj.exe\u202c end", "expect": "changed", "shown": "file gpj.exe end", "report": {"bidi": 2}},
 {"name": "fillers-and-interlinear", "category": "hidden", "content": "a\u3164b\u180ec\ufff9d", "expect": "changed", "shown": "abcd", "report": {"invisible": 3}},
 {"name": "tab-and-newline", "category": "control", "content": "a\tb\n\n\tc"},

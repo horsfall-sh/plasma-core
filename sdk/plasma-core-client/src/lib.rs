@@ -625,9 +625,21 @@ fn base(c: char) -> bool {
     !c.is_ascii() && !c.is_whitespace() && !c.is_control() && !erased(c)
 }
 
-/// The ideographs that registered variation sequences of the supplement start with.
-fn ideograph(c: char) -> bool {
-    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
+/// A symbol or emoji whose look U+FE0E and U+FE0F choose.
+fn pictograph(c: char) -> bool {
+    matches!(c as u32, 0x00A9 | 0x00AE | 0x2000..=0x2BFF | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F000..=0x1FAFF)
+}
+
+/// Whether the selector `c` changes how `prev`, the character in front of it, is written. Every
+/// other use of a selector shows nothing and so could carry hidden bytes: the sixteen of
+/// U+FE00 other than the last two, and the whole supplement, never stay.
+fn varies(prev: char, c: char) -> bool {
+    base(prev)
+        && match c {
+            '\u{fe0e}' | '\u{fe0f}' => pictograph(prev),
+            '\u{180b}'..='\u{180d}' | '\u{180f}' => matches!(prev, '\u{1820}'..='\u{18aa}'),
+            _ => false,
+        }
 }
 
 /// Whether an [`erased`] character stays because it is part of a word or an emoji here.
@@ -639,15 +651,12 @@ fn part_of_text(before: [Option<char>; 2], c: char, next: Option<char>) -> bool 
     let [prev, earlier] = before;
     let Some(prev) = prev else { return false };
     if joiner(c) {
-        let held = base(prev) || (selector(prev) && earlier.is_some_and(base));
+        let held = base(prev) || earlier.is_some_and(|e| varies(e, prev));
         return held && next.is_some_and(base);
     }
-    match c as u32 {
-        0xE0100..=0xE01EF => ideograph(prev),
-        // a keycap: the digit is ASCII, the closing keycap is not
-        0xFE0F if matches!(prev, '0'..='9' | '#' | '*') => next == Some('\u{20e3}'),
-        _ => selector(c) && base(prev),
-    }
+    // a keycap: the digit is ASCII, the closing keycap is not
+    let keycap = c == '\u{fe0f}' && matches!(prev, '0'..='9' | '#' | '*') && next == Some('\u{20e3}');
+    keycap || varies(prev, c)
 }
 
 /// What the renderer changed in a body, by kind. All zero: the body is shown as sent.
@@ -662,7 +671,7 @@ pub struct Changes {
     /// Zero-width characters, fillers, tags and other invisible format characters, removed.
     #[serde(skip_serializing_if = "is_zero")]
     pub invisible: usize,
-    /// Variation selectors that belonged to no character, removed.
+    /// Variation selectors on a character they do not change, removed.
     #[serde(skip_serializing_if = "is_zero")]
     pub variation_selector: usize,
     /// Line and paragraph separators, removed.
@@ -711,7 +720,7 @@ impl Changes {
         let kinds = [
             (self.bidi, "removed", "bidirectional control"),
             (self.invisible, "removed", "invisible character"),
-            (self.variation_selector, "removed", "stray variation selector"),
+            (self.variation_selector, "removed", "variation selector"),
             (self.line_separator, "removed", "line separator"),
             (self.carriage_return, "removed", "carriage return"),
             (self.control, "shown as a space:", "control character"),
@@ -758,10 +767,14 @@ fn has_marker(s: &str) -> bool {
 /// The prefixes only the sidecar and the doorbell may start a line with (S0.4, QA F1).
 const OWN_PREFIXES: [&str; 2] = ["[plasma-mcp]", "[doorbell"];
 
-/// Whether a line, after leading whitespace, starts like one of the sidecar's own lines.
-/// Case-insensitive, because a model reading `[PLASMA-MCP] STALE` would take it the same way.
+/// Whether a line, after what does not show at its start, starts like one of the sidecar's own
+/// lines. Case-insensitive, because a model reading `[PLASMA-MCP] STALE` would take it the same
+/// way.
+///
+/// Not only whitespace goes unseen: a window of `bus_fetch` can start on a selector that stays
+/// because of the character in the window before, and on the closing mark of a keycap.
 fn sidecar_line(line: &str) -> bool {
-    let t = line.trim_start();
+    let t = line.trim_start_matches(|c: char| c.is_whitespace() || erased(c) || c == '\u{20e3}');
     OWN_PREFIXES
         .iter()
         .any(|p| t.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)))
@@ -1286,13 +1299,37 @@ mod tests {
             "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f466}",
             "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308} \u{1f44d}\u{1f3fd}",
             "love \u{2764}\u{fe0f} key 1\u{fe0f}\u{20e3}",
-            // a CJK name variant
-            "\u{845b}\u{e0100}",
+            // text or emoji look of a symbol, and Mongolian letter forms
+            "\u{a9}\u{fe0f} \u{1f600}\u{fe0e}",
+            "\u{1820}\u{180b} \u{18aa}\u{180f}",
         ] {
             let it = item("ivan", "text/plain", body.as_bytes());
             let (f, changes) = fence_report(&it);
             assert!(f.contains(body), "{body:?} changed: {f:?}");
             assert!(changes.is_empty() && !f.contains("CHANGED"), "{changes:?}");
+        }
+    }
+
+    #[test]
+    fn a_selector_stays_only_on_a_character_it_changes() {
+        // one of these per character would be about a byte of unseen text for each
+        for body in [
+            "\u{845b}\u{e0100}",
+            "\u{845b}\u{fe00}",
+            "\u{845b}\u{fe0f}",
+            "\u{645}\u{fe0f}",
+            "\u{e9}\u{fe0e}",
+            "\u{2764}\u{fe00}",
+            "\u{2764}\u{fe0d}",
+            "\u{2764}\u{e0100}",
+            "\u{2764}\u{180b}",
+            "\u{4e2d}\u{180b}",
+            "\u{1820}\u{fe0f}",
+            "\u{1820}\u{e0100}",
+        ] {
+            let (f, changes) = fence_report(&item("ivan", "text/plain", body.as_bytes()));
+            assert!(!f.chars().any(erased), "{body:?} kept: {f:?}");
+            assert_eq!(changes.variation_selector, 1, "{body:?}");
         }
     }
 
