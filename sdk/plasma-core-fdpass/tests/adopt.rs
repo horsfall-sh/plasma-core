@@ -62,6 +62,11 @@ fn main() {
     if std::env::var_os("FDPASS_SCRUB_CHILD").is_some() {
         return scrub_child();
     }
+    if cfg!(miri) {
+        // Miri answers /proc/self/task with the interpreter's own threads, so nothing is adopted.
+        println!("adopt: not run under Miri");
+        return;
+    }
     assert_eq!(threads().unwrap(), 1, "the test main is single-threaded");
     let d = dir();
 

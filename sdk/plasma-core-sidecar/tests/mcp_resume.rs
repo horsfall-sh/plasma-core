@@ -87,6 +87,7 @@ fn memfd(bytes: &[u8], seals: rustix::fs::SealFlags) -> std::fs::File {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no memfd_create")]
 fn a_sealed_carry_reads_from_its_start() {
     use rustix::fs::SealFlags as S;
     let f = memfd(b"abc\ndef", S::WRITE | S::GROW | S::SHRINK);
@@ -94,6 +95,7 @@ fn a_sealed_carry_reads_from_its_start() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no memfd_create")]
 fn a_carry_missing_any_seal_is_refused() {
     use rustix::fs::SealFlags as S;
     for seals in [
@@ -108,6 +110,7 @@ fn a_carry_missing_any_seal_is_refused() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no memfd_create")]
 fn an_oversized_carry_is_refused() {
     use rustix::fs::SealFlags as S;
     let f = memfd(&vec![b'x'; CARRY_MAX + 1], S::WRITE | S::GROW | S::SHRINK);

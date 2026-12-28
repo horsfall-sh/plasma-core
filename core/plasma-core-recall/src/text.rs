@@ -136,6 +136,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri changes the last bits of ln on purpose, and the scores are compared whole"
+    )]
     fn the_answer_does_not_depend_on_row_order_and_ties_go_to_the_larger_doc() {
         let mut rows = vec![posting(4, 0, 1, 100), posting(9, 0, 1, 100), posting(5, 0, 1, 100)];
         let forward = rank(&rows, TEN, 2);
