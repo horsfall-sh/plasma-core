@@ -136,9 +136,11 @@ The fence's rules, in the order they are applied to a body (R4 finding 1; D30):
    attacker-controlled plaintext (protocol §5.1), so each is reduced to `[A-Za-z0-9._:/-]`,
    confusables mapped to `?`, and length-capped. That includes `from` and `kind` wherever they
    appear, metadata-only results included.
-5. **Text in any script is text.** A zero-width joiner or non-joiner stays when it stands between
-   two characters that are not ASCII, not spaces and not themselves invisible (a selector that
-   stays counts as part of the character before it). A variation selector stays only on a
+5. **Text in any script is text.** A zero-width joiner or non-joiner stays where it is part of the
+   writing: between two letters or marks of a script that writes with joiners (Arabic and its
+   neighbours, the scripts of India and South-East Asia, Mongolian), and the joiner U+200D also
+   between two parts of an emoji (U+2190-2BFF, U+1F000-1FAFF). A selector that stays counts as
+   part of the character before it. Elsewhere a joiner is removed. A variation selector stays only on a
    character it changes: U+FE0E and U+FE0F after a symbol or emoji (U+00A9, U+00AE,
    U+2000-2BFF, U+3030, U+303D, U+3297, U+3299, U+1F000-1FAFF), U+FE0F also after a digit, `#`
    or `*` when U+20E3 follows, and the Mongolian selectors after a Mongolian letter
@@ -146,7 +148,8 @@ The fence's rules, in the order they are applied to a body (R4 finding 1; D30):
    name variant is shown without its variant, and the reader is told. Only one stays at a time,
    and none can sit inside a marker or a `[plasma-mcp]` prefix, which are ASCII; a line is taken
    for one of the sidecar's own whatever unseen characters stand before the prefix. What is left
-   to hide data in is a few bits per letter, by the choice of joiner or selector or neither.
+   to hide data in is a few bits for each such letter or symbol, by the choice of joiner or
+   selector or neither.
 6. **Nothing is changed silently.** When the shown text differs from the body, the reader is told
    what changed, by kind and count, three ways: a `[plasma-mcp] CHANGED:` line before the body,
    which is part of the tool reply's text, and a `changed` field beside `fenced`. A body that is

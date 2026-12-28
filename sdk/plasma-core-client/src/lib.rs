@@ -642,6 +642,25 @@ fn varies(prev: char, c: char) -> bool {
         }
 }
 
+/// A letter or mark of a script that writes with joiners: Arabic and its neighbours, the
+/// scripts of India and South-East Asia, Mongolian.
+fn joining(c: char) -> bool {
+    base(c)
+        && matches!(c as u32,
+            0x0600..=0x08FF       // Arabic, Syriac, Thaana, N'Ko and the Arabic extensions
+            | 0x0900..=0x0DFF     // Devanagari to Sinhala
+            | 0x0F00..=0x109F     // Tibetan, Myanmar
+            | 0x1780..=0x18AF     // Khmer, Mongolian
+            | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC // Arabic presentation forms
+            | 0x11000..=0x11FFF   // Brahmi and the scripts that follow it
+            | 0x1E900..=0x1E95F) // Adlam
+}
+
+/// A part of an emoji that U+200D can join to the next: a symbol, a picture or a skin tone.
+fn emoji(c: char) -> bool {
+    matches!(c as u32, 0x2190..=0x2BFF | 0x1F000..=0x1FAFF)
+}
+
 /// Whether an [`erased`] character stays because it is part of a word or an emoji here.
 /// `before` is the two characters in front of it, nearest first, as sent.
 ///
@@ -651,8 +670,13 @@ fn part_of_text(before: [Option<char>; 2], c: char, next: Option<char>) -> bool 
     let [prev, earlier] = before;
     let Some(prev) = prev else { return false };
     if joiner(c) {
-        let held = base(prev) || earlier.is_some_and(|e| varies(e, prev));
-        return held && next.is_some_and(base);
+        // the letter in front, or the one before a selector that stays
+        let from = match earlier {
+            Some(e) if varies(e, prev) => e,
+            _ => prev,
+        };
+        let zwj = c == '\u{200d}';
+        return next.is_some_and(|n| (joining(from) && joining(n)) || (zwj && emoji(from) && emoji(n)));
     }
     // a keycap: the digit is ASCII, the closing keycap is not
     let keycap = c == '\u{fe0f}' && matches!(prev, '0'..='9' | '#' | '*') && next == Some('\u{20e3}');
@@ -1330,6 +1354,23 @@ mod tests {
             let (f, changes) = fence_report(&item("ivan", "text/plain", body.as_bytes()));
             assert!(!f.chars().any(erased), "{body:?} kept: {f:?}");
             assert_eq!(changes.variation_selector, 1, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_joiner_stays_only_where_it_is_text() {
+        // anywhere else it shows nothing, and the choice of joiner could carry hidden bytes
+        for body in [
+            "\u{4e2d}\u{200d}\u{4e2d}",
+            "\u{e9}\u{200c}\u{e9}",
+            "\u{43f}\u{200d}\u{440}",
+            "\u{645}\u{200d}\u{4e2d}",
+            "\u{1f600}\u{200c}\u{1f600}",
+            "\u{2019}\u{200d}\u{2019}",
+        ] {
+            let (f, changes) = fence_report(&item("ivan", "text/plain", body.as_bytes()));
+            assert!(!f.chars().any(erased), "{body:?} kept: {f:?}");
+            assert_eq!(changes.invisible, 1, "{body:?}");
         }
     }
 
