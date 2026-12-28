@@ -10,7 +10,7 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-12-26
+## [1.4.0] - 2026-12-29
 
 The 1.4 release: everything in the three release candidates below, and what follows here. Wire
 version unchanged: additive since 1.3.0, topics off by default, no signature change against the
