@@ -4,7 +4,8 @@
 //!
 //! Every case goes through every sender of the client library and the sidecar's MCP tools (there
 //! is no CLI send), over an HTTP test bus, and is read back through every reader: `bus_pickup`,
-//! `bus_inbox`, `bus_fetch`, the library's `inbox` and `plasma-core-sidecar decode --body`. What a
+//! `bus_inbox`, the library's `inbox` and `plasma-core-sidecar decode --body`. (This line has no
+//! `bus_fetch` yet; see `fetch.rs`.) What a
 //! reader shows equals what was sent. For a case marked `changed`, every fence shows exactly the
 //! case's `shown` text and says so (the `CHANGED` line, and the `changed` field with the case's
 //! `report` counts), and the library's
@@ -33,7 +34,7 @@ use std::sync::{Arc, Mutex};
 
 type Sidecar = Service<HttpLink>;
 /// A message id.
-type Id = [u8; 48];
+type Id = [u8; 32];
 /// What a `changed` field counts, by kind.
 type Report = BTreeMap<String, u64>;
 /// What a reader showed: the body, whether it said the body was changed and, where it has a
@@ -163,7 +164,7 @@ const SENDERS: [(Sender, &str); 4] = [
     (Sender::McpSend, "mcp-send"),
     (Sender::McpReply, "mcp-reply"),
 ];
-const READERS: [&str; 5] = ["pickup", "inbox", "fetch", "lib-inbox", "cli-decode"];
+const READERS: [&str; 4] = ["pickup", "inbox", "lib-inbox", "cli-decode"];
 
 /// bob asks alice something, so there is a message to reply to.
 fn ask(w: &mut World) -> Id {
@@ -309,38 +310,6 @@ fn pickup(bob: &mut Sidecar, id: &str, len: usize) -> Shown {
     in_listing(&answer, id, len)
 }
 
-/// Every window of `bus_fetch`, joined.
-fn fetch(bob: &mut Sidecar, id: &str, len: usize) -> Shown {
-    let (mut offset, mut all, mut said, mut report) = (0, Vec::new(), false, Report::new());
-    loop {
-        let result = match tool(bob, "bus_fetch", json!({"msg_id": id, "offset": offset})) {
-            // an empty body has no window, and the refusal says so
-            Err(e) if len == 0 && e.contains("offset_past_end") => return Ok(Some((all, said, Some(report)))),
-            other => other?,
-        };
-        let chunk = &result["structuredContent"];
-        if chunk["total"] != len {
-            return Err(format!("total {} for a body of {len} bytes", chunk["total"]));
-        }
-        let seen = shown(chunk["fenced"].as_str().ok_or("no fenced chunk")?, len);
-        match agreed(seen, chunk)? {
-            Some((part, window_said, window)) => {
-                all.extend(part);
-                said |= window_said;
-                for (kind, n) in window.into_iter().flatten() {
-                    *report.entry(kind).or_default() += n;
-                }
-            }
-            None => return Ok(None),
-        }
-        match chunk["next_offset"].as_u64() {
-            None => return Ok(Some((all, said, Some(report)))),
-            Some(next) if next > offset => offset = next,
-            Some(next) => return Err(format!("next_offset {next} does not advance")),
-        }
-    }
-}
-
 fn lib_inbox(bob: &mut Sidecar, id: &Id) -> Shown {
     let items = bob.signer.inbox(InboxFilter::unbounded()).map_err(|e| e.to_string())?;
     let item = items.iter().find(|i| i.msg_id[..] == id[..]);
@@ -452,7 +421,6 @@ fn every_case_arrives_whole_or_the_loss_is_named() {
             let got = [
                 pickup(&mut w.bob, &hex_id, len),
                 tool(&mut w.bob, "bus_inbox", json!({})).and_then(|a| in_listing(&a, &hex_id, len)),
-                fetch(&mut w.bob, &hex_id, len),
                 lib_inbox(&mut w.bob, &id),
                 cli_decode(&w, &id, len),
             ];
