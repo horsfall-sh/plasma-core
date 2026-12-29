@@ -4,7 +4,7 @@
 // Run: node console/web/test/desk-sign-in.mjs   -- prints "desk-sign-in: ok" and exits 0, or
 // names every failing test and exits 1.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
@@ -20,6 +20,37 @@ const TOOL = fileURLToPath(new URL('tools/device-list.sh', DESK));
 const INSTALL = readFileSync(new URL('../deploy/desk/README.md', DESK), 'utf8');
 const ORIGIN = 'https://console.test:8443';
 const HALF_AN_HOUR = 30 * 60 * 1000;
+
+// Run a command and give it `typed` when it asks on the terminal. With `terminal`, it runs under
+// util-linux's `script`, which gives it one; without, it is made the head of a new session,
+// which has none. Its own input is closed or a pipe in both, never the terminal.
+function run(command, { env, terminal, typed }) {
+  const [program, args] = terminal
+    ? ['script', ['-qec', command, '/dev/null']]
+    : ['bash', ['-c', command]];
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, {
+      env: { ...env, SHELL: '/bin/sh' }, detached: true, stdio: [terminal ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    });
+    let said = '';
+    let answered = false;
+    const hear = (chunk) => {
+      said += chunk;
+      if (terminal && !answered && said.includes('[yes/no]')) {
+        answered = true;
+        child.stdin.write(`${typed}\n`);
+      }
+    };
+    child.stdout.on('data', hear);
+    child.stderr.on('data', hear);
+    const late = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), 30_000);
+    child.on('error', reject);
+    child.on('close', (status) => {
+      clearTimeout(late);
+      resolve({ ok: status === 0, said, asked: answered });
+    });
+  });
+}
 
 // ---- the stand-in ------------------------------------------------------------------------------
 
@@ -310,6 +341,8 @@ const tests = {
       await page.write('folder', '~/.ai_console');
       const command = page.el('command').textContent;
       assert.doesNotMatch(command, /[<>\n\\]|undefined|null/, command);
+      // Signing is the person's own act: the line never answers the tool's question for them.
+      assert.doesNotMatch(command, /--yes/, command);
       assert.ok(command.includes(d.code) && command.includes(ORIGIN), command);
       return command;
     };
@@ -329,6 +362,10 @@ const tests = {
         console.error('SKIPPED: no ssh-keygen here, so the line for the Mac was not run');
         return;
       }
+      if (process.platform !== 'linux') {
+        console.error('SKIPPED: no util-linux script here, so the line for the Mac was not run');
+        return;
+      }
       const publicFile = join(home, '.ssh', 'the-one.pub');
       const signer = readFileSync(publicFile, 'utf8').split(' ')[1];
       copyFileSync(TOOL, join(folder, 'device-list.sh'));
@@ -338,17 +375,31 @@ const tests = {
       chmodSync(join(bin, 'curl'), 0o755);
       const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
       delete env.SSH_AUTH_SOCK;
-      const paste = async (d, first) => {
+      // The line as pasted, with its input a pipe: the answer can come only from the terminal.
+      const paste = async (d, first, { typed = 'yes', terminal = true } = {}) => {
         const command = await shown(d, signer, first);
         writeFileSync(join(home, 'waiting'), JSON.stringify({ name: d.name, code: d.code, line: line(d), synced: false }));
-        const ran = spawnSync('bash', ['-c', command], { env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
-        return { ok: ran.status === 0, said: ran.stdout + ran.stderr };
+        writeFileSync(join(home, 'pasted'), `${command}\n`);
+        return run(`true | bash '${join(home, 'pasted')}'`, { env, terminal, typed });
       };
       const list = () => readFileSync(join(folder, 'device-list'), 'utf8').trimEnd().split('\n');
 
-      // The first device: the folder holds no list, and the line brings the first number.
-      let ran = await paste(phone, 5);
-      assert.ok(ran.ok, ran.said);
+      // With no terminal there is nobody to ask: nothing is signed.
+      let ran = await paste(phone, 5, { terminal: false });
+      assert.ok(!ran.ok && /no terminal to ask on: nothing was signed/.test(ran.said), ran.said);
+      assert.ok(!existsSync(join(folder, 'device-list')), ran.said);
+
+      // Any answer but yes signs nothing.
+      ran = await paste(phone, 5, { typed: 'no' });
+      assert.ok(ran.asked && !ran.ok && /nothing was signed/.test(ran.said), ran.said);
+      assert.ok(!existsSync(join(folder, 'device-list')), ran.said);
+
+      // The first device: the folder holds no list, and the line brings the first number. The
+      // name and the number of devices stand before the question.
+      ran = await paste(phone, 5);
+      assert.ok(ran.asked && ran.ok, ran.said);
+      const named = ran.said.indexOf('new device: phone, one key on 1 device(s)');
+      assert.ok(named >= 0 && named < ran.said.indexOf('[yes/no]'), ran.said);
       assert.deepEqual([list()[1], ...list().slice(4)], ['number 5', line(phone)]);
       assert.ok(existsSync(join(folder, 'device-list.sig')));
       const asked = readFileSync(join(home, 'asked'), 'utf8').split('\n');
