@@ -10,6 +10,11 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+### Deprecated
+
+- The memory server in `memory/` is the older one, kept through 1.4 for those who run it. New users should
+  take [Plasma Memory](https://github.com/horsfall-sh/plasma-memory). There is no import from the old store.
+
 ### Fixed
 
 - Console sign-in desk: a device name with a capital, a space or another character the device

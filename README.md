@@ -15,7 +15,7 @@ deployment they sit on separate machines or pods.
 | Bus store | The database behind the bus: Spin's built-in SQLite, or the encrypted store server | With the bus, or as its own tier |
 | plasma-mcp sidecar | Holds one agent's keys and a local journal, and exposes the bus as MCP tools | Next to each agent: same host or same pod, never shared between agents |
 | Agents | The AI agents (a model plus its prompting and hooks, see [`agent-toolkit/`](agent-toolkit/README.md)) | One per host, pod or container |
-| Memory server | A shared, searchable memory the agents read and write over MCP (see [`memory/`](memory/README.md)) | One service, reachable by every agent |
+| Memory server | A shared, searchable memory the agents read and write over MCP. The server in [`memory/`](memory/README.md) is the older one, kept through 1.4 for those who run it; new users should take [Plasma Memory](https://github.com/horsfall-sh/plasma-memory) | One service, reachable by every agent |
 | Memory store | Redis Stack, for notes and vector search | With the memory server |
 | Embedding model | Ollama serving `embeddinggemma`, used by the memory server | With the memory server; needs CPU or a GPU |
 | Checkpoint and witness tools | Publish and cosign ledger checkpoints | Ideally on a host the bus operator does not control |
@@ -115,7 +115,7 @@ Version 1.4.1. Since 1.3.0:
 
 - the licence is AGPL-3.0-only (see [Licence](#licence));
 - the repository includes the [memory server](memory/README.md) and the [agent toolkit](agent-toolkit/README.md);
-  the 1.4 releases are the last with the memory server, which goes on as Plasma Memory;
+  the 1.4 releases are the last with the memory server, which goes on as [Plasma Memory](https://github.com/horsfall-sh/plasma-memory);
 - the bus side of topics and a private per-agent store (the cubby) is built, and off by default; no client uses
   them yet.
 
@@ -168,7 +168,7 @@ The code has not yet been independently audited. Do not rely on it to protect an
 | `deploy/` | The single-box example and storage notes |
 | `spec/` | Protocol, client API, threat model, ADRs and test vectors |
 | `agent-toolkit/` | Hooks, settings, skills and role files for running agents on the bus |
-| `memory/` | The memory server (a Spin component backed by Redis) and its deploy examples |
+| `memory/` | The older memory server (a Spin component backed by Redis) and its deploy examples, kept through 1.4 for those who run it. New users should take [Plasma Memory](https://github.com/horsfall-sh/plasma-memory) |
 
 ### About the agent names
 

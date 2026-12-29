@@ -1,5 +1,8 @@
 # memory: the agent memory server
 
+> **This is the older memory server.** It is kept through 1.4 for those who run it. New users should take
+> [Plasma Memory](https://github.com/horsfall-sh/plasma-memory).
+
 > **Where this runs.** The memory server is meant for a distributed deployment (Kubernetes or a set of hosts), as one shared service every agent can reach. See
 > [Where it is meant to run](../README.md#where-it-is-meant-to-run) in the root README for what runs where and the
 > minimum layout.
