@@ -45,9 +45,10 @@
       <pre id="command"></pre>
       <button id="copy" type="button">Copy the line</button>
       <p id="copy-said" class="said" role="status" aria-live="polite"></p>
-      <p>It asks nothing: it fetches the waiting key, computes the code from it, and signs the next
-        device list only when that is the code above. The cluster admin then gives the list to
-        the desk, and this device can sign in.</p>
+      <p>It fetches the waiting key and computes the code from it, which must be the code above.
+        It then shows the name and the number of devices and asks: answer yes and it signs the
+        next device list. The cluster admin then gives the list to the desk, and this device can
+        sign in.</p>
       <p class="quiet">The Mac needs two things, once: the list tool device-list.sh in that folder, and
         the approval key's .pub file in ~/.ssh. The line finds that file by the public key this
         desk goes by. When the file lies elsewhere, write its path after --key.</p>

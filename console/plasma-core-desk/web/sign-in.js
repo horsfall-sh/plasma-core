@@ -134,7 +134,7 @@ function macFolder(typed) {
 // key's file is found by its public half, so the page names no path of a key.
 function lineForTheMac(said, folder) {
   const first = said.first === null ? "" : " --first " + said.first;
-  return "bash " + folder + "/device-list.sh add " + folder + first + " --yes --desk " + window.location.origin +
+  return "bash " + folder + "/device-list.sh add " + folder + first + " --desk " + window.location.origin +
     " --code " + said.code + ' --key "$(grep -lF ' + said.signer + ' ~/.ssh/*.pub | head -n 1)"';
 }
 

@@ -27,8 +27,10 @@
 #   --devices  on how many devices this one key lives (a synced passkey). Default: 1.
 #   --first    with add: the number of the first list, for a folder that holds none yet. A
 #              folder that holds one goes on from it, with a number that is not under this one.
-#   --yes      do not ask before signing, for a place with no terminal. With --code the script
-#              has compared the codes itself; with --line nobody has, so that is for tests.
+#   --yes      do not ask before signing (for tests).
+#
+# Before it signs, the script asks yes or no on the terminal, also when its own input is a
+# pipe. With no terminal to ask on it signs nothing.
 #
 # Works with the bash 3.2 and the tools a Mac has: ssh-keygen, shasum, curl, sed, date.
 
@@ -149,6 +151,7 @@ EOF
 confirm() {
   local answer
   [ "$YES" = 1 ] && return 0
+  (: </dev/tty >/dev/tty) 2>/dev/null || die "there is no terminal to ask on: nothing was signed"
   printf '%s [yes/no] ' "$1" >/dev/tty
   read -r answer </dev/tty
   [ "$answer" = "yes" ] || die "nothing was signed"

@@ -74,7 +74,7 @@ the signing key lies in `~/.ssh` as a `.pub` file.
 2. On the Mac, the one line the page shows, with every part filled in:
 
    ```
-   bash ~/console-list/device-list.sh add ~/console-list --first <n> --yes \
+   bash ~/console-list/device-list.sh add ~/console-list --first <n> \
      --desk https://<name> --code <code> --key "$(grep -lF <public key> ~/.ssh/*.pub | head -n 1)"
    ```
 
@@ -82,8 +82,9 @@ the signing key lies in `~/.ssh` as a `.pub` file.
    the public key the desk was installed with, so nobody has to say where it lies.
 
    The script fetches the waiting key by the code, computes the code again from the key that
-   came back, and signs only when the two are the same. With `--yes` it asks nothing more, so
-   the line also runs where there is no terminal. With `--line '<device line>'` instead
+   came back, and goes on only when the two are the same. It then shows the device's name and
+   the number of devices and asks yes or no on the terminal before it signs; with no terminal
+   to ask on it signs nothing. With `--line '<device line>'` instead
    of `--desk` and `--code` it takes the line as the device shows it and asks the operator to
    compare the code by eye.
 3. The cluster admin puts the two files where the desk reads them. The desk logs
