@@ -336,3 +336,23 @@ fn set_cloexec(fd: &OwnedFd) -> io::Result<()> {
     fcntl_setfd(fd, flags | FdFlags::CLOEXEC)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    /// The one `unsafe` line, where Miri can see it. [`adopt`] cannot run there: it asks `/proc`
+    /// about the number, and Miri's numbers are its own. So a number is given up and taken here.
+    #[test]
+    fn a_number_its_owner_gave_up_is_owned_again() {
+        let number = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/null")
+            .unwrap()
+            .into_raw_fd();
+        let owned = take(number);
+        assert_eq!(owned.as_raw_fd(), number);
+        fs::File::from(owned).write_all(b"x").unwrap();
+    }
+}

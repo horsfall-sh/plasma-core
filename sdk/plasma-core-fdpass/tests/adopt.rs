@@ -63,8 +63,9 @@ fn main() {
         return scrub_child();
     }
     if cfg!(miri) {
-        // Miri answers /proc/self/task with the interpreter's own threads, so nothing is adopted.
-        println!("adopt: not run under Miri");
+        // Miri answers /proc for itself and not for the program, so nothing can be adopted; the
+        // one unsafe line has its own test in src/lib.rs.
+        println!("adopt: not run under Miri, see the test in src/lib.rs");
         return;
     }
     assert_eq!(threads().unwrap(), 1, "the test main is single-threaded");
