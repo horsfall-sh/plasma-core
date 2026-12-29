@@ -21,6 +21,9 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
   Before it signs, the list tool shows the device's name and the number of devices and asks yes
   or no; with no terminal to ask on it signs nothing and says so.
 - Console sign-in desk: the install steps name the namespace the desk runs in.
+- Client: asking for one's mail took seconds on a large journal. The journal now has an index on
+  the inbox, made when the journal is next opened. Its schema version does not change and an
+  older client still opens it.
 
 ## [1.4.1] - 2026-12-30
 

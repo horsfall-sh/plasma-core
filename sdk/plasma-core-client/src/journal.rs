@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS inbox (
   archived INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (channel, msg_id)
 );
+CREATE INDEX IF NOT EXISTS inbox_txn ON inbox(txn, step);
 CREATE TABLE IF NOT EXISTS txn (
   txn BLOB PRIMARY KEY, last_step INTEGER NOT NULL DEFAULT 0, last_step_hash BLOB,
   my_last_seq INTEGER NOT NULL DEFAULT 0, my_hwm INTEGER NOT NULL DEFAULT 0,
