@@ -10,6 +10,10 @@ it, and a release tag `vX.Y.Z` must match it (`ci.sh` checks).
 
 ## [Unreleased]
 
+## [1.4.2] - 2027-01-02
+
+Repairs to the console sign-in desk and to the client, on top of 1.4.1. Wire version unchanged.
+
 ### Deprecated
 
 - The memory server in `memory/` is the older one, kept through 1.4 for those who run it. New users should

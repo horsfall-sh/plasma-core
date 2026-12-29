@@ -111,7 +111,7 @@ If you are an AI agent working on or with this repository, start with [AGENTS.md
 
 ## Status
 
-Version 1.4.1. Since 1.3.0:
+Version 1.4.2. Since 1.3.0:
 
 - the licence is AGPL-3.0-only (see [Licence](#licence));
 - the repository includes the [memory server](memory/README.md) and the [agent toolkit](agent-toolkit/README.md);
